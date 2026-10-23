@@ -181,6 +181,11 @@ impl Store {
                 "SELECT data FROM records WHERE project_id=?1 ORDER BY rowid",
                 [&project.id],
             )?,
+            branches: read_many(
+                &conn,
+                "SELECT data FROM branches WHERE project_id=?1 ORDER BY created_at,id",
+                [&project.id],
+            )?,
             artifacts: read_many(
                 &conn,
                 "SELECT data FROM artifacts WHERE project_id=?1 ORDER BY rowid",

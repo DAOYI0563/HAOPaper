@@ -1,5 +1,6 @@
 mod artifacts;
 mod backup;
+mod branches;
 mod browser;
 pub mod checkpoint;
 mod credentials;
@@ -409,6 +410,11 @@ impl Store {
             project,
             run,
             stage_progress,
+            branches: read_many(
+                &conn,
+                "SELECT data FROM branches WHERE project_id=?1 ORDER BY created_at,id",
+                [id],
+            )?,
             tasks,
             records,
             artifacts,

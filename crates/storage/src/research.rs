@@ -418,7 +418,7 @@ impl Store {
             let message = ChatMessage {
                 id: new_id(),
                 project_id: project_id.clone(),
-                run_id: Some(run_id),
+                run_id: Some(run_id.clone()),
                 role: "user".into(),
                 content: brief.into(),
                 stage: Some(Stage::ProjectIntake),
@@ -426,9 +426,40 @@ impl Store {
                 command_id: Some(request.into()),
                 task_id: None,
                 state: "saved".into(),
-                created_at: at,
+                created_at: at.clone(),
             };
             insert_message(tx, &message)?;
+            let root_branch = ResearchBranch {
+                id: format!("root-{project_id}"),
+                project_id: project_id.clone(),
+                run_id,
+                parent_id: None,
+                title: "主线".into(),
+                hypothesis: brief.into(),
+                falsifier: String::new(),
+                status: BranchStatus::Active,
+                research_revision: 1,
+                score: None,
+                metric: None,
+                evidence_refs: vec![],
+                merge_reason: None,
+                prune_reason: None,
+                created_at: at.clone(),
+                updated_at: at.clone(),
+            };
+            tx.execute(
+                "INSERT INTO branches VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    root_branch.id,
+                    root_branch.project_id,
+                    root_branch.run_id,
+                    root_branch.parent_id,
+                    enum_name(root_branch.status)?,
+                    root_branch.created_at,
+                    root_branch.updated_at,
+                    json(&root_branch)?
+                ],
+            )?;
             event(
                 tx,
                 Some(&project_id),

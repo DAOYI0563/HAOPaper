@@ -500,22 +500,25 @@ fn render_assumptions(archive: &ResearchArchive) -> String {
     output
 }
 
-fn render_trace(archive: &ResearchArchive) -> Vec<Value> {
-    archive
-        .records
-        .iter()
-        .map(|record| {
-            json!({
-                "id": record.id,
-                "revision": record.revision,
-                "kind": record.kind,
-                "title": record.title,
-                "research_revision": record.research_revision,
-                "created_at": record.created_at,
-                "source_refs": record.source_refs,
+fn render_trace(archive: &ResearchArchive) -> Value {
+    json!({
+        "branches": archive.branches,
+        "records": archive
+            .records
+            .iter()
+            .map(|record| {
+                json!({
+                    "id": record.id,
+                    "revision": record.revision,
+                    "kind": record.kind,
+                    "title": record.title,
+                    "research_revision": record.research_revision,
+                    "created_at": record.created_at,
+                    "source_refs": record.source_refs,
+                })
             })
-        })
-        .collect()
+            .collect::<Vec<_>>(),
+    })
 }
 
 fn render_receipts(archive: &ResearchArchive) -> Vec<Value> {
@@ -636,6 +639,7 @@ mod tests {
                 attempt_id: None,
                 created_at: "2026-01-01T00:00:00Z".into(),
             }],
+            branches: vec![],
             artifacts: vec![],
             tasks: vec![],
             attempts: vec![],

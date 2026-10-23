@@ -72,6 +72,7 @@ fn fixture(root: &Path) -> ResearchArchive {
             usage: Usage::default(),
         },
         records: vec![record],
+        branches: vec![],
         artifacts: vec![artifact],
         tasks: vec![],
         attempts: vec![],

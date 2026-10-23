@@ -15,6 +15,30 @@ pub enum Command {
     Project {
         project_id: String,
     },
+    BranchTree {
+        project_id: String,
+    },
+    CreateBranch {
+        project_id: String,
+        parent_id: Option<String>,
+        title: String,
+        hypothesis: String,
+        falsifier: String,
+    },
+    ActivateBranch {
+        project_id: String,
+        branch_id: String,
+    },
+    PruneBranch {
+        project_id: String,
+        branch_id: String,
+        reason: String,
+    },
+    MergeBranch {
+        project_id: String,
+        branch_id: String,
+        reason: String,
+    },
     CreateProject {
         title: String,
         brief: String,

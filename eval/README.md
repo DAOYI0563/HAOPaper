@@ -59,8 +59,9 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `run-control` | general | start/pause/cancel run transitions |
 | `records-pagination` | general | record total/offset/limit and substring query |
 | `settings-context-limit` | general | context_limit below 1024 is rejected |
+| `branch-decisions` | general | root branch, create/activate/prune/merge with reasons |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 12-task slice; domain coverage is
+optimization/statistics. This is the initial 13-task slice; domain coverage is
 still `general` and needs domain-specific tasks before the Phase 1 domain gate
 can be considered complete.

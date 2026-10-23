@@ -322,6 +322,7 @@ mod tests {
                 usage: Usage::default(),
             },
             stage_progress: vec![],
+            branches: vec![],
             tasks: vec![],
             records,
             artifacts: vec![],

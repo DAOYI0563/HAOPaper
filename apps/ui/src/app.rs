@@ -4,13 +4,14 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, closure::Closure};
 
-pub const PAGES: [(&str, &str, &str); 9] = [
+pub const PAGES: [(&str, &str, &str); 10] = [
     ("overview", "研究总览", "grid"),
     ("papers", "文献与证据", "book"),
     ("ideas", "选题与辩论", "idea"),
     ("theory", "理论工作台", "theory"),
     ("simulation", "仿真中心", "chart"),
     ("reports", "成果资料", "folder"),
+    ("branches", "研究分支", "tree"),
     ("settings", "模型与服务", "settings"),
     ("backups", "备份与历史", "clock"),
     ("projects", "项目管理", "folder"),
@@ -168,6 +169,9 @@ pub fn Icon(#[prop(into)] name: String) -> impl IntoView {
         "pause" => "M8 5v14 M16 5v14",
         "close" => "M6 6l12 12 M6 18L18 6",
         "file" => "M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 17h5",
+        "tree" => {
+            "M6 4v16 M6 8h6a3 3 0 0 1 3 3v1 M6 16h6a3 3 0 0 0 3-3v-1 M15 5a3 3 0 1 0 0 6 3 3 0 1 0 0-6 M6 3a2 2 0 1 0 0 4 2 2 0 1 0 0-4 M6 17a2 2 0 1 0 0 4 2 2 0 1 0 0-4"
+        }
         "download" => "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
         _ => "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18 M12 11v6 M12 7v1",
     };
@@ -295,6 +299,7 @@ pub fn App() -> impl IntoView {
                     "theory"=>view!{<RecordsView kinds=vec![("theory_package","理论包"),("proof_obligation","待证明事项"),("experiment_claim_map","主张与实验"),("research_context","研究理解")]/>}.into_any(),
                     "simulation"=>view!{<Simulation/>}.into_any(),
                     "reports"=>view!{<Reports/>}.into_any(),
+                    "branches"=>view!{<Branches/>}.into_any(),
                     _=>view!{<Overview/>}.into_any(),
                 }}
             </main><Chat/></div></div>
@@ -676,6 +681,103 @@ pub fn RecordsView(kinds: Vec<(&'static str, &'static str)>) -> impl IntoView {
 #[component]
 fn Simulation() -> impl IntoView {
     view! {<div class="view"><div class="empty-note">"仿真结果按理论版本、冻结配置与运行环境关联。探索性数值证据和数学证明分别记录。"</div><Tasks/><RecordsView kinds=vec![("simulation_manifest","冻结配置"),("simulation_result","结果"),("baseline_implementation","对比方法"),("simulation_review","复核结论")]/></div>}
+}
+
+fn flatten_branches(branches: &[ResearchBranch]) -> Vec<(ResearchBranch, usize)> {
+    fn walk(
+        parent: Option<&str>,
+        depth: usize,
+        branches: &[ResearchBranch],
+        output: &mut Vec<(ResearchBranch, usize)>,
+    ) {
+        for branch in branches
+            .iter()
+            .filter(|branch| branch.parent_id.as_deref() == parent)
+        {
+            output.push((branch.clone(), depth));
+            walk(Some(&branch.id), depth + 1, branches, output);
+        }
+    }
+    let mut output = Vec::new();
+    walk(None, 0, branches, &mut output);
+    if output.len() < branches.len() {
+        for branch in branches {
+            if !output.iter().any(|(known, _)| known.id == branch.id) {
+                output.push((branch.clone(), 0));
+            }
+        }
+    }
+    output
+}
+
+#[component]
+fn Branches() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let title = RwSignal::new(String::new());
+    let hypothesis = RwSignal::new(String::new());
+    let falsifier = RwSignal::new(String::new());
+    let parent = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let create = move |_| {
+        let project_id = ui.selected.get_untracked();
+        let title_value = title.get_untracked().trim().to_owned();
+        let hypothesis_value = hypothesis.get_untracked().trim().to_owned();
+        let falsifier_value = falsifier.get_untracked().trim().to_owned();
+        let parent_id = parent.get_untracked();
+        if project_id.is_empty()
+            || title_value.is_empty()
+            || hypothesis_value.is_empty()
+            || falsifier_value.is_empty()
+        {
+            ui.error.set("分支标题、假设和反驳条件都必须填写".into());
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::rpc::<ResearchBranch>(Command::CreateBranch {
+                project_id,
+                parent_id: if parent_id.is_empty() {
+                    None
+                } else {
+                    Some(parent_id)
+                },
+                title: title_value,
+                hypothesis: hypothesis_value,
+                falsifier: falsifier_value,
+            })
+            .await
+            {
+                Ok(branch) => {
+                    ui.notice.set(format!("已创建分支：{}", branch.title));
+                    title.set(String::new());
+                    hypothesis.set(String::new());
+                    falsifier.set(String::new());
+                    ui.refresh();
+                }
+                Err(error) => ui.error.set(error),
+            }
+            busy.set(false);
+        });
+    };
+    view! {<div class="view">
+        <section class="panel"><div class="panel-top"><div><h2>"新建研究分支"</h2><span class="small muted">"每个分支必须有可反驳的假设；合并/剪枝需要理由"</span></div></div><div class="panel-body">
+            <div class="form-grid"><div class="field"><label for="branch-parent">"父分支"</label><select id="branch-parent" prop:value=move||parent.get() on:change=move|e|parent.set(event_target_value(&e))><option value="">"默认：主线"</option>{move||ui.project.get().map(|p|p.branches.into_iter().filter(|b|matches!(b.status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)).map(|b|view!{<option value=b.id.clone()>{format!("{} · {}",b.title,b.status.label())}</option>}).collect_view()).unwrap_or_default()}</select></div>
+                <div class="field"><label for="branch-title">"分支标题"</label><input id="branch-title" maxlength="120" prop:value=move||title.get() on:input=move|e|title.set(event_target_value(&e)) placeholder="例如：用鲁棒损失替换平方损失"/></div></div>
+            <div class="field"><label for="branch-hypothesis">"可检验假设"</label><textarea id="branch-hypothesis" rows="3" prop:value=move||hypothesis.get() on:input=move|e|hypothesis.set(event_target_value(&e)) placeholder="如果…那么在…条件下指标应…"/></div>
+            <div class="field"><label for="branch-falsifier">"什么结果会反驳它"</label><textarea id="branch-falsifier" rows="2" prop:value=move||falsifier.get() on:input=move|e|falsifier.set(event_target_value(&e)) placeholder="明确写出失败条件或负结果"/></div>
+            <button class="button primary mt-16" disabled=move||busy.get() on:click=create><Icon name="plus"/>"创建分支"</button>
+        </div></section>
+        <section class="panel"><div class="panel-top"><h2>"假设树"</h2><span class="small muted">{move||ui.project.get().map(|p|format!("{} 个分支",p.branches.len())).unwrap_or_default()}</span></div><div class="panel-body">
+            <Show when=move||ui.project.get().is_some_and(|p|p.branches.is_empty()) fallback=||view!{}><p class="muted">"还没有分支。先创建主线，再从主线分出可比较的假设。"</p></Show>
+            <For each=move||ui.project.get().map(|p|flatten_branches(&p.branches)).unwrap_or_default() key=|(branch,_)|(branch.id.clone(),branch.updated_at.clone()) children=move|(branch,depth)|{
+                let project_id=branch.project_id.clone();let branch_id=branch.id.clone();let branch_status=branch.status;let can_activate=matches!(branch_status,BranchStatus::Proposed|BranchStatus::Blocked);let can_close=matches!(branch_status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)&&branch.parent_id.is_some();let status_class=if matches!(branch_status,BranchStatus::Merged){"tag"}else if matches!(branch_status,BranchStatus::Pruned){"tag neutral"}else{"tag neutral"};
+                let activate={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::ActivateBranch{project_id,branch_id}).await{Ok(_)=>{ui.notice.set("分支已激活".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
+                let prune={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("剪枝理由（会保留全部证据）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::PruneBranch{project_id,branch_id,reason}).await{Ok(_)=>{ui.notice.set("分支已剪枝，记录保留".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
+                let merge={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("合并理由（需人类确认）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::MergeBranch{project_id,branch_id,reason}).await{Ok(_)=>{ui.notice.set("分支已合并".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
+                view!{<div class="file-row" style=format!("padding-left:{}px",12+depth*24)><div class="branch-main"><div class="button-row"><strong>{branch.title.clone()}</strong><span class=status_class>{branch.status.label()}</span>{branch.metric.clone().map(|m|view!{<span class="tag neutral">{format!("{} {}",m,branch.score.map(|s|format!("{s:.3}")).unwrap_or_default())}</span>})}</div><p class="small muted preserve-lines">{branch.hypothesis.clone()}</p><p class="small muted preserve-lines">{format!("反驳条件：{}",branch.falsifier)}</p><p class="small muted">{format!("证据 {} 条 · 修订 {}",branch.evidence_refs.len(),branch.research_revision)}{branch.prune_reason.clone().map(|r|format!(" · 剪枝：{r}")).unwrap_or_default()}{branch.merge_reason.clone().map(|r|format!(" · 合并：{r}")).unwrap_or_default()}</p></div><div class="button-row">{if can_activate{view!{<button class="button quiet" on:click=activate>"激活"</button>}.into_any()}else{view!{}.into_any()}}{if can_close{view!{<button class="button quiet" on:click=merge>"合并"</button><button class="button quiet" on:click=prune>"剪枝"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
+            }/>
+        </div></section>
+    </div>}
 }
 
 #[component]

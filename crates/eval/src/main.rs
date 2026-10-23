@@ -239,6 +239,7 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "artifact-export" => artifact_export(),
         "artifact-reproducibility" => artifact_reproducibility(),
         "run-control" => run_control().await,
+        "branch-decisions" => branch_decisions().await,
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -649,6 +650,109 @@ fn artifact_export() -> Result<Vec<CheckResult>> {
     ])
 }
 
+async fn branch_decisions() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · 分支决策", "验证分支状态机。").await?;
+    let snapshot = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let root_id = snapshot["branches"][0]["id"]
+        .as_str()
+        .context("项目缺少 root branch")?
+        .to_owned();
+    let first = dispatch(
+        &engine,
+        Command::CreateBranch {
+            project_id: project_id.clone(),
+            parent_id: Some(root_id.clone()),
+            title: "Robust loss".into(),
+            hypothesis: "鲁棒损失降低尾部误差".into(),
+            falsifier: "尾部误差没有下降".into(),
+        },
+    )
+    .await?;
+    let first_id = first["id"].as_str().context("分支缺少 id")?.to_owned();
+    let activated = dispatch(
+        &engine,
+        Command::ActivateBranch {
+            project_id: project_id.clone(),
+            branch_id: first_id.clone(),
+        },
+    )
+    .await?;
+    let pruned = dispatch(
+        &engine,
+        Command::PruneBranch {
+            project_id: project_id.clone(),
+            branch_id: first_id,
+            reason: "负结果：尾误差上升".into(),
+        },
+    )
+    .await?;
+    let second = dispatch(
+        &engine,
+        Command::CreateBranch {
+            project_id: project_id.clone(),
+            parent_id: Some(root_id),
+            title: "Held-out replication".into(),
+            hypothesis: "效应在留出数据上复现".into(),
+            falsifier: "效应在留出数据上消失".into(),
+        },
+    )
+    .await?;
+    let second_id = second["id"].as_str().context("分支缺少 id")?.to_owned();
+    dispatch(
+        &engine,
+        Command::ActivateBranch {
+            project_id: project_id.clone(),
+            branch_id: second_id.clone(),
+        },
+    )
+    .await?;
+    let merged = dispatch(
+        &engine,
+        Command::MergeBranch {
+            project_id: project_id.clone(),
+            branch_id: second_id,
+            reason: "留出指标超过主线".into(),
+        },
+    )
+    .await?;
+    let tree = dispatch(
+        &engine,
+        Command::BranchTree {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let snapshot = dispatch(&engine, Command::Project { project_id }).await?;
+    Ok(vec![
+        CheckResult {
+            name: "root_and_children".into(),
+            passed: snapshot["branches"]
+                .as_array()
+                .is_some_and(|items| items.len() == 3)
+                && tree.as_array().is_some_and(|items| items.len() == 3)
+                && activated["status"] == "active",
+            detail: format!("tree={tree} snapshot={}", snapshot["branches"]),
+        },
+        CheckResult {
+            name: "prune_keeps_reason".into(),
+            passed: pruned["status"] == "pruned" && pruned["prune_reason"] == "负结果：尾误差上升",
+            detail: format!("{pruned}"),
+        },
+        CheckResult {
+            name: "merge_keeps_reason".into(),
+            passed: merged["status"] == "merged" && merged["merge_reason"] == "留出指标超过主线",
+            detail: format!("{merged}"),
+        },
+    ])
+}
+
 fn artifact_reproducibility() -> Result<Vec<CheckResult>> {
     let first = tempfile::tempdir()?;
     let second = tempfile::tempdir()?;
@@ -848,6 +952,7 @@ fn fixture_archive(records: Vec<Record>) -> ResearchArchive {
             usage: Usage::default(),
         },
         records,
+        branches: vec![],
         artifacts: vec![],
         tasks: vec![],
         attempts: vec![],

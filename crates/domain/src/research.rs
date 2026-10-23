@@ -221,6 +221,51 @@ pub enum ReviewState {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchStatus {
+    Proposed,
+    Active,
+    Merged,
+    Pruned,
+    Blocked,
+    Archived,
+}
+
+impl BranchStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proposed => "提议",
+            Self::Active => "进行中",
+            Self::Merged => "已合并",
+            Self::Pruned => "已剪枝",
+            Self::Blocked => "受阻",
+            Self::Archived => "已归档",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchBranch {
+    pub id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub hypothesis: String,
+    pub falsifier: String,
+    pub status: BranchStatus,
+    pub research_revision: u32,
+    pub score: Option<f64>,
+    pub metric: Option<String>,
+    #[serde(default)]
+    pub evidence_refs: Vec<ObjectRef>,
+    pub merge_reason: Option<String>,
+    pub prune_reason: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -486,6 +531,8 @@ pub struct ProjectSnapshot {
     pub run: ResearchRun,
     #[serde(default)]
     pub stage_progress: Vec<StageProgress>,
+    #[serde(default)]
+    pub branches: Vec<ResearchBranch>,
     pub tasks: Vec<ResearchTask>,
     pub records: Vec<Record>,
     pub artifacts: Vec<Artifact>,
@@ -502,6 +549,8 @@ pub struct ResearchArchive {
     pub project: Project,
     pub run: ResearchRun,
     pub records: Vec<Record>,
+    #[serde(default)]
+    pub branches: Vec<ResearchBranch>,
     pub artifacts: Vec<Artifact>,
     pub tasks: Vec<ResearchTask>,
     pub attempts: Vec<TaskAttempt>,

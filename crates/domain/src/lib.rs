@@ -17,7 +17,7 @@ pub use science::*;
 pub use simulation::*;
 
 pub const CONTRACT_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

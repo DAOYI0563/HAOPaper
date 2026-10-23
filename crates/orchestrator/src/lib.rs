@@ -196,6 +196,7 @@ impl Engine {
             &envelope.command,
             Command::Workspace
                 | Command::Project { .. }
+                | Command::BranchTree { .. }
                 | Command::Records { .. }
                 | Command::Record { .. }
                 | Command::Messages { .. }
@@ -232,6 +233,41 @@ impl Engine {
             Command::Project { project_id } => {
                 Ok(serde_json::to_value(self.store.snapshot(&project_id)?)?)
             }
+            Command::BranchTree { project_id } => {
+                Ok(serde_json::to_value(self.store.branches(&project_id)?)?)
+            }
+            Command::CreateBranch {
+                project_id,
+                parent_id,
+                title,
+                hypothesis,
+                falsifier,
+            } => self.store.create_branch(
+                id,
+                &project_id,
+                parent_id,
+                &title,
+                &hypothesis,
+                &falsifier,
+            ),
+            Command::ActivateBranch {
+                project_id,
+                branch_id,
+            } => self.store.activate_branch(id, &project_id, &branch_id),
+            Command::PruneBranch {
+                project_id,
+                branch_id,
+                reason,
+            } => self
+                .store
+                .prune_branch(id, &project_id, &branch_id, &reason),
+            Command::MergeBranch {
+                project_id,
+                branch_id,
+                reason,
+            } => self
+                .store
+                .merge_branch(id, &project_id, &branch_id, &reason),
             Command::Record {
                 project_id,
                 reference,

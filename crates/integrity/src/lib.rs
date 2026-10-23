@@ -717,6 +717,7 @@ mod tests {
                 usage: Usage::default(),
             },
             records,
+            branches: vec![],
             artifacts,
             tasks: vec![],
             attempts: vec![],
