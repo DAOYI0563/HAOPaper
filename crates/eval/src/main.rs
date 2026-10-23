@@ -1,0 +1,584 @@
+use anyhow::{Context, Result, bail};
+use haopaper_domain::*;
+use haopaper_integrity::audit;
+use haopaper_orchestrator::Engine;
+use haopaper_storage::{CredentialStore, Store};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Deserialize)]
+struct TaskSpec {
+    schema_version: u32,
+    id: String,
+    domain: String,
+    title: String,
+    goal: String,
+    mode: String,
+    time_limit_seconds: u64,
+    checks: Vec<String>,
+    rubric: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CheckResult {
+    name: String,
+    passed: bool,
+    detail: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TaskResult {
+    id: String,
+    title: String,
+    domain: String,
+    goal: String,
+    status: String,
+    duration_ms: u64,
+    checks: Vec<CheckResult>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RunResult {
+    schema_version: u32,
+    run_id: String,
+    started_at: String,
+    finished_at: String,
+    mode: String,
+    tasks: Vec<TaskResult>,
+    summary: RunSummary,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RunSummary {
+    total: usize,
+    passed: usize,
+    failed: usize,
+    errors: usize,
+    regressions: Vec<String>,
+}
+
+#[derive(Default)]
+struct Args {
+    task: Option<String>,
+    mode: String,
+    compare: Option<PathBuf>,
+    output: Option<PathBuf>,
+    list: bool,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("haopaper-eval: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let args = parse_args()?;
+    let root = workspace_root()?;
+    let task_root = root.join("eval/tasks");
+    let specs = load_tasks(&task_root)?;
+    if args.list {
+        for task in &specs {
+            println!("{}\t{}", task.id, task.title);
+        }
+        return Ok(());
+    }
+    let selected = specs
+        .into_iter()
+        .filter(|task| args.task.as_deref().is_none_or(|id| task.id == id))
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        bail!("没有匹配的评测任务");
+    }
+    if args.mode != "mock" && args.mode != "live" {
+        bail!("--mode 只能是 mock 或 live");
+    }
+    if selected.iter().any(|task| task.mode != args.mode) {
+        bail!("所选任务不支持 --mode {}", args.mode);
+    }
+
+    let started_at = now();
+    let run_id = new_id();
+    let mut results = Vec::new();
+    for spec in selected {
+        let start = Instant::now();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(spec.time_limit_seconds.max(1)),
+            execute(&spec),
+        )
+        .await;
+        let (status, checks, error) = match outcome {
+            Ok(Ok(checks)) => {
+                let passed = checks.iter().all(|check| check.passed);
+                (
+                    if passed { "passed" } else { "failed" }.to_owned(),
+                    checks,
+                    None,
+                )
+            }
+            Ok(Err(error)) => ("error".to_owned(), vec![], Some(format!("{error:#}"))),
+            Err(_) => (
+                "error".to_owned(),
+                vec![],
+                Some(format!("任务超时（{} 秒）", spec.time_limit_seconds)),
+            ),
+        };
+        results.push(TaskResult {
+            id: spec.id,
+            title: spec.title,
+            domain: spec.domain,
+            goal: spec.goal,
+            status,
+            duration_ms: start.elapsed().as_millis() as u64,
+            checks,
+            error,
+        });
+    }
+
+    let summary = summarize(&results);
+    let finished_at = now();
+    let run_result = RunResult {
+        schema_version: 1,
+        run_id: run_id.clone(),
+        started_at,
+        finished_at,
+        mode: args.mode,
+        tasks: results,
+        summary,
+    };
+    let output = args
+        .output
+        .unwrap_or_else(|| root.join("eval/runs").join(&run_id));
+    fs::create_dir_all(&output)?;
+    fs::write(
+        output.join("result.json"),
+        serde_json::to_vec_pretty(&run_result)?,
+    )?;
+    fs::write(output.join("report.md"), render_report(&run_result))?;
+    println!("{}", render_console(&run_result));
+    println!("result: {}", output.join("result.json").display());
+
+    if let Some(baseline) = args.compare {
+        let regressions = compare_baseline(&baseline, &run_result)?;
+        if !regressions.is_empty() {
+            bail!("评测回归：{}", regressions.join("；"));
+        }
+    }
+    if run_result.summary.failed > 0 || run_result.summary.errors > 0 {
+        bail!(
+            "评测未通过：{} passed, {} failed, {} errors",
+            run_result.summary.passed,
+            run_result.summary.failed,
+            run_result.summary.errors
+        );
+    }
+    Ok(())
+}
+
+async fn dispatch(engine: &Arc<Engine>, command: Command) -> Result<Value> {
+    Ok(engine
+        .dispatch(CommandEnvelope {
+            version: CONTRACT_VERSION,
+            request_id: new_id(),
+            command,
+        })
+        .await?)
+}
+
+async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
+    match spec.id.as_str() {
+        "project-create" => project_create().await,
+        "integrity-clean" => integrity_clean(),
+        "integrity-broken" => integrity_broken(),
+        other => bail!("任务 {other} 只有声明，没有实现"),
+    }
+}
+
+async fn project_create() -> Result<Vec<CheckResult>> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(directory.path().join("workspace"))?);
+    let credentials = Arc::new(CredentialStore::new(directory.path().join("credentials"))?);
+    let engine = Engine::new(store, credentials)?;
+    let title = "评测项目 · 项目创建";
+    let brief = "验证项目创建、初始消息与聊天任务的一致性。";
+    let request_id = new_id();
+    let envelope = CommandEnvelope {
+        version: CONTRACT_VERSION,
+        request_id,
+        command: Command::CreateProject {
+            title: title.into(),
+            brief: brief.into(),
+        },
+    };
+    let first = engine.dispatch(envelope.clone()).await?;
+    let second = engine.dispatch(envelope).await?;
+    let project_id = first["id"]
+        .as_str()
+        .context("CreateProject 没有返回项目 id")?
+        .to_owned();
+    let workspace = dispatch(&engine, Command::Workspace).await?;
+    let snapshot = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let after_create = snapshot.clone();
+
+    let receipt = dispatch(
+        &engine,
+        Command::SendMessage {
+            project_id: project_id.clone(),
+            content: "请总结当前进度".into(),
+            stage: None,
+            attachments: vec![],
+        },
+    )
+    .await?;
+    let snapshot = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+
+    let mut checks = Vec::new();
+    checks.push(CheckResult {
+        name: "project_created".into(),
+        passed: first["id"] == second["id"]
+            && workspace["projects"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
+            && after_create["project"]["title"] == title
+            && after_create["project"]["brief"] == brief,
+        detail: format!(
+            "first_id={} second_id={} projects={}",
+            first["id"], second["id"], workspace["projects"]
+        ),
+    });
+    checks.push(CheckResult {
+        name: "initial_message_saved".into(),
+        passed: after_create["messages"]
+            .as_array()
+            .is_some_and(|items| items.len() == 1 && items[0]["content"] == brief),
+        detail: format!("messages={}", after_create["messages"]),
+    });
+    checks.push(CheckResult {
+        name: "duplicate_request_idempotent".into(),
+        passed: first["id"] == second["id"]
+            && workspace["projects"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1),
+        detail: "same request_id must not create a second project".into(),
+    });
+    checks.push(CheckResult {
+        name: "chat_task_queued".into(),
+        passed: receipt["state"] == "queued"
+            && snapshot["tasks"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|task| task["kind"] == "chat" && task["status"] == "QUEUED")
+            }),
+        detail: format!("receipt={receipt} tasks={}", snapshot["tasks"]),
+    });
+    Ok(checks)
+}
+
+fn integrity_clean() -> Result<Vec<CheckResult>> {
+    let report = audit(&clean_archive());
+    Ok(vec![
+        CheckResult {
+            name: "audit_passed".into(),
+            passed: report.passed,
+            detail: format!("passed={} findings={:?}", report.passed, report.findings),
+        },
+        CheckResult {
+            name: "no_findings".into(),
+            passed: report.findings.is_empty(),
+            detail: format!("counts={:?}", report.counts),
+        },
+    ])
+}
+
+fn integrity_broken() -> Result<Vec<CheckResult>> {
+    let mut record = fixture_record("evidence_claim", json!({"quote": "a quoted sentence"}));
+    record.source_refs.push(ObjectRef {
+        id: "does-not-exist".into(),
+        revision: 1,
+    });
+    let report = audit(&fixture_archive(vec![record]));
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.check == "reference_integrity");
+    Ok(vec![
+        CheckResult {
+            name: "audit_failed".into(),
+            passed: !report.passed,
+            detail: format!("passed={} counts={:?}", report.passed, report.counts),
+        },
+        CheckResult {
+            name: "reference_finding_present".into(),
+            passed: finding.is_some_and(|finding| {
+                finding.severity == Severity::Critical && !finding.record_refs.is_empty()
+            }),
+            detail: format!("{finding:?}"),
+        },
+    ])
+}
+
+fn clean_archive() -> ResearchArchive {
+    fixture_archive(vec![fixture_record(
+        "prior_work",
+        json!({
+            "identity_verified": true,
+            "title": "A verified paper",
+            "source_id": "doi:10.0000/eval"
+        }),
+    )])
+}
+
+fn fixture_archive(records: Vec<Record>) -> ResearchArchive {
+    ResearchArchive {
+        format_version: 1,
+        snapshot_id: "eval-snapshot".into(),
+        snapshot_at: "2026-01-01T00:00:00Z".into(),
+        project: Project {
+            id: "eval-project".into(),
+            title: "Eval fixture".into(),
+            brief: "A deterministic fixture.".into(),
+            revision: 1,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            archived: false,
+            active_run_id: "eval-run".into(),
+        },
+        run: ResearchRun {
+            id: "eval-run".into(),
+            project_id: "eval-project".into(),
+            research_revision: 1,
+            stage: Stage::ResearchPackage,
+            status: RunStatus::Paused,
+            reason: None,
+            outcome: None,
+            iteration_count: 0,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            owner_id: "eval-owner".into(),
+            owner_generation: 1,
+            handed_off: false,
+            recovery_pending: false,
+            usage: Usage::default(),
+        },
+        records,
+        artifacts: vec![],
+        tasks: vec![],
+        attempts: vec![],
+        revisions: vec![],
+        messages: vec![],
+        checkpoints: vec![],
+    }
+}
+
+fn fixture_record(kind: &str, body: Value) -> Record {
+    Record {
+        id: format!("{kind}-1"),
+        project_id: "eval-project".into(),
+        run_id: Some("eval-run".into()),
+        revision: 1,
+        research_revision: 1,
+        kind: kind.into(),
+        title: kind.into(),
+        body,
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: None,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+fn summarize(tasks: &[TaskResult]) -> RunSummary {
+    RunSummary {
+        total: tasks.len(),
+        passed: tasks.iter().filter(|task| task.status == "passed").count(),
+        failed: tasks.iter().filter(|task| task.status == "failed").count(),
+        errors: tasks.iter().filter(|task| task.status == "error").count(),
+        regressions: vec![],
+    }
+}
+
+fn compare_baseline(path: &Path, current: &RunResult) -> Result<Vec<String>> {
+    let baseline: RunResult = serde_json::from_slice(
+        &fs::read(path).with_context(|| format!("无法读取 baseline {}", path.display()))?,
+    )
+    .with_context(|| format!("baseline 不是有效的评测结果：{}", path.display()))?;
+    let before = baseline
+        .tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.status.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut regressions = Vec::new();
+    for task in &current.tasks {
+        if let Some(status) = before.get(task.id.as_str())
+            && *status == "passed"
+            && task.status != "passed"
+        {
+            regressions.push(format!("{}: {} -> {}", task.id, status, task.status));
+        }
+    }
+    Ok(regressions)
+}
+
+fn render_console(run: &RunResult) -> String {
+    let mut output = format!(
+        "haopaper-eval {} · {} tasks · {} passed · {} failed · {} errors\n",
+        run.run_id, run.summary.total, run.summary.passed, run.summary.failed, run.summary.errors
+    );
+    for task in &run.tasks {
+        output.push_str(&format!(
+            "  {:<20} {:<7} {:>6} ms  {}\n",
+            task.id, task.status, task.duration_ms, task.title
+        ));
+        if let Some(error) = &task.error {
+            output.push_str(&format!("    error: {error}\n"));
+        }
+        for check in &task.checks {
+            output.push_str(&format!(
+                "    [{}] {}: {}\n",
+                if check.passed { "ok" } else { "fail" },
+                check.name,
+                check.detail
+            ));
+        }
+    }
+    output
+}
+
+fn render_report(run: &RunResult) -> String {
+    let mut output = format!(
+        "# HAOPaper Eval Report\n\n- Run: `{}`\n- Mode: `{}`\n- Started: `{}`\n- Finished: `{}`\n- Summary: {} total, {} passed, {} failed, {} errors\n\n",
+        run.run_id,
+        run.mode,
+        run.started_at,
+        run.finished_at,
+        run.summary.total,
+        run.summary.passed,
+        run.summary.failed,
+        run.summary.errors
+    );
+    output.push_str("| Task | Status | Duration |\n| --- | --- | --- |\n");
+    for task in &run.tasks {
+        output.push_str(&format!(
+            "| `{}` | {} | {} ms |\n",
+            task.id, task.status, task.duration_ms
+        ));
+    }
+    for task in &run.tasks {
+        output.push_str(&format!(
+            "\n## {}\n\n{}\n\n{}\n\n",
+            task.id, task.title, task.goal
+        ));
+        if let Some(error) = &task.error {
+            output.push_str(&format!("**Error**: `{error}`\n\n"));
+        }
+        for check in &task.checks {
+            output.push_str(&format!(
+                "- [{}] `{}`: {}\n",
+                if check.passed { "x" } else { " " },
+                check.name,
+                check.detail
+            ));
+        }
+    }
+    output
+}
+
+fn load_tasks(root: &Path) -> Result<Vec<TaskSpec>> {
+    let mut tasks = Vec::new();
+    for entry in fs::read_dir(root).with_context(|| format!("无法读取 {}", root.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path().join("task.json");
+        if !path.is_file() {
+            continue;
+        }
+        let spec: TaskSpec = serde_json::from_slice(&fs::read(&path)?)
+            .with_context(|| format!("无法解析 {}", path.display()))?;
+        if spec.schema_version != 1 {
+            bail!("{} 的 schema_version 不受支持", spec.id);
+        }
+        if spec.checks.is_empty() {
+            bail!("{} 没有声明检查项", spec.id);
+        }
+        if !entry.path().join(&spec.rubric).is_file() {
+            bail!("{} 缺少 rubric {}", spec.id, spec.rubric);
+        }
+        tasks.push(spec);
+    }
+    tasks.sort_by(|a, b| a.id.cmp(&b.id));
+    if tasks.is_empty() {
+        bail!("{} 下没有评测任务", root.display());
+    }
+    Ok(tasks)
+}
+
+fn parse_args() -> Result<Args> {
+    let mut args = Args {
+        mode: "mock".into(),
+        ..Default::default()
+    };
+    let mut iter = std::env::args().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--all" => {}
+            "--list" => args.list = true,
+            "--help" | "-h" => {
+                println!(
+                    "haopaper-eval [--task ID] [--mode mock|live] [--compare PATH] [--output DIR] [--all] [--list]"
+                );
+                std::process::exit(0);
+            }
+            "--task" => args.task = Some(iter.next().context("--task 需要任务 ID")?),
+            "--mode" => args.mode = iter.next().context("--mode 需要 mock 或 live")?,
+            "--compare" => {
+                args.compare = Some(PathBuf::from(iter.next().context("--compare 需要路径")?))
+            }
+            "--output" => {
+                args.output = Some(PathBuf::from(iter.next().context("--output 需要目录")?))
+            }
+            other if other.starts_with("--task=") => {
+                args.task = Some(other["--task=".len()..].to_owned());
+            }
+            other if other.starts_with("--mode=") => {
+                args.mode = other["--mode=".len()..].to_owned();
+            }
+            other if other.starts_with("--compare=") => {
+                args.compare = Some(PathBuf::from(&other["--compare=".len()..]));
+            }
+            other if other.starts_with("--output=") => {
+                args.output = Some(PathBuf::from(&other["--output=".len()..]));
+            }
+            other => bail!("未知参数 {other}；使用 --help 查看用法"),
+        }
+    }
+    Ok(args)
+}
+
+fn workspace_root() -> Result<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    Ok(fs::canonicalize(path)?)
+}

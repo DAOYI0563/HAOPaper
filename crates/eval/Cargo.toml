@@ -1,0 +1,15 @@
+[package]
+name = "haopaper-eval"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+haopaper-domain.workspace = true
+haopaper-storage.workspace = true
+haopaper-orchestrator.workspace = true
+haopaper-integrity.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tempfile = "3"

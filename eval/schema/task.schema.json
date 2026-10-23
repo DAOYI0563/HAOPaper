@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HAOPaper Eval Task",
+  "type": "object",
+  "required": ["schema_version", "id", "domain", "title", "goal", "mode", "time_limit_seconds", "checks", "rubric"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"},
+    "domain": {"type": "string"},
+    "title": {"type": "string"},
+    "goal": {"type": "string"},
+    "mode": {"enum": ["mock", "live"]},
+    "time_limit_seconds": {"type": "integer", "minimum": 1},
+    "checks": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "rubric": {"type": "string"}
+  },
+  "additionalProperties": false
+}

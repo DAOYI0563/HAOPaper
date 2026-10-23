@@ -2356,6 +2356,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "haopaper-eval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "haopaper-domain",
+ "haopaper-integrity",
+ "haopaper-orchestrator",
+ "haopaper-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "haopaper-integrity"
 version = "0.1.0"
 dependencies = [

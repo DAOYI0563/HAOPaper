@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "integrity-clean",
+  "domain": "general",
+  "title": "干净 archive 通过完整性审计",
+  "goal": "构造最小但完整的 research archive，确认引用、文献身份、材料路径和任务状态均通过审计。",
+  "mode": "mock",
+  "time_limit_seconds": 10,
+  "checks": ["audit_passed", "no_findings"],
+  "rubric": "rubric.md"
+}

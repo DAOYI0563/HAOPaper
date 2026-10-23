@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "project-create",
+  "domain": "general",
+  "title": "创建项目、保存消息且重复请求幂等",
+  "goal": "不调用模型，验证项目创建、初始消息、聊天任务和重复 request_id 的一致性。",
+  "mode": "mock",
+  "time_limit_seconds": 30,
+  "checks": ["project_created", "initial_message_saved", "duplicate_request_idempotent", "chat_task_queued"],
+  "rubric": "rubric.md"
+}

@@ -13,3 +13,6 @@ apps/desktop/binaries/
 apps/desktop/gen/
 apps/desktop/reading-assets/
 apps/desktop/browser-extension/
+
+# Eval run outputs are local artifacts
+eval/runs/

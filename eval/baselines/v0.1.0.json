@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "run_id": "f34127a0-fe5a-4071-b8f2-67b483775e12",
+  "started_at": "2026-10-23T17:32:19.808Z",
+  "finished_at": "2026-10-23T17:32:19.864Z",
+  "mode": "mock",
+  "tasks": [
+    {
+      "id": "integrity-broken",
+      "title": "缺失引用被完整性审计拦截",
+      "domain": "general",
+      "goal": "构造一个 evidence_claim 引用不存在对象的 archive，确认审计返回 Critical 和可定位的发现。",
+      "status": "passed",
+      "duration_ms": 4,
+      "checks": [
+        {
+          "name": "audit_failed",
+          "passed": true,
+          "detail": "passed=false counts={\"critical\": 1}"
+        },
+        {
+          "name": "reference_finding_present",
+          "passed": true,
+          "detail": "Some(IntegrityFinding { check: \"reference_integrity\", severity: Critical, message: \"记录 evidence_claim-1 引用了不存在的对象 does-not-exist revision 1\", record_refs: [ObjectRef { id: \"evidence_claim-1\", revision: 1 }], remediation: \"补齐被引用对象，或改为实际存在的版本\" })"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "integrity-clean",
+      "title": "干净 archive 通过完整性审计",
+      "domain": "general",
+      "goal": "构造最小但完整的 research archive，确认引用、文献身份、材料路径和任务状态均通过审计。",
+      "status": "passed",
+      "duration_ms": 0,
+      "checks": [
+        {
+          "name": "audit_passed",
+          "passed": true,
+          "detail": "passed=true findings=[]"
+        },
+        {
+          "name": "no_findings",
+          "passed": true,
+          "detail": "counts={}"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "project-create",
+      "title": "创建项目、保存消息且重复请求幂等",
+      "domain": "general",
+      "goal": "不调用模型，验证项目创建、初始消息、聊天任务和重复 request_id 的一致性。",
+      "status": "passed",
+      "duration_ms": 49,
+      "checks": [
+        {
+          "name": "project_created",
+          "passed": true,
+          "detail": "first_id=\"51785da8-c819-4722-a6c7-5d78d10aa073\" second_id=\"51785da8-c819-4722-a6c7-5d78d10aa073\" projects=[{\"active_run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:32:19.856Z\",\"id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T17:32:19.856Z\"}]"
+        },
+        {
+          "name": "initial_message_saved",
+          "passed": true,
+          "detail": "messages=[{\"attachments\":[],\"command_id\":\"1e58238c-5d28-4cde-b1a3-0a345f46953d\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:32:19.856Z\",\"id\":\"2f26f141-36d3-49be-9f22-6c67cc338d6d\",\"project_id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"role\":\"user\",\"run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
+        },
+        {
+          "name": "duplicate_request_idempotent",
+          "passed": true,
+          "detail": "same request_id must not create a second project"
+        },
+        {
+          "name": "chat_task_queued",
+          "passed": true,
+          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"15d9eb62-d6e3-41da-97a6-33876348e024\",\"request_id\":\"2f42e2cb-586e-4e29-b977-92ad663acf09\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"created_at\":\"2026-10-23T17:32:19.860Z\",\"dependencies\":[],\"id\":\"15d9eb62-d6e3-41da-97a6-33876348e024\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"reason\":null,\"research_revision\":1,\"run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T17:32:19.860Z\"}]"
+        }
+      ],
+      "error": null
+    }
+  ],
+  "summary": {
+    "total": 3,
+    "passed": 3,
+    "failed": 0,
+    "errors": 0,
+    "regressions": []
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "integrity-broken",
+  "domain": "general",
+  "title": "缺失引用被完整性审计拦截",
+  "goal": "构造一个 evidence_claim 引用不存在对象的 archive，确认审计返回 Critical 和可定位的发现。",
+  "mode": "mock",
+  "time_limit_seconds": 10,
+  "checks": ["audit_failed", "reference_finding_present"],
+  "rubric": "rubric.md"
+}
