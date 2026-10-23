@@ -123,17 +123,7 @@ impl Engine {
             .join(&task.run_id)
             .join("simulation")
             .join("branches")
-            .join(
-                task.branch_id
-                    .as_deref()
-                    .filter(|id| {
-                        !id.is_empty()
-                            && id
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    })
-                    .unwrap_or("root"),
-            )
+            .join(branch_segment(task))
             .join(&attempt.id)
             .join("code");
         tokio::fs::create_dir_all(&directory).await?;
@@ -381,6 +371,7 @@ impl Engine {
                         .join("runs")
                         .join(&task.run_id)
                         .join("results")
+                        .join(branch_segment(task))
                         .join(&attempt.id)
                         .join(&shard.id);
                     let result = ssh
@@ -831,4 +822,16 @@ fn simulation_reuse(theory: bool) -> BTreeSet<String> {
         kinds.extend(["theory_package", "theory_review"].map(Into::into));
     }
     kinds
+}
+
+fn branch_segment(task: &ResearchTask) -> &str {
+    task.branch_id
+        .as_deref()
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .unwrap_or("root")
 }

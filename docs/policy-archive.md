@@ -23,7 +23,7 @@ Policy variants are versioned inference-time artifacts. Kinds:
 
 The UI accepts metrics manually, can import a `haopaper-eval` `result.json`, and can compare two variants side by side.
 Promoted `theory_prompt` and `simulation_code` variants are used by new theory
-and simulation-code tasks; the record stores the policy id. Other policy kinds
-are archive-only for now. Automatic invocation of `haopaper-eval` and a
+and simulation-code tasks; the record stores the policy id. Promoted `context_compaction` supports `{"budget_tokens": N}` or `{"ratio": 0.3}.
+Other policy kinds are archive-only for now. Automatic invocation of `haopaper-eval` and a
 strict baseline-diff gate are the next step; until then policy promotion is a
 human-reviewed bookkeeping action, not an automated RSI loop.

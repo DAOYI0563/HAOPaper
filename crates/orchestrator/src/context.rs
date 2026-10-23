@@ -280,6 +280,25 @@ fn compact_value(value: &Value, depth: usize) -> Value {
     compact_value_with(value, depth, 1_600, 8, 5)
 }
 
+pub(crate) fn policy_budget(limit: usize, content: &str) -> Option<usize> {
+    let value: Value = serde_json::from_str(content).ok()?;
+    if let Some(budget) = value.get("budget_tokens").and_then(Value::as_u64) {
+        let budget = usize::try_from(budget).ok()?;
+        if (1_024..=limit).contains(&budget) {
+            return Some(budget);
+        }
+    }
+    if let Some(ratio) = value.get("ratio").and_then(Value::as_f64) {
+        if (0.05..=0.8).contains(&ratio) {
+            let budget = ((limit as f64) * ratio) as usize;
+            if budget >= 1_024 && budget <= limit {
+                return Some(budget);
+            }
+        }
+    }
+    None
+}
+
 fn estimate_value(value: &Value) -> usize {
     serde_json::to_string(value)
         .map(|text| estimate_text(&text))
@@ -417,6 +436,17 @@ mod tests {
         assert_eq!(compacted.omitted, 0);
         assert_eq!(compacted.value["records"].as_array().unwrap().len(), 2);
         assert!(compacted.value.get("context_compaction").is_none());
+    }
+
+    #[test]
+    fn context_policy_accepts_budget_or_ratio() {
+        assert_eq!(
+            super::policy_budget(10_000, r#"{"budget_tokens":6000}"#),
+            Some(6000)
+        );
+        assert_eq!(super::policy_budget(10_000, r#"{"ratio":0.5}"#), Some(5000));
+        assert_eq!(super::policy_budget(10_000, r#"{"ratio":2}"#), None);
+        assert_eq!(super::policy_budget(10_000, "not json"), None);
     }
 
     #[test]

@@ -1179,10 +1179,16 @@ impl Engine {
                 })
                 .max()
         });
-        limit
+        let mut budget = limit
             .and_then(|limit| usize::try_from(limit).ok())
             .map(|limit| (limit.saturating_mul(2) / 5).max(2_048))
-            .unwrap_or(24_000)
+            .unwrap_or(24_000);
+        if let Ok(Some(policy)) = self.store.promoted_policy("context_compaction")
+            && let Some(configured) = context::policy_budget(budget, &policy.content)
+        {
+            budget = configured;
+        }
+        budget
     }
 
     pub async fn research_call(

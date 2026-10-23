@@ -31,6 +31,6 @@ database remains under `upgrades/`.
 
 ## Current limit
 
-Simulation code directories are branch-scoped (`simulation/branches/<branch>/<attempt>`).
-Result and receipt records carry `branch_id`; physical result directories are still
-shared at the run level.
+Simulation code and result directories are branch-scoped
+(`simulation/branches/<branch>/<attempt>` and `results/<branch>/<attempt>`).
+Records and receipts carry `branch_id`.
