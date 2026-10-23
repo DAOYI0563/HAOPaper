@@ -122,6 +122,18 @@ impl Engine {
             .join("runs")
             .join(&task.run_id)
             .join("simulation")
+            .join("branches")
+            .join(
+                task.branch_id
+                    .as_deref()
+                    .filter(|id| {
+                        !id.is_empty()
+                            && id
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    })
+                    .unwrap_or("root"),
+            )
             .join(&attempt.id)
             .join("code");
         tokio::fs::create_dir_all(&directory).await?;

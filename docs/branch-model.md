@@ -31,5 +31,6 @@ database remains under `upgrades/`.
 
 ## Current limit
 
-Branch simulation directories are not physically isolated; branch ownership is
-metadata. A future version should create branch-scoped manifests and results.
+Simulation code directories are branch-scoped (`simulation/branches/<branch>/<attempt>`).
+Result and receipt records carry `branch_id`; physical result directories are still
+shared at the run level.
