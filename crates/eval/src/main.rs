@@ -242,6 +242,7 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "branch-decisions" => branch_decisions().await,
         "policy-lifecycle" => policy_lifecycle().await,
         "pivot-queue" => pivot_queue().await,
+        "policy-tool-gate" => policy_tool_gate().await,
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -649,6 +650,56 @@ fn artifact_export() -> Result<Vec<CheckResult>> {
                     .iter()
                     .any(|finding| finding.path == "PAPER.md"),
             detail: format!("{:?}", tamper_report.findings),
+        },
+    ])
+}
+
+async fn policy_tool_gate() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let draft = dispatch(
+        &engine,
+        Command::CreatePolicyDraft {
+            kind: "tool_policy".into(),
+            name: "disable-browser".into(),
+            content: r#"{"disabled_tools":["browser"]}"#.into(),
+            baseline: None,
+        },
+    )
+    .await?;
+    let id = draft["id"].as_str().context("策略缺少 id")?.to_owned();
+    dispatch(
+        &engine,
+        Command::EvaluatePolicy {
+            policy_id: id.clone(),
+            metrics: json!({"passed": true}),
+        },
+    )
+    .await?;
+    let promoted = dispatch(
+        &engine,
+        Command::PromotePolicy {
+            policy_id: id,
+            reason: "security policy".into(),
+        },
+    )
+    .await?;
+    let blocked = dispatch(&engine, Command::SetupBrowser).await;
+    let text = blocked
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    Ok(vec![
+        CheckResult {
+            name: "tool_policy_promoted".into(),
+            passed: promoted["status"] == "promoted",
+            detail: format!("{promoted}"),
+        },
+        CheckResult {
+            name: "browser_blocked".into(),
+            passed: blocked.is_err()
+                && (text.contains("浏览器工具") || text.contains("tool_disabled")),
+            detail: text,
         },
     ])
 }

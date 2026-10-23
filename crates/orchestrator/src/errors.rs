@@ -29,7 +29,21 @@ pub(crate) fn from_anyhow(error: anyhow::Error) -> AppError {
             retryable: true,
         };
     }
-    AppError::new("operation_failed", format!("{error:#}"))
+    let message = format!("{error:#}");
+    if message.contains("held-out 指标")
+        || message.contains("合并前需要")
+        || message.contains("只有进行中的分支可以合并")
+        || message.contains("当前分支状态不能剪枝")
+        || message.contains("主线不能合并")
+        || message.contains("主线不能剪枝")
+    {
+        return AppError::new("branch_blocked", message);
+    }
+    if message.contains("评测未通过，不能晋升") || message.contains("评测结果没有任务")
+    {
+        return AppError::new("eval_regression", message);
+    }
+    AppError::new("operation_failed", message)
 }
 
 #[cfg(test)]
@@ -74,6 +88,18 @@ mod tests {
         let error = from_anyhow(AppError::new("invalid_input", "bad request").into());
         assert_eq!(error.code, "invalid_input");
         assert_eq!(error.message, "bad request");
+    }
+
+    #[test]
+    fn branch_gate_errors_have_a_stable_code() {
+        let error = from_anyhow(anyhow::anyhow!("held-out 指标 0.81 未超过主线 0.80"));
+        assert_eq!(error.code, "branch_blocked");
+    }
+
+    #[test]
+    fn policy_promotion_failure_has_eval_code() {
+        let error = from_anyhow(anyhow::anyhow!("评测未通过，不能晋升"));
+        assert_eq!(error.code, "eval_regression");
     }
 
     #[test]

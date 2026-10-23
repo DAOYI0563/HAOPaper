@@ -17,6 +17,7 @@ mod context;
 mod errors;
 mod judgment;
 mod parsing;
+mod policy;
 mod recovery;
 mod science;
 
@@ -230,6 +231,17 @@ impl Engine {
 
     async fn dispatch_inner(self: &Arc<Self>, envelope: CommandEnvelope) -> Result<Value> {
         let id = &envelope.request_id;
+        if matches!(
+            &envelope.command,
+            Command::BrowserAction { .. } | Command::BrowserActions { .. } | Command::SetupBrowser
+        ) && !self.tool_allowed("browser")?
+        {
+            return Err(AppError::new(
+                "tool_disabled",
+                "当前策略已禁用浏览器工具；请在策略归档中回滚或更新 tool_policy",
+            )
+            .into());
+        }
         match envelope.command {
             Command::Workspace => Ok(serde_json::to_value(self.store.workspace()?)?),
             Command::Project { project_id } => {

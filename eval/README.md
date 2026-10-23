@@ -62,8 +62,9 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `branch-decisions` | general | root/child branch, evidence assignment, merge gate, prune/merge decisions |
 | `policy-lifecycle` | general | draft/evaluate/promote/supersede/rollback policy variants |
 | `pivot-queue` | general | pending pivot, approve/reject, one-shot decision lock |
+| `policy-tool-gate` | general | promoted tool_policy blocks browser commands |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 15-task slice; domain coverage is
+optimization/statistics. This is the initial 16-task slice; domain coverage is
 still `general` and needs domain-specific tasks before the Phase 1 domain gate
 can be considered complete.

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "policy-tool-gate",
+  "domain": "general",
+  "title": "Tool policy 禁用浏览器工具",
+  "goal": "晋升一个禁用 browser 的 tool_policy，确认 SetupBrowser 被稳定错误码拒绝。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["tool_policy_promoted", "browser_blocked"],
+  "rubric": "rubric.md"
+}

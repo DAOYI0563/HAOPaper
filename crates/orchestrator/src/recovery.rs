@@ -53,6 +53,9 @@ impl Engine {
                 *service = bind_service(service, &current)?;
             }
         }
+        if let Ok(Some(policy)) = self.store.promoted_policy("route_policy") {
+            crate::policy::apply_route_policy(&mut settings, &policy.content);
+        }
         Ok(settings)
     }
 
