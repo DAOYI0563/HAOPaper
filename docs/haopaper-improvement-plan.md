@@ -834,7 +834,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 13.3 发布门
 
-- [x] 14 个 eval 任务可重复执行；与 baseline 比较无意外回归；
+- [x] 19 个 eval 任务可重复执行；与 baseline 比较无意外回归；
 - [x] 导出 artifact 100% 通过 validator；
 - [x] Integrity Critical = 0（正常项目）；
 - [x] 旧项目迁移演练通过（v2 → v7 测试）；
