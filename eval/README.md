@@ -71,3 +71,10 @@ The plan targets 12 tasks across communications/signal processing, ML and
 optimization/statistics. This is the initial 19-task slice. The three domain tasks currently verify
 domain payload/evidence preservation; real domain algorithm benchmarks remain
 the Phase 1 open item.
+
+## Data license
+
+All committed eval tasks use synthetic or repository-local data. No
+ScienceAgentBench, RE-Bench, password-protected data, or unlicensed full-text
+papers are committed. Live eval against external datasets is a manual,
+separately licensed operation.

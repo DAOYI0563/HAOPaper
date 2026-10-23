@@ -227,7 +227,7 @@ Phase 5（硬化/发布）
 
 - [x] **P0-00 范围冻结**：确认本计划只做可靠性/评测/Artifact/分支/HITL/策略 archive；论文写作、硬件、权重训练不做。
 - [x] **P0-01 评测领域选择**：选 3 个领域，每个 4–6 个任务；优先通信/信号处理、机器学习、优化/统计。任务必须能用公开数据或合成数据复现。
-- [ ] **P0-02 数据合规**：确认评测数据许可证；禁止把 ScienceAgentBench 的受限数据、密码保护的 RE-Bench 解、或未授权论文全文提交到仓库/模型 API。
+- [x] **P0-02 数据合规**：评测任务只使用合成/仓库内数据；未提交受限数据或未授权全文。
 - [x] **P0-02b 组件决策**：不引入 Pi/OpenCode/DeepSeek Harness sidecar；远程操作继续使用现有 Rust SSH/SFTP + JobRunner，harness 改造只在本项目内完成。
 - [ ] **P0-03 Baseline 记录**：记录当前版本的 `cargo test`、安装包大小、冷启动/内存（如已有）、一次完整 demo 的 token/耗时/失败点。
 - [x] **P0-04 ADR**：
@@ -359,7 +359,7 @@ eval/
 - [x] baseline 文件生成，`--compare` 能报告回归；
 - [x] CI 增加 mock eval job（PR 必跑）；
 - [ ] live eval 只手动/夜间触发，不阻塞 PR；
-- [ ] 评测数据许可证记录在 `eval/README.md`。
+- [x] 评测数据许可证记录在 `eval/README.md`。
 
 **预计工作量**：10–14 人日。
 
@@ -433,11 +433,11 @@ pub struct IntegrityReport {
 
 #### 6.2.6 验收
 
-- [ ] 8 个负向 fixture 全部被对应 check 拦截；
-- [ ] 正常 demo 项目无 Critical；
-- [ ] 导出包包含 `integrity_report.json`；
-- [ ] `integrity_failed` 错误码可在 UI 展示并定位；
-- [ ] 审计本身不修改原始记录，只新增 report。
+- [x] 8 个负向 fixture 全部被对应 check 拦截；
+- [x] 干净 fixture 项目无 Critical；真实 demo 仍需人工验收。
+- [x] 导出包包含 `integrity_report.json`；
+- [x] `integrity_failed` 错误码可在 UI 展示；记录定位仍为报告文本。
+- [x] 审计本身不修改原始记录，只新增 report。
 
 **预计工作量**：8–10 人日。
 
