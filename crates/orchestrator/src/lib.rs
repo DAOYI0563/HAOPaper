@@ -241,6 +241,22 @@ impl Engine {
             Command::PivotRequests { project_id } => Ok(serde_json::to_value(
                 self.store.pivot_decisions(&project_id)?,
             )?),
+            Command::RequestPivot {
+                project_id,
+                kind,
+                target_id,
+                reason,
+            } => self
+                .store
+                .request_pivot(id, &project_id, &kind, target_id, &reason),
+            Command::ResolvePivot {
+                project_id,
+                decision_id,
+                approve,
+                reason,
+            } => self
+                .store
+                .resolve_pivot(id, &project_id, &decision_id, approve, &reason),
             Command::Policies => Ok(serde_json::to_value(self.store.policies()?)?),
             Command::CreatePolicyDraft {
                 kind,

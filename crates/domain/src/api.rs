@@ -22,6 +22,18 @@ pub enum Command {
     PivotRequests {
         project_id: String,
     },
+    RequestPivot {
+        project_id: String,
+        kind: String,
+        target_id: Option<String>,
+        reason: String,
+    },
+    ResolvePivot {
+        project_id: String,
+        decision_id: String,
+        approve: bool,
+        reason: String,
+    },
     CreateBranch {
         project_id: String,
         parent_id: Option<String>,

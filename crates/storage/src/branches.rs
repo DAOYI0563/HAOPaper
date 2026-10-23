@@ -169,6 +169,111 @@ impl Store {
         })
     }
 
+    pub fn request_pivot(
+        &self,
+        request: &str,
+        project: &str,
+        kind: &str,
+        target_id: Option<String>,
+        reason: &str,
+    ) -> Result<Value> {
+        if !matches!(
+            kind,
+            "change_theory" | "expand_scope" | "export_complete" | "resume_unknown"
+        ) {
+            bail!("不支持的 pivot 类型");
+        }
+        if reason.trim().is_empty() {
+            bail!("pivot 请求必须填写理由");
+        }
+        self.mutate(request, |tx| {
+            let _: Project = read_one(tx, "SELECT data FROM projects WHERE id=?1", [project])?;
+            let at = now();
+            let decision = PivotDecision {
+                id: new_id(),
+                project_id: project.into(),
+                kind: kind.into(),
+                target_id,
+                choice: "pending".into(),
+                reason: reason.trim().into(),
+                status: "pending".into(),
+                actor: "system".into(),
+                created_at: at,
+                decided_at: None,
+            };
+            tx.execute(
+                "INSERT INTO pivot_decisions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    decision.id,
+                    decision.project_id,
+                    decision.kind,
+                    decision.target_id,
+                    decision.status,
+                    decision.created_at,
+                    decision.decided_at,
+                    json(&decision)?
+                ],
+            )?;
+            event(
+                tx,
+                Some(project),
+                "pivot_requested",
+                &decision.id,
+                &value!({"kind": decision.kind, "target": decision.target_id, "reason": decision.reason}),
+            )?;
+            Ok(serde_json::to_value(decision)?)
+        })
+    }
+
+    pub fn resolve_pivot(
+        &self,
+        request: &str,
+        project: &str,
+        id: &str,
+        approve: bool,
+        reason: &str,
+    ) -> Result<Value> {
+        self.mutate(request, |tx| {
+            let mut decision: PivotDecision = read_one(
+                tx,
+                "SELECT data FROM pivot_decisions WHERE project_id=?1 AND id=?2",
+                params![project, id],
+            )?;
+            if decision.status != "pending" {
+                bail!("该 pivot 已经决定，不能重复处理");
+            }
+            if !approve && reason.trim().is_empty() {
+                bail!("拒绝 pivot 必须填写理由");
+            }
+            let at = now();
+            decision.status = if approve { "approved" } else { "rejected" }.into();
+            decision.choice = if approve { "approve" } else { "reject" }.into();
+            if !reason.trim().is_empty() {
+                decision.reason = format!("{}；决定：{}", decision.reason, reason.trim());
+            }
+            decision.actor = "local_user".into();
+            decision.decided_at = Some(at);
+            tx.execute(
+                "UPDATE pivot_decisions SET status=?3,decided_at=?4,data=?5 WHERE project_id=?1 AND id=?2",
+                params![
+                    project,
+                    id,
+                    decision.status,
+                    decision.decided_at,
+                    json(&decision)?
+                ],
+            )?;
+            event(
+                tx,
+                Some(project),
+                "pivot_resolved",
+                id,
+                &value!({"kind": decision.kind, "status": decision.status, "reason": decision.reason}),
+            )?;
+            Ok(serde_json::to_value(decision)?)
+        })
+    }
+
     pub fn pivot_decisions(&self, project: &str) -> Result<Vec<PivotDecision>> {
         let conn = self.lock()?;
         read_many(

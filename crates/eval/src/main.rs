@@ -241,6 +241,7 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "run-control" => run_control().await,
         "branch-decisions" => branch_decisions().await,
         "policy-lifecycle" => policy_lifecycle().await,
+        "pivot-queue" => pivot_queue().await,
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -648,6 +649,97 @@ fn artifact_export() -> Result<Vec<CheckResult>> {
                     .iter()
                     .any(|finding| finding.path == "PAPER.md"),
             detail: format!("{:?}", tamper_report.findings),
+        },
+    ])
+}
+
+async fn pivot_queue() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · Pivot", "验证 pivot 队列。").await?;
+    let requested = dispatch(
+        &engine,
+        Command::RequestPivot {
+            project_id: project_id.clone(),
+            kind: "change_theory".into(),
+            target_id: Some("theory-1".into()),
+            reason: "新证据反驳了原假设".into(),
+        },
+    )
+    .await?;
+    let decision_id = requested["id"]
+        .as_str()
+        .context("pivot 缺少 id")?
+        .to_owned();
+    let approved = dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id: decision_id.clone(),
+            approve: true,
+            reason: "证据充分".into(),
+        },
+    )
+    .await?;
+    let duplicate = dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id,
+            approve: true,
+            reason: "重复".into(),
+        },
+    )
+    .await;
+    let rejected_request = dispatch(
+        &engine,
+        Command::RequestPivot {
+            project_id: project_id.clone(),
+            kind: "expand_scope".into(),
+            target_id: None,
+            reason: "扩大研究范围".into(),
+        },
+    )
+    .await?;
+    let rejected = dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id: rejected_request["id"]
+                .as_str()
+                .context("pivot 缺少 id")?
+                .to_owned(),
+            approve: false,
+            reason: "超出用户目标".into(),
+        },
+    )
+    .await?;
+    let list = dispatch(&engine, Command::PivotRequests { project_id }).await?;
+    Ok(vec![
+        CheckResult {
+            name: "pending_created".into(),
+            passed: requested["status"] == "pending"
+                && requested["actor"] == "system"
+                && requested["choice"] == "pending",
+            detail: format!("{requested}"),
+        },
+        CheckResult {
+            name: "approval_resolved".into(),
+            passed: approved["status"] == "approved"
+                && approved["choice"] == "approve"
+                && approved["actor"] == "local_user"
+                && approved["decided_at"].is_string()
+                && duplicate.is_err(),
+            detail: format!("approved={approved} duplicate={duplicate:?}"),
+        },
+        CheckResult {
+            name: "reject_locked".into(),
+            passed: rejected["status"] == "rejected"
+                && rejected["choice"] == "reject"
+                && rejected["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("超出用户目标"))
+                && list.as_array().is_some_and(|items| items.len() == 2),
+            detail: format!("rejected={rejected} list={list}"),
         },
     ])
 }

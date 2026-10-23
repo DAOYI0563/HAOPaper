@@ -720,6 +720,9 @@ fn Branches() -> impl IntoView {
     let falsifier = RwSignal::new(String::new());
     let parent = RwSignal::new(String::new());
     let compare = RwSignal::new(Vec::<String>::new());
+    let pivot_kind = RwSignal::new("change_theory".to_owned());
+    let pivot_target = RwSignal::new(String::new());
+    let pivot_reason = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let create = move |_| {
         let project_id = ui.selected.get_untracked();
@@ -762,6 +765,37 @@ fn Branches() -> impl IntoView {
             busy.set(false);
         });
     };
+    let request_pivot = move |_| {
+        let project_id = ui.selected.get_untracked();
+        let kind = pivot_kind.get_untracked();
+        let target = pivot_target.get_untracked().trim().to_owned();
+        let reason = pivot_reason.get_untracked().trim().to_owned();
+        if project_id.is_empty() || reason.is_empty() {
+            ui.error.set("请选择项目并填写 pivot 理由".into());
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<PivotDecision>(Command::RequestPivot {
+                project_id,
+                kind,
+                target_id: if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
+                reason,
+            })
+            .await
+            {
+                Ok(_) => {
+                    ui.notice.set("Pivot 请求已创建，等待决定".into());
+                    pivot_reason.set(String::new());
+                    ui.refresh();
+                }
+                Err(error) => ui.error.set(error),
+            }
+        });
+    };
     view! {<div class="view">
         <section class="panel"><div class="panel-top"><div><h2>"新建研究分支"</h2><span class="small muted">"每个分支必须有可反驳的假设；合并/剪枝需要理由"</span></div></div><div class="panel-body">
             <div class="form-grid"><div class="field"><label for="branch-parent">"父分支"</label><select id="branch-parent" prop:value=move||parent.get() on:change=move|e|parent.set(event_target_value(&e))><option value="">"默认：主线"</option>{move||ui.project.get().map(|p|p.branches.into_iter().filter(|b|matches!(b.status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)).map(|b|view!{<option value=b.id.clone()>{format!("{} · {}",b.title,b.status.label())}</option>}).collect_view()).unwrap_or_default()}</select></div>
@@ -785,11 +819,18 @@ fn Branches() -> impl IntoView {
             }/>
         </div></section>
         <Show when=move||!compare.get().is_empty() fallback=||view!{}><section class="panel"><div class="panel-top"><h2>"分支对比"</h2><button class="button quiet" on:click=move |_|compare.set(Vec::new())>"清空"</button></div><div class="panel-body"><div class="table-wrap"><table><thead><tr><th>"分支"</th><th>"状态"</th><th>"test"</th><th>"trunk"</th><th>"margin"</th><th>"证据"</th></tr></thead><tbody>{move||{let selected=compare.get();ui.project.get().map(|p|p.branches.into_iter().filter(|b|selected.iter().any(|id|id==&b.id)).map(|b|view!{<tr><td>{b.title.clone()}</td><td>{b.status.label()}</td><td>{b.test_metric.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.trunk_metric.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.merge_margin.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.evidence_refs.len()}</td></tr>}).collect_view()).unwrap_or_default()}}</tbody></table></div></div></section></Show>
-        <section class="panel"><div class="panel-top"><h2>"决策记录"</h2><span class="small muted">"合并、剪枝的人类决定"</span></div><div class="panel-body">
-            <Show when=move||ui.project.get().is_some_and(|p|p.pivot_decisions.is_empty()) fallback=||view!{}><p class="muted">"还没有分支决策。"</p></Show>
+        <section class="panel"><div class="panel-top"><h2>"待处理决策"</h2><span class="small muted">"change theory / expand scope / export complete / resume unknown"</span></div><div class="panel-body">
+            <div class="form-grid"><div class="field"><label for="pivot-kind">"Pivot 类型"</label><select id="pivot-kind" prop:value=move||pivot_kind.get() on:change=move|e|pivot_kind.set(event_target_value(&e))><option value="change_theory">"修改理论假设"</option><option value="expand_scope">"扩大研究范围"</option><option value="export_complete">"导出并标记完成"</option><option value="resume_unknown">"重试未知结果"</option></select></div><div class="field"><label for="pivot-target">"目标对象（可选）"</label><input id="pivot-target" prop:value=move||pivot_target.get() on:input=move|e|pivot_target.set(event_target_value(&e))/></div></div>
+            <div class="field"><label for="pivot-reason">"请求理由"</label><textarea id="pivot-reason" rows="2" prop:value=move||pivot_reason.get() on:input=move|e|pivot_reason.set(event_target_value(&e))/></div>
+            <button class="button primary mt-16" on:click=request_pivot>"发起 Pivot"</button>
+            <Show when=move||ui.project.get().is_some_and(|p|p.pivot_decisions.is_empty()) fallback=||view!{}><p class="muted mt-16">"还没有决策记录。"</p></Show>
             <For each=move||ui.project.get().map(|p|p.pivot_decisions).unwrap_or_default() key=|d|(d.id.clone(),d.decided_at.clone()) children=move|decision|{
                 let target=decision.target_id.clone().unwrap_or_default();
-                view!{<div class="file-row"><Icon name="tree"/><div><strong>{format!("{} · {}",decision.kind,decision.choice)}</strong><small>{format!("目标 {} · {} · {}",target,decision.actor,decision.decided_at.clone().unwrap_or_default())}</small><p class="small muted preserve-lines">{decision.reason.clone()}</p></div><span class="tag">{decision.status.clone()}</span></div>}
+                let pending=decision.status=="pending";
+                let project_id=decision.project_id.clone();let decision_id=decision.id.clone();
+                let approve={let project_id=project_id.clone();let decision_id=decision_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("批准理由（可选）").ok().flatten())else{return;};let project_id=project_id.clone();let decision_id=decision_id.clone();spawn_local(async move{match api::rpc::<PivotDecision>(Command::ResolvePivot{project_id,decision_id,approve:true,reason}).await{Ok(_)=>{ui.notice.set("Pivot 已批准".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
+                let reject={let project_id=project_id.clone();let decision_id=decision_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("拒绝理由（必填）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let decision_id=decision_id.clone();spawn_local(async move{match api::rpc::<PivotDecision>(Command::ResolvePivot{project_id,decision_id,approve:false,reason}).await{Ok(_)=>{ui.notice.set("Pivot 已拒绝".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
+                view!{<div class="file-row"><Icon name="tree"/><div><strong>{format!("{} · {}",decision.kind,decision.choice)}</strong><small>{format!("目标 {} · {} · {}",target,decision.actor,decision.decided_at.clone().unwrap_or_default())}</small><p class="small muted preserve-lines">{decision.reason.clone()}</p></div><div class="button-row"><span class="tag">{decision.status.clone()}</span>{if pending{view!{<button class="button quiet" on:click=approve>"批准"</button><button class="button quiet" on:click=reject>"拒绝"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
             }/>
         </div></section>
     </div>}
