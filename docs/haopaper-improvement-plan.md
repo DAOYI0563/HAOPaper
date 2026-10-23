@@ -29,7 +29,7 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | 分支树范围 | 已确认 | 完整 UI，直接 master；不做 CLI-only |
 | Pivot 边界 | 已确认 | merge/prune/change theory/expand/export 必须人类确认 |
 | Integrity v1 | 部分完成 | `haopaper-integrity` crate + 9 组检查 + 导出 Gate + 成果页面板；数值一致性、artifact 链接、dead-end、export manifest 待补 |
-| Eval Harness | 部分完成 | `haopaper-eval` crate + 8 个任务 + baseline + CI；12 个任务目标仍待补齐 |
+| Eval Harness | 部分完成 | `haopaper-eval` crate + 12 个任务 + baseline + CI；任务数量达标，领域分布仍为 general |
 | Artifact v1 | 部分完成 | `haopaper-artifact` crate + manifest/hash/validator + 导出集成 + 成果页入口；schema/UI 细节与回归待补 |
 | Branch/Pivot/Policy | 未开始 | Phase 3–4 |
 

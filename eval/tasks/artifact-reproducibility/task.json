@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "artifact-reproducibility",
+  "domain": "general",
+  "title": "同一 archive 两次导出字节稳定",
+  "goal": "对同一冻结 archive 导出两次，确认文件 hash、PAPER.md 和 manifest 的确定性字段一致。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["same_hashes", "same_paper", "same_manifest"],
+  "rubric": "rubric.md"
+}

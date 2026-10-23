@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "run_id": "5babd5c9-3476-4f13-a0b9-76b7a227efd8",
-  "started_at": "2026-10-23T17:48:13.171Z",
-  "finished_at": "2026-10-23T17:48:13.233Z",
+  "run_id": "d72a6424-28d4-4139-bf7f-8114f62b70ad",
+  "started_at": "2026-10-23T17:55:18.082Z",
+  "finished_at": "2026-10-23T17:55:18.158Z",
   "mode": "mock",
   "tasks": [
     {
@@ -11,7 +11,7 @@
       "domain": "general",
       "goal": "验证 run 处于排队状态时归档被拒绝；取消 run 后归档成功。",
       "status": "passed",
-      "duration_ms": 39,
+      "duration_ms": 36,
       "checks": [
         {
           "name": "archive_blocked",
@@ -32,7 +32,7 @@
       "domain": "general",
       "goal": "从冻结 archive 导出机器可读 artifact，校验 manifest/hash，并确认篡改会被拦截。",
       "status": "passed",
-      "duration_ms": 3,
+      "duration_ms": 4,
       "checks": [
         {
           "name": "manifest_complete",
@@ -48,6 +48,32 @@
           "name": "tamper_detected",
           "passed": true,
           "detail": "[ValidationFinding { path: \"PAPER.md\", message: \"大小不匹配：manifest 557，实际 8\" }, ValidationFinding { path: \"PAPER.md\", message: \"sha256 不匹配\" }]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "artifact-reproducibility",
+      "title": "同一 archive 两次导出字节稳定",
+      "domain": "general",
+      "goal": "对同一冻结 archive 导出两次，确认文件 hash、PAPER.md 和 manifest 的确定性字段一致。",
+      "status": "passed",
+      "duration_ms": 0,
+      "checks": [
+        {
+          "name": "same_hashes",
+          "passed": true,
+          "detail": "first=9 files second=9 files"
+        },
+        {
+          "name": "same_paper",
+          "passed": true,
+          "detail": "PAPER.md bytes compared"
+        },
+        {
+          "name": "same_manifest",
+          "passed": true,
+          "detail": "manifest.json bytes compared"
         }
       ],
       "error": null
@@ -126,7 +152,7 @@
         {
           "name": "same_receipt",
           "passed": true,
-          "detail": "first={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"dd61ad1e-9742-4dbe-ac1b-ed4ddd1e7157\",\"request_id\":\"8fd134a1-2e49-46a5-bac1-77715366303f\",\"state\":\"queued\"} second={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"dd61ad1e-9742-4dbe-ac1b-ed4ddd1e7157\",\"request_id\":\"8fd134a1-2e49-46a5-bac1-77715366303f\",\"state\":\"queued\"}"
+          "detail": "first={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"deb98c20-2e67-4651-8e78-45925045fe9a\",\"request_id\":\"729764bf-ee36-4188-b3c8-10b78c2d89ff\",\"state\":\"queued\"} second={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"deb98c20-2e67-4651-8e78-45925045fe9a\",\"request_id\":\"729764bf-ee36-4188-b3c8-10b78c2d89ff\",\"state\":\"queued\"}"
         },
         {
           "name": "one_message",
@@ -152,12 +178,12 @@
         {
           "name": "project_created",
           "passed": true,
-          "detail": "first_id=\"72e5a197-f9ea-41f6-b9af-32279d97de43\" second_id=\"72e5a197-f9ea-41f6-b9af-32279d97de43\" projects=[{\"active_run_id\":\"595ffb1e-a138-45cc-9668-83851d78f48f\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:48:13.223Z\",\"id\":\"72e5a197-f9ea-41f6-b9af-32279d97de43\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T17:48:13.223Z\"}]"
+          "detail": "first_id=\"a0176ed0-1e0a-490e-b825-3f597cdfc54a\" second_id=\"a0176ed0-1e0a-490e-b825-3f597cdfc54a\" projects=[{\"active_run_id\":\"c437959a-49f4-4938-9229-8cedf9711779\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:55:18.132Z\",\"id\":\"a0176ed0-1e0a-490e-b825-3f597cdfc54a\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T17:55:18.132Z\"}]"
         },
         {
           "name": "initial_message_saved",
           "passed": true,
-          "detail": "messages=[{\"attachments\":[],\"command_id\":\"263e4e61-b45b-433b-a7b6-e70d7dbe6ea2\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:48:13.223Z\",\"id\":\"aa5b397e-05a5-41d9-b9d8-a5ae5e1a2396\",\"project_id\":\"72e5a197-f9ea-41f6-b9af-32279d97de43\",\"role\":\"user\",\"run_id\":\"595ffb1e-a138-45cc-9668-83851d78f48f\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
+          "detail": "messages=[{\"attachments\":[],\"command_id\":\"4ff7908e-0813-4358-85a3-9c5be6ad5e47\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:55:18.132Z\",\"id\":\"92808865-028f-4848-83bf-9d5107fbf127\",\"project_id\":\"a0176ed0-1e0a-490e-b825-3f597cdfc54a\",\"role\":\"user\",\"run_id\":\"c437959a-49f4-4938-9229-8cedf9711779\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
         },
         {
           "name": "duplicate_request_idempotent",
@@ -167,7 +193,70 @@
         {
           "name": "chat_task_queued",
           "passed": true,
-          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"bdb7e312-5e74-4739-805d-6f1c72ff200d\",\"request_id\":\"6bcbbe2e-7e92-48a1-b9ff-6edcc420cf34\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"created_at\":\"2026-10-23T17:48:13.225Z\",\"dependencies\":[],\"id\":\"bdb7e312-5e74-4739-805d-6f1c72ff200d\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"72e5a197-f9ea-41f6-b9af-32279d97de43\",\"reason\":null,\"research_revision\":1,\"run_id\":\"595ffb1e-a138-45cc-9668-83851d78f48f\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T17:48:13.225Z\"}]"
+          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"d9bc4312-cb16-4f40-9ba4-d72ef552c072\",\"request_id\":\"aa17f2b6-adfe-488c-abfb-6dcd1fd7d8fd\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"created_at\":\"2026-10-23T17:55:18.133Z\",\"dependencies\":[],\"id\":\"d9bc4312-cb16-4f40-9ba4-d72ef552c072\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"a0176ed0-1e0a-490e-b825-3f597cdfc54a\",\"reason\":null,\"research_revision\":1,\"run_id\":\"c437959a-49f4-4938-9229-8cedf9711779\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T17:55:18.133Z\"}]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "records-pagination",
+      "title": "资料记录分页与查询",
+      "domain": "general",
+      "goal": "插入固定记录，验证 Records 命令的 total/offset/limit 和子串查询。",
+      "status": "passed",
+      "duration_ms": 6,
+      "checks": [
+        {
+          "name": "page_metadata",
+          "passed": true,
+          "detail": "page={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"ordinary text\"},\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-1\",\"kind\":\"note\",\"project_id\":\"a71bbecd-face-409d-94fb-ea057c667233\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 1\"},{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"a71bbecd-face-409d-94fb-ea057c667233\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":2,\"offset\":1,\"total\":5}"
+        },
+        {
+          "name": "query_filter",
+          "passed": true,
+          "detail": "query={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"a71bbecd-face-409d-94fb-ea057c667233\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":10,\"offset\":0,\"total\":1}"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "run-control",
+      "title": "运行状态转换：排队、暂停、取消",
+      "domain": "general",
+      "goal": "创建项目后依次 Start、Pause、Cancel，验证 run 状态和回执。",
+      "status": "passed",
+      "duration_ms": 6,
+      "checks": [
+        {
+          "name": "start_queues",
+          "passed": true,
+          "detail": "initial=\"PAUSED\" start=\"QUEUED\" queued=\"QUEUED\""
+        },
+        {
+          "name": "pause_pauses",
+          "passed": true,
+          "detail": "pause=\"PAUSED\" paused=\"PAUSED\""
+        },
+        {
+          "name": "cancel_cancels",
+          "passed": true,
+          "detail": "cancel=\"CANCELLED\" cancelled=\"CANCELLED\""
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "settings-context-limit",
+      "title": "过小的模型上下文上限被拒绝",
+      "domain": "general",
+      "goal": "构造 context_limit=512 的模型配置，确认 SaveSettings 返回 invalid_context_limit。",
+      "status": "passed",
+      "duration_ms": 5,
+      "checks": [
+        {
+          "name": "context_limit_rejected",
+          "passed": true,
+          "detail": "模型 eval-model 的上下文上限至少为 1024 tokens"
         }
       ],
       "error": null
@@ -178,7 +267,7 @@
       "domain": "general",
       "goal": "读取设置、成功保存一次，然后用旧 revision 保存，确认并发保护生效。",
       "status": "passed",
-      "duration_ms": 6,
+      "duration_ms": 5,
       "checks": [
         {
           "name": "settings_saved",
@@ -195,8 +284,8 @@
     }
   ],
   "summary": {
-    "total": 8,
-    "passed": 8,
+    "total": 12,
+    "passed": 12,
     "failed": 0,
     "errors": 0,
     "regressions": []

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "settings-context-limit",
+  "domain": "general",
+  "title": "过小的模型上下文上限被拒绝",
+  "goal": "构造 context_limit=512 的模型配置，确认 SaveSettings 返回 invalid_context_limit。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["context_limit_rejected"],
+  "rubric": "rubric.md"
+}

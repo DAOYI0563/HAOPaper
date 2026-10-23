@@ -231,10 +231,14 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "message-idempotency" => message_idempotency().await,
         "archive-guard" => archive_guard().await,
         "settings-revision-guard" => settings_revision_guard().await,
+        "settings-context-limit" => settings_context_limit().await,
+        "records-pagination" => records_pagination().await,
         "integrity-clean" => integrity_clean(),
         "integrity-broken" => integrity_broken(),
         "integrity-proof-gap" => integrity_proof_gap(),
         "artifact-export" => artifact_export(),
+        "artifact-reproducibility" => artifact_reproducibility(),
+        "run-control" => run_control().await,
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -455,6 +459,111 @@ async fn settings_revision_guard() -> Result<Vec<CheckResult>> {
     ])
 }
 
+async fn records_pagination() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · 记录分页", "验证记录分页。").await?;
+    for index in 0..5 {
+        let record = Record {
+            id: format!("note-{index}"),
+            project_id: project_id.clone(),
+            run_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "note".into(),
+            title: format!("note {index}"),
+            body: json!({
+                "text": if index == 2 { "a needle in the body" } else { "ordinary text" }
+            }),
+            evidence_kind: EvidenceKind::Inference,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        engine.store.insert_record(&record)?;
+    }
+    let page = dispatch(
+        &engine,
+        Command::Records {
+            project_id: project_id.clone(),
+            kind: None,
+            query: String::new(),
+            offset: 1,
+            limit: 2,
+        },
+    )
+    .await?;
+    let query = dispatch(
+        &engine,
+        Command::Records {
+            project_id,
+            kind: None,
+            query: "needle".into(),
+            offset: 0,
+            limit: 10,
+        },
+    )
+    .await?;
+    Ok(vec![
+        CheckResult {
+            name: "page_metadata".into(),
+            passed: page["total"] == 5
+                && page["offset"] == 1
+                && page["limit"] == 2
+                && page["items"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 2),
+            detail: format!("page={page}"),
+        },
+        CheckResult {
+            name: "query_filter".into(),
+            passed: query["total"] == 1
+                && query["items"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 1 && items[0]["id"] == "note-2"),
+            detail: format!("query={query}"),
+        },
+    ])
+}
+
+async fn settings_context_limit() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let current = dispatch(&engine, Command::ReadSettings).await?;
+    let mut settings: Settings = serde_json::from_value(current)?;
+    settings.providers.push(ModelProvider {
+        id: "eval-provider".into(),
+        name: "Eval Provider".into(),
+        revision: 1,
+        enabled: true,
+        protocol: ModelProtocol::OpenaiChatCompletions,
+        base_url: "http://127.0.0.1:9".into(),
+        endpoint: None,
+        credential_ref: None,
+        auth_header: None,
+        extra_headers: Default::default(),
+        secret_headers: Default::default(),
+        models: vec![ModelDefinition {
+            id: "eval-model".into(),
+            identity: "eval-model".into(),
+            context_limit: Some(512),
+            ..Default::default()
+        }],
+        models_endpoint: None,
+        anthropic_version: None,
+    });
+    let rejected = dispatch(&engine, Command::SaveSettings { settings }).await;
+    let text = rejected
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    Ok(vec![CheckResult {
+        name: "context_limit_rejected".into(),
+        passed: rejected.is_err() && text.contains("1024"),
+        detail: text,
+    }])
+}
+
 fn integrity_proof_gap() -> Result<Vec<CheckResult>> {
     let record = fixture_record(
         "theory_package",
@@ -536,6 +645,118 @@ fn artifact_export() -> Result<Vec<CheckResult>> {
                     .iter()
                     .any(|finding| finding.path == "PAPER.md"),
             detail: format!("{:?}", tamper_report.findings),
+        },
+    ])
+}
+
+fn artifact_reproducibility() -> Result<Vec<CheckResult>> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = haopaper_artifact::export(&clean_archive(), first.path())?;
+    let b = haopaper_artifact::export(&clean_archive(), second.path())?;
+    let same_hashes = a.files == b.files;
+    let same_paper = std::fs::read(first.path().join("PAPER.md"))?
+        == std::fs::read(second.path().join("PAPER.md"))?;
+    let same_manifest = std::fs::read(first.path().join("manifest.json"))?
+        == std::fs::read(second.path().join("manifest.json"))?;
+    Ok(vec![
+        CheckResult {
+            name: "same_hashes".into(),
+            passed: same_hashes,
+            detail: format!(
+                "first={} files second={} files",
+                a.files.len(),
+                b.files.len()
+            ),
+        },
+        CheckResult {
+            name: "same_paper".into(),
+            passed: same_paper,
+            detail: "PAPER.md bytes compared".into(),
+        },
+        CheckResult {
+            name: "same_manifest".into(),
+            passed: same_manifest,
+            detail: "manifest.json bytes compared".into(),
+        },
+    ])
+}
+
+async fn run_control() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · 运行控制", "验证运行状态转换。").await?;
+    let initial = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let start = dispatch(
+        &engine,
+        Command::ControlRun {
+            project_id: project_id.clone(),
+            action: RunControl::Start,
+        },
+    )
+    .await?;
+    let queued = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let pause = dispatch(
+        &engine,
+        Command::ControlRun {
+            project_id: project_id.clone(),
+            action: RunControl::Pause,
+        },
+    )
+    .await?;
+    let paused = dispatch(
+        &engine,
+        Command::Project {
+            project_id: project_id.clone(),
+        },
+    )
+    .await?;
+    let cancel = dispatch(
+        &engine,
+        Command::ControlRun {
+            project_id: project_id.clone(),
+            action: RunControl::Cancel,
+        },
+    )
+    .await?;
+    let cancelled = dispatch(&engine, Command::Project { project_id }).await?;
+    Ok(vec![
+        CheckResult {
+            name: "start_queues".into(),
+            passed: initial["run"]["status"] == "PAUSED"
+                && start["state"] == "QUEUED"
+                && queued["run"]["status"] == "QUEUED",
+            detail: format!(
+                "initial={} start={} queued={}",
+                initial["run"]["status"], start["state"], queued["run"]["status"]
+            ),
+        },
+        CheckResult {
+            name: "pause_pauses".into(),
+            passed: pause["state"] == "PAUSED" && paused["run"]["status"] == "PAUSED",
+            detail: format!(
+                "pause={} paused={}",
+                pause["state"], paused["run"]["status"]
+            ),
+        },
+        CheckResult {
+            name: "cancel_cancels".into(),
+            passed: cancel["state"] == "CANCELLED" && cancelled["run"]["status"] == "CANCELLED",
+            detail: format!(
+                "cancel={} cancelled={}",
+                cancel["state"], cancelled["run"]["status"]
+            ),
         },
     ])
 }

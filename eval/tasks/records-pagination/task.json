@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "records-pagination",
+  "domain": "general",
+  "title": "资料记录分页与查询",
+  "goal": "插入固定记录，验证 Records 命令的 total/offset/limit 和子串查询。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["page_metadata", "query_filter"],
+  "rubric": "rubric.md"
+}

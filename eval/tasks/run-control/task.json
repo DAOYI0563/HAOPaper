@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "run-control",
+  "domain": "general",
+  "title": "运行状态转换：排队、暂停、取消",
+  "goal": "创建项目后依次 Start、Pause、Cancel，验证 run 状态和回执。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["start_queues", "pause_pauses", "cancel_cancels"],
+  "rubric": "rubric.md"
+}

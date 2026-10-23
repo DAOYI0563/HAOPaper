@@ -55,6 +55,12 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `archive-guard` | general | a queued run blocks archive until cancelled |
 | `settings-revision-guard` | general | stale settings revisions are rejected |
 | `artifact-export` | general | artifact manifest, hash validation and tamper detection |
+| `artifact-reproducibility` | general | two exports produce identical hashes and bytes |
+| `run-control` | general | start/pause/cancel run transitions |
+| `records-pagination` | general | record total/offset/limit and substring query |
+| `settings-context-limit` | general | context_limit below 1024 is rejected |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 8-task slice.
+optimization/statistics. This is the initial 12-task slice; domain coverage is
+still `general` and needs domain-specific tasks before the Phase 1 domain gate
+can be considered complete.
