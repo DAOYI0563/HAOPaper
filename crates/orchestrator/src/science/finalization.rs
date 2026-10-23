@@ -234,6 +234,31 @@ impl Engine {
         if archive.run.research_revision != expected_revision {
             bail!("导出任务对应的修订已经改变，请重新创建快照");
         }
+        let integrity = haopaper_integrity::audit(&archive);
+        let integrity_record = self.science_record(
+            task,
+            attempt,
+            "integrity_report",
+            "科研完整性审计",
+            serde_json::to_value(&integrity)?,
+            EvidenceKind::Inference,
+            vec![],
+        )?;
+        self.store.insert_record(&integrity_record)?;
+        if !integrity.passed {
+            let critical = integrity.counts.get("critical").copied().unwrap_or(0);
+            let messages = integrity
+                .findings
+                .iter()
+                .filter(|finding| finding.severity == haopaper_domain::Severity::Critical)
+                .take(3)
+                .map(|finding| finding.message.as_str())
+                .collect::<Vec<_>>()
+                .join("；");
+            bail!(
+                "完整性审计未通过（{critical} 个 Critical）：{messages}；完整报告已保存为 integrity_report"
+            );
+        }
         let result = tokio::task::spawn_blocking(move || {
             haopaper_report::export(&archive, &root, &destination, &assets)
         })

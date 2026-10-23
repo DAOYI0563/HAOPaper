@@ -20,6 +20,19 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 
 本计划按“先可评分，再可审计，再可积累，最后才受控进化”的顺序推进。**在评测 harness 和完整性审计完成前，不启动任何 RSI/自进化功能。**
 
+### 0.1 实施状态（2026-10-24）
+
+| 项 | 状态 | 说明 |
+| --- | --- | --- |
+| 组件决策 | 已完成 | 不引入 Pi/OpenCode/DSH sidecar；只改本项目 Rust harness |
+| 评测领域 | 已确认 | 通信/信号处理、ML、优化/统计 |
+| 分支树范围 | 已确认 | 完整 UI，直接 master；不做 CLI-only |
+| Pivot 边界 | 已确认 | merge/prune/change theory/expand/export 必须人类确认 |
+| Integrity v1 | 部分完成 | `haopaper-integrity` crate + 9 组检查 + 导出 Gate + 成果页面板；数值一致性、artifact 链接、dead-end、export manifest 待补 |
+| Eval Harness | 未开始 | Phase 1 剩余主体 |
+| Artifact v1 | 未开始 | Phase 2 |
+| Branch/Pivot/Policy | 未开始 | Phase 3–4 |
+
 ---
 
 ## 1. 目标与非目标
@@ -111,7 +124,7 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │ Remote Compute（SSH/SFTP、JobRunner、direct/Slurm）           │
-│ 可选：容器化 Pi Remote Operator（仅 P2，窄工具、审计）          │
+│ 原生远程操作：SSH/SFTP + JobRunner（不引入外部 agent sidecar） │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -126,8 +139,8 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | Phase 2 | 第 5–8 周 | Research Artifact Protocol | 导出可校验；旧报告兼容；README/ADR 完成 |
 | Phase 3 | 第 9–12 周 | 假设树 + held-out + 最小 Pivot | 双分支运行、合并/剪枝（人工确认）、旧项目迁移通过 |
 | Phase 4 | 第 13–16 周 | HITL Pivot 完整化 + Policy Archive | 四类 pivot 持久化；两个策略变体可比/可回滚 |
-| Phase 5 | 第 17–18 周 | 收敛、硬化、可选 Pi 试点 | 全量回归；发布说明；风险清单关闭 |
-| 后续 | 第 19 周+ | 仿真代码程序进化、Pi 容器化 | 单独立项 |
+| Phase 5 | 第 17–18 周 | 收敛、硬化、发布 | 全量回归；发布说明；风险清单关闭 |
+| 后续 | 第 19 周+ | 仿真代码程序进化、远程 operator 深化 | 单独立项 |
 
 > 每个 Phase 结束时必须能演示，不以“代码写完”作为完成标准。
 
@@ -148,7 +161,7 @@ Phase 3（Branch Tree） ◄──── Branch/Pivot schema
 Phase 4（HITL + Policy Archive） ◄──── Eval Harness 可作为适应度函数
                                    │
                                    ▼
-Phase 5（硬化/可选 Operator）
+Phase 5（硬化/发布）
 ```
 
 硬依赖：
@@ -166,7 +179,6 @@ Phase 5（硬化/可选 Operator）
 | `v0.3-artifact` | artifact v1 + validator + UI 只读 | Phase 2 |
 | `v0.4-branch` | 双分支 + held-out + pivot 最小版 | Phase 3 + 9.1 |
 | `v0.5-policy` | policy archive + 评测/晋升/回滚 | Phase 4 |
-| `v0.6-operator` | 可选 Pi/Remote Operator 试点 | Phase 5 |
 
 每个版本独立可发布；后一版本不得破坏前一版本的数据库和导出格式。
 
@@ -175,6 +187,7 @@ Phase 5（硬化/可选 Operator）
 - 单用户、Windows 桌面、本地 SQLite；不引入服务端账户。
 - 评测数据可公开或合成；不把受限数据集提交到仓库。
 - 真实模型评测可接受手动/夜间运行，不要求每个 PR 调真实 API。
+- 不引入外部 agent sidecar；所有新能力在 Rust workspace 内实现，保持 Windows 端无 Node 运行时依赖。
 - 远程计算目标可复现；若目标不可用，评测任务可降级为本地 mock。
 - 计划周期按 1 名主程 + 0.5 名测试/设计估算；若单人全职，日历周期约 ×1.5。
 
@@ -200,7 +213,7 @@ Phase 5（硬化/可选 Operator）
 | 15 | Policy schema、draft/evaluate、baseline 对比 | 两个变体可比 |
 | 16 | promote/rollback、UI、审计、`v0.5-policy` | Phase 4 退出 |
 | 17 | 全量回归、迁移演练、安全审查、性能 | 发布候选 |
-| 18 | 文档、release notes、可选 Pi 试点 | 发布/复盘 |
+| 18 | 文档、release notes、发布复盘 | 发布/复盘 |
 
 > 排期是基线，不是承诺；每周未达到交付物时优先砍范围（先砍完整树 UI、再砍 Policy 类型），不要砍 integrity 和 eval。
 
@@ -213,6 +226,7 @@ Phase 5（硬化/可选 Operator）
 - [ ] **P0-00 范围冻结**：确认本计划只做可靠性/评测/Artifact/分支/HITL/策略 archive；论文写作、硬件、权重训练不做。
 - [ ] **P0-01 评测领域选择**：选 3 个领域，每个 4–6 个任务；优先通信/信号处理、机器学习、优化/统计。任务必须能用公开数据或合成数据复现。
 - [ ] **P0-02 数据合规**：确认评测数据许可证；禁止把 ScienceAgentBench 的受限数据、密码保护的 RE-Bench 解、或未授权论文全文提交到仓库/模型 API。
+- [ ] **P0-02b 组件决策**：不引入 Pi/OpenCode/DeepSeek Harness sidecar；远程操作继续使用现有 Rust SSH/SFTP + JobRunner，harness 改造只在本项目内完成。
 - [ ] **P0-03 Baseline 记录**：记录当前版本的 `cargo test`、安装包大小、冷启动/内存（如已有）、一次完整 demo 的 token/耗时/失败点。
 - [ ] **P0-04 ADR**：
   - ADR-001：评测 harness 独立于项目数据库；
@@ -502,7 +516,7 @@ pub struct IntegrityReport {
 
 ## 8. Phase 3：假设树与 held-out 评估（第 9–12 周）
 
-> 这是最大的结构性改动。若资源不足，可把“双分支 + merge gate”作为最小版本，完整树 UI 后置。
+> 这是最大的结构性改动。完整树 UI 是必做项；不接受只做 CLI 或隐藏入口。
 
 ### 8.1 数据模型
 
@@ -703,19 +717,12 @@ draft → eval harness → evaluated → human approve → promoted → active
 - [ ] 迁移演练：v3 → v4 数据库、旧项目打开、导出、回滚；
 - [ ] 发布说明与已知限制。
 
-### 10.2 可选：Pi Remote Operator 试点
+### 10.2 远程操作边界（已决定：不引入外部 agent）
 
-仅在 P0/P1 完成后启动，且必须满足：
-
-- Pi 运行在远程 Linux 容器，不在 Windows 宿主；
-- 工具白名单：read_log、read_file、propose_patch、run_allowlisted_command、submit_job、job_status；
-- 无宿主凭据；网络出口限制；
-- 每次工具调用写 `tool_trace`；
-- 修复动作需要人类批准；
-- 先在 staging 服务器验证“失败仿真 → 读日志 → 补丁 → 重跑”闭环；
-- 不进入首版安装包。
-
-**预计工作量**：6–8 人日（仅试点）。
+- 继续使用现有 Rust SSH/SFTP + JobRunner；不嵌入 Pi、OpenCode 或 DeepSeek Harness。
+- Windows 端不增加 Node/Bun 运行时，不新增外部 sidecar 安装包。
+- 远程修复能力若以后需要，按“原生 Rust 窄工具循环”单独立项：只读日志、补丁提议、白名单命令、作业提交；不把通用 shell 交给模型。
+- 现有 `tool_trace`、人工批准、路径/凭据边界继续复用。
 
 ---
 
@@ -734,7 +741,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 | 硬化/文档/发布 | 10–14 | 全部 |
 | **合计** | **66–86** | |
 
-> 不含可选 Pi 试点（6–8 人日）。若单人全职，按 1.5 倍日历周期排期。
+> 若单人全职，按 1.5 倍日历周期排期。
 
 ### 11.1 基础设施
 
@@ -798,7 +805,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 | Integrity 误报 | 阻塞正常导出 | 中 | Critical/Major 分级；可人工 override 但记录理由；fixtures 校准 |
 | Pivot 过多 | 自动化体验下降 | 中 | 只在高风险 pivot 拦截；低风险自动；可配置 |
 | Policy 评测成本高 | 评测时间长 | 中 | mock 优先；live 夜间；按任务采样 |
-| Pi/Operator 权限 | 安全事件 | 中 | 容器、白名单、无宿主凭据、人类批准、审计 |
+| 未来远程 operator 权限 | 安全事件 | 低 | 单独立项；容器、白名单、无宿主凭据、人类批准、审计 |
 | 范围蔓延 | 18 周无法收敛 | 高 | 本计划“不做”清单；Phase gate；每月 scope review |
 | 单人维护负担 | 文档/测试腐化 | 中 | CI 强制；fixtures 复用；ADR |
 
@@ -878,16 +885,24 @@ node scripts/desktop-smoke.mjs
 
 ---
 
-## 15. 开放决策（需项目所有者确认）
+## 15. 决策记录
 
-1. **评测领域**：通信/信号处理、ML、优化/统计是否合适？是否需要加入用户自己的领域？
-2. **评测数据**：是否允许使用公开论文全文/合成数据？是否接受 live eval 的 API 成本？
-3. **分支树范围**：首版只做“双分支 + merge gate”，还是完整树 UI？
-4. **Pivot 边界**：哪些动作必须人类批准？是否允许“记住本次选择”以减少重复？
-5. **Policy 范围**：首版只做 3 类策略，还是加入工具选择策略？
-6. **Pi Operator**：是否在 18 周内试点，还是完全后置？
-7. **人力/时间**：是否按 1 主程 + 0.5 测试/设计估算？是否需要调整 Phase 顺序？
-8. **公开基准**：是否接入 ScienceAgentBench/AstaBench 的外部 runner？接入哪些、以什么许可证方式？
+### 15.1 已确认
+
+1. **评测领域**：通信/信号处理、机器学习、优化/统计三个方向；每个方向 4–6 个任务。
+2. **分支树范围**：做完整 UI（树、状态、分数、diff、merge/prune），不做“只做 CLI/隐藏入口”的最小版。
+3. **开发分支**：直接以 `master` 为目标分支，不建立长期 feature/research 分支；每个改动可走短 PR，但最终合入主分支。
+4. **Pivot 边界**：`merge_branch`、`prune_branch`、`change_theory`、`expand_scope`、`export_complete` 必须人类确认；低风险重跑可自动；不允许“超时自动通过”。
+5. **外部 agent**：不引入 Pi、OpenCode、DeepSeek Harness 或任何 Node/Bun sidecar；远程操作继续使用 Rust SSH/SFTP + JobRunner，harness 改造只在本项目内完成。
+6. **RSI 边界**：只做 inference-time 的 prompt/skill/route/context 策略归档与仿真代码程序进化；不做生产代码自修改，不做权重训练。
+7. **首版 Policy 类型**：theory system prompt、context compaction policy、simulation code prompt 三类。
+
+### 15.2 仍需确认
+
+1. **评测数据**：是否允许公开论文全文/合成数据；是否接受 live eval 的 API 成本。
+2. **人力/时间**：是否按 1 主程 + 0.5 测试/设计估算。
+3. **公开基准**：是否接入 ScienceAgentBench/AstaBench 的外部 runner；接入哪些、以什么许可证方式。
+4. **Policy 扩展**：是否在首版后加入工具选择/模型路由策略。
 
 ---
 

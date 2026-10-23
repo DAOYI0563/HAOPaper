@@ -1,0 +1,928 @@
+use haopaper_domain::{
+    Artifact, IntegrityFinding, IntegrityReport, ObjectRef, ProofStatus, Record, ResearchArchive,
+    Severity, Stage, TaskStatus, TheoryPackage,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
+
+/// Deterministic, model-free checks over a frozen research archive.
+///
+/// The auditor never mutates the archive. It answers one question: can every
+/// "completed" claim be traced to an execution receipt and its source records?
+pub fn audit(archive: &ResearchArchive) -> IntegrityReport {
+    let mut report = IntegrityReport::new(
+        &archive.project.id,
+        &archive.run.id,
+        archive.run.research_revision,
+    );
+    let records = archive
+        .records
+        .iter()
+        .map(|record| ((record.id.clone(), record.revision), record))
+        .collect::<BTreeMap<_, _>>();
+    let artifacts = archive
+        .artifacts
+        .iter()
+        .map(|artifact| ((artifact.id.clone(), artifact.revision), artifact))
+        .collect::<BTreeMap<_, _>>();
+    let known = records
+        .keys()
+        .chain(artifacts.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let attempts = archive
+        .attempts
+        .iter()
+        .map(|attempt| (attempt.id.clone(), attempt))
+        .collect::<BTreeMap<_, _>>();
+
+    check_duplicates(archive, &mut report);
+    check_references(&records, &known, &mut report);
+    check_tasks(archive, &attempts, &mut report);
+    check_artifacts(&artifacts, &mut report);
+    check_theory(&records, &known, archive.run.stage, &mut report);
+    check_simulations(&records, &known, &attempts, &mut report);
+    check_prior_work(&records, &mut report);
+    check_evidence(&records, &mut report);
+    check_packages(&records, &mut report);
+    report.finish()
+}
+
+fn check_duplicates(archive: &ResearchArchive, report: &mut IntegrityReport) {
+    let mut seen = BTreeSet::new();
+    for record in &archive.records {
+        if !seen.insert((record.id.clone(), record.revision)) {
+            push(
+                report,
+                "duplicate_record",
+                Severity::Critical,
+                format!("记录 {} revision {} 重复", record.id, record.revision),
+                vec![reference(record)],
+                "检查快照是否重复插入同一记录版本",
+            );
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for artifact in &archive.artifacts {
+        if !seen.insert((artifact.id.clone(), artifact.revision)) {
+            push(
+                report,
+                "duplicate_artifact",
+                Severity::Critical,
+                format!("材料 {} revision {} 重复", artifact.id, artifact.revision),
+                vec![ObjectRef {
+                    id: artifact.id.clone(),
+                    revision: artifact.revision,
+                }],
+                "检查材料是否重复登记",
+            );
+        }
+    }
+}
+
+fn check_references(
+    records: &BTreeMap<(String, u32), &Record>,
+    known: &BTreeSet<(String, u32)>,
+    report: &mut IntegrityReport,
+) {
+    let mut reported = BTreeSet::new();
+    for record in records.values() {
+        for source in &record.source_refs {
+            if known.contains(&(source.id.clone(), source.revision)) {
+                continue;
+            }
+            if !reported.insert((record.id.clone(), source.id.clone(), source.revision)) {
+                continue;
+            }
+            push(
+                report,
+                "reference_integrity",
+                Severity::Critical,
+                format!(
+                    "记录 {} 引用了不存在的对象 {} revision {}",
+                    record.id, source.id, source.revision
+                ),
+                vec![reference(record)],
+                "补齐被引用对象，或改为实际存在的版本",
+            );
+        }
+    }
+}
+
+fn check_tasks(
+    archive: &ResearchArchive,
+    attempts: &BTreeMap<String, &haopaper_domain::TaskAttempt>,
+    report: &mut IntegrityReport,
+) {
+    for attempt in attempts.values() {
+        if matches!(
+            attempt.status,
+            TaskStatus::Dispatching | TaskStatus::Running | TaskStatus::Unknown
+        ) {
+            push(
+                report,
+                "task_state",
+                Severity::Critical,
+                format!("执行尝试 {} 仍处于 {:?} 状态", attempt.id, attempt.status),
+                vec![],
+                "在导出前核对任务回执；未完成或结果未知的任务不能标为完整",
+            );
+        }
+    }
+    for task in &archive.tasks {
+        if task.status == TaskStatus::Unknown {
+            push(
+                report,
+                "task_state",
+                Severity::Critical,
+                format!("任务 {} 的结果未知", task.id),
+                vec![],
+                "先核对原任务回执，再重新执行或收尾",
+            );
+            continue;
+        }
+        if task.status != TaskStatus::Succeeded {
+            continue;
+        }
+        let Some(attempt_id) = task.attempt_id.as_deref() else {
+            push(
+                report,
+                "task_attempt",
+                Severity::Critical,
+                format!("成功任务 {} 缺少 attempt_id", task.id),
+                vec![],
+                "成功任务必须绑定执行尝试",
+            );
+            continue;
+        };
+        let Some(attempt) = attempts.get(attempt_id) else {
+            push(
+                report,
+                "task_attempt",
+                Severity::Critical,
+                format!("成功任务 {} 引用了不存在的尝试 {}", task.id, attempt_id),
+                vec![],
+                "补齐执行记录或重新执行任务",
+            );
+            continue;
+        };
+        if attempt.status != TaskStatus::Succeeded {
+            push(
+                report,
+                "task_attempt",
+                Severity::Critical,
+                format!(
+                    "任务 {} 标为成功，但尝试 {} 的状态是 {:?}",
+                    task.id, attempt.id, attempt.status
+                ),
+                vec![],
+                "按实际尝试状态修正任务状态",
+            );
+        }
+    }
+}
+
+fn check_artifacts(artifacts: &BTreeMap<(String, u32), &Artifact>, report: &mut IntegrityReport) {
+    for artifact in artifacts.values() {
+        let path = Path::new(&artifact.relative_path);
+        let unsafe_path = artifact.relative_path.trim().is_empty()
+            || path.is_absolute()
+            || path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            });
+        if unsafe_path {
+            push(
+                report,
+                "artifact_path",
+                Severity::Critical,
+                format!("材料 {} 的路径不是安全的相对路径", artifact.id),
+                vec![ObjectRef {
+                    id: artifact.id.clone(),
+                    revision: artifact.revision,
+                }],
+                "材料必须保存在项目目录内，并记录相对路径",
+            );
+        }
+        if artifact.original_name.trim().is_empty() {
+            push(
+                report,
+                "artifact_name",
+                Severity::Minor,
+                format!("材料 {} 缺少原始文件名", artifact.id),
+                vec![],
+                "保留下载或上传时的原始文件名",
+            );
+        }
+    }
+}
+
+fn check_theory(
+    records: &BTreeMap<(String, u32), &Record>,
+    known: &BTreeSet<(String, u32)>,
+    stage: Stage,
+    report: &mut IntegrityReport,
+) {
+    let theory_position = stage_position(Stage::TheoryVerification);
+    for record in records.values() {
+        if record.kind != "theory_package" {
+            continue;
+        }
+        let package = match serde_json::from_value::<TheoryPackage>(record.body.clone()) {
+            Ok(package) => package,
+            Err(error) => {
+                push(
+                    report,
+                    "theory_contract",
+                    Severity::Critical,
+                    format!("理论包 {} 不符合数据合同：{error}", record.id),
+                    vec![reference(record)],
+                    "重新生成或修复理论包结构",
+                );
+                continue;
+            }
+        };
+        if let Err(error) = package.validate() {
+            push(
+                report,
+                "theory_contract",
+                Severity::Critical,
+                format!("理论包 {} 未通过结构校验：{error}", record.id),
+                vec![reference(record)],
+                "修正理论包中的变量、假设、证明状态或反驳条件",
+            );
+        }
+        for claim in &package.claims {
+            match claim.proof_status {
+                ProofStatus::Proved if claim.proof.trim().is_empty() => {
+                    push(
+                        report,
+                        "theory_proof",
+                        Severity::Critical,
+                        format!("主张 {} 标为 proved，但证明为空", claim.id),
+                        vec![reference(record)],
+                        "补齐证明，或把状态降为 proof_pending",
+                    );
+                }
+                ProofStatus::Proved if !claim.proof_obligations.is_empty() => {
+                    push(
+                        report,
+                        "theory_proof",
+                        Severity::Critical,
+                        format!("主张 {} 标为 proved，但仍有未完成义务", claim.id),
+                        vec![reference(record)],
+                        "完成或明确列出证明义务，不能同时标记为已证明",
+                    );
+                }
+                ProofStatus::ProofPending | ProofStatus::PartiallyProved
+                    if claim.proof_obligations.is_empty() =>
+                {
+                    push(
+                        report,
+                        "theory_proof",
+                        Severity::Critical,
+                        format!("主张 {} 未闭合，但没有证明义务", claim.id),
+                        vec![reference(record)],
+                        "列出具体缺失步骤",
+                    );
+                }
+                _ => {}
+            }
+            for evidence in &claim.evidence_refs {
+                if !known.contains(&(evidence.id.clone(), evidence.revision)) {
+                    push(
+                        report,
+                        "theory_evidence",
+                        Severity::Critical,
+                        format!(
+                            "主张 {} 引用了不存在的证据 {} revision {}",
+                            claim.id, evidence.id, evidence.revision
+                        ),
+                        vec![reference(record)],
+                        "补齐证据或移除无效引用",
+                    );
+                }
+            }
+        }
+        let review_state = record.body["review_state"].as_str().unwrap_or("unreviewed");
+        if review_state == "reviewed" {
+            let review_ref = parse_ref(&record.body["review_ref"]);
+            let valid = review_ref.as_ref().is_some_and(|reference| {
+                known.contains(&(reference.id.clone(), reference.revision))
+            });
+            let references_review = review_ref.as_ref().is_some_and(|reference| {
+                records
+                    .get(&(reference.id.clone(), reference.revision))
+                    .is_some_and(|record| record.kind == "theory_review")
+            });
+            if !valid || !references_review {
+                push(
+                    report,
+                    "theory_review",
+                    Severity::Critical,
+                    format!("理论包 {} 标为已审查，但 review_ref 无效", record.id),
+                    vec![reference(record)],
+                    "绑定实际理论审查记录的 id 与 revision",
+                );
+            }
+        } else if stage_position(stage) >= theory_position {
+            push(
+                report,
+                "theory_review",
+                Severity::Major,
+                format!("理论包 {} 尚未独立审查，但研究已进入后续阶段", record.id),
+                vec![reference(record)],
+                "完成独立理论审查，或在导出中明确标注未审查",
+            );
+        }
+    }
+}
+
+fn check_simulations(
+    records: &BTreeMap<(String, u32), &Record>,
+    known: &BTreeSet<(String, u32)>,
+    attempts: &BTreeMap<String, &haopaper_domain::TaskAttempt>,
+    report: &mut IntegrityReport,
+) {
+    for record in records.values() {
+        if record.kind != "simulation_result" {
+            continue;
+        }
+        let Some(shards) = record.body["shards"].as_array() else {
+            push(
+                report,
+                "simulation_receipt",
+                Severity::Critical,
+                format!("仿真结果 {} 没有分片引用", record.id),
+                vec![reference(record)],
+                "仿真结果必须绑定实际分片和执行回执",
+            );
+            continue;
+        };
+        if shards.is_empty() {
+            push(
+                report,
+                "simulation_receipt",
+                Severity::Critical,
+                format!("仿真结果 {} 的分片为空", record.id),
+                vec![reference(record)],
+                "至少保留一个实际执行分片",
+            );
+        }
+        for shard in shards {
+            let Some(shard_ref) = parse_ref(shard) else {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("仿真结果 {} 含无效分片引用", record.id),
+                    vec![reference(record)],
+                    "分片引用必须包含 id 与 revision",
+                );
+                continue;
+            };
+            if !known.contains(&(shard_ref.id.clone(), shard_ref.revision)) {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("仿真结果 {} 引用了不存在的分片 {}", record.id, shard_ref.id),
+                    vec![reference(record)],
+                    "补齐分片记录或重新导出",
+                );
+                continue;
+            }
+            let Some(shard_record) = records.get(&(shard_ref.id.clone(), shard_ref.revision))
+            else {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("仿真结果 {} 的分片不是记录对象", record.id),
+                    vec![reference(record)],
+                    "分片必须是可追溯的 simulation_shard 记录",
+                );
+                continue;
+            };
+            if shard_record.kind != "simulation_shard" {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("仿真结果 {} 引用的对象不是分片记录", record.id),
+                    vec![reference(shard_record)],
+                    "修正分片类型",
+                );
+            }
+            if shard_record.body["receipt"].is_null() {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("分片 {} 缺少执行回执", shard_record.id),
+                    vec![reference(shard_record)],
+                    "保存 JobRunner 回执和退出状态",
+                );
+            }
+            if shard_record.body["result"].is_null() {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("分片 {} 缺少结果对象", shard_record.id),
+                    vec![reference(shard_record)],
+                    "保存实际结果和指标，不能用空值代替",
+                );
+            }
+            if shard_record.body["receipt"]["state"].as_str() != Some("succeeded") {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("分片 {} 的回执状态不是 succeeded", shard_record.id),
+                    vec![reference(shard_record)],
+                    "只把成功执行的分片计入完整结果",
+                );
+            }
+            if let Some(attempt_id) = shard_record.body["receipt"]["attempt_id"].as_str()
+                && !attempts.contains_key(attempt_id)
+            {
+                push(
+                    report,
+                    "simulation_receipt",
+                    Severity::Critical,
+                    format!("分片 {} 引用了不存在的尝试 {}", shard_record.id, attempt_id),
+                    vec![reference(shard_record)],
+                    "补齐执行尝试或重新提交作业",
+                );
+            }
+        }
+    }
+}
+
+fn check_prior_work(records: &BTreeMap<(String, u32), &Record>, report: &mut IntegrityReport) {
+    for record in records.values() {
+        if record.kind != "prior_work" {
+            continue;
+        }
+        if record.body["identity_verified"].as_bool() != Some(true) {
+            let severity = if record.body["identity_verified"].as_bool() == Some(false) {
+                Severity::Critical
+            } else {
+                Severity::Major
+            };
+            push(
+                report,
+                "citation_identity",
+                severity,
+                format!("文献 {} 的身份未核验", record.id),
+                vec![reference(record)],
+                "核对标题、来源与 DOI/标识后再作为已核验引用",
+            );
+        }
+        if record.body["title"].as_str().is_none_or(str::is_empty)
+            || record.body["source_id"].as_str().is_none_or(str::is_empty)
+        {
+            push(
+                report,
+                "citation_identity",
+                Severity::Major,
+                format!("文献 {} 缺少标题或来源标识", record.id),
+                vec![reference(record)],
+                "补齐可追溯的文献元数据",
+            );
+        }
+    }
+}
+
+fn check_evidence(records: &BTreeMap<(String, u32), &Record>, report: &mut IntegrityReport) {
+    for record in records.values() {
+        if record.kind != "evidence_claim" {
+            continue;
+        }
+        if record.source_refs.is_empty() {
+            push(
+                report,
+                "evidence_source",
+                Severity::Major,
+                format!("证据 {} 没有来源引用", record.id),
+                vec![reference(record)],
+                "把证据绑定到原文定位、论文或执行结果",
+            );
+        }
+        if record
+            .body
+            .get("quote")
+            .and_then(Value::as_str)
+            .is_some_and(str::is_empty)
+        {
+            push(
+                report,
+                "evidence_quote",
+                Severity::Major,
+                format!("证据 {} 的引文为空", record.id),
+                vec![reference(record)],
+                "填入可定位的原文片段，或保留未知状态",
+            );
+        }
+    }
+}
+
+fn check_packages(records: &BTreeMap<(String, u32), &Record>, report: &mut IntegrityReport) {
+    for record in records.values() {
+        if record.kind != "research_package" {
+            continue;
+        }
+        if record.body["missing_artifacts"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            push(
+                report,
+                "package_gap",
+                Severity::Major,
+                format!("资料包 {} 声明了缺失材料", record.id),
+                vec![reference(record)],
+                "补齐材料，或在导出说明中明确验证范围",
+            );
+        }
+        if record.body["directory"].as_str().is_none_or(str::is_empty) {
+            push(
+                report,
+                "package_gap",
+                Severity::Major,
+                format!("资料包 {} 缺少目录", record.id),
+                vec![reference(record)],
+                "记录导出目录并校验文件清单",
+            );
+        }
+    }
+}
+
+fn parse_ref(value: &Value) -> Option<ObjectRef> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+fn reference(record: &Record) -> ObjectRef {
+    ObjectRef {
+        id: record.id.clone(),
+        revision: record.revision,
+    }
+}
+
+fn stage_position(stage: Stage) -> usize {
+    Stage::SIMULATION
+        .iter()
+        .position(|candidate| *candidate == stage)
+        .unwrap_or(usize::MAX)
+}
+
+fn push(
+    report: &mut IntegrityReport,
+    check: &str,
+    severity: Severity,
+    message: String,
+    record_refs: Vec<ObjectRef>,
+    remediation: &str,
+) {
+    report.push(IntegrityFinding {
+        check: check.into(),
+        severity,
+        message,
+        record_refs,
+        remediation: remediation.into(),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haopaper_domain::{
+        EvidenceKind, Project, ResearchRun, ResearchTask, RunStatus, TaskAttempt, TaskStatus, Usage,
+    };
+    use serde_json::json;
+
+    fn archive(records: Vec<Record>, artifacts: Vec<Artifact>) -> ResearchArchive {
+        ResearchArchive {
+            format_version: 1,
+            snapshot_id: "snapshot".into(),
+            snapshot_at: "2026-01-01T00:00:00Z".into(),
+            project: Project {
+                id: "project".into(),
+                title: "Test".into(),
+                brief: "brief".into(),
+                revision: 1,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                archived: false,
+                active_run_id: "run".into(),
+            },
+            run: ResearchRun {
+                id: "run".into(),
+                project_id: "project".into(),
+                research_revision: 1,
+                stage: Stage::ResearchPackage,
+                status: RunStatus::Paused,
+                reason: None,
+                outcome: None,
+                iteration_count: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                owner_id: "owner".into(),
+                owner_generation: 1,
+                handed_off: false,
+                recovery_pending: false,
+                usage: Usage::default(),
+            },
+            records,
+            artifacts,
+            tasks: vec![],
+            attempts: vec![],
+            revisions: vec![],
+            messages: vec![],
+            checkpoints: vec![],
+        }
+    }
+
+    fn record(kind: &str, body: Value) -> Record {
+        Record {
+            id: format!("{kind}-1"),
+            project_id: "project".into(),
+            run_id: Some("run".into()),
+            revision: 1,
+            research_revision: 1,
+            kind: kind.into(),
+            title: kind.into(),
+            body,
+            evidence_kind: EvidenceKind::Inference,
+            applicability: haopaper_domain::Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn record_id(id: &str, kind: &str, body: Value) -> Record {
+        let mut record = record(kind, body);
+        record.id = id.into();
+        record
+    }
+
+    fn theory_body() -> Value {
+        json!({
+            "idea_ref": {"id": "idea", "revision": 1},
+            "problem_definition": "p",
+            "system_model": "s",
+            "notation": [{"symbol": "x", "definition": "d", "unit": "u", "domain": "r"}],
+            "assumptions": [{"id": "a1", "statement": "s", "justification": "j", "provisional": false, "evidence_refs": []}],
+            "mathematical_derivation": "d",
+            "claims": [{"id": "c1", "kind": "theorem", "statement": "s", "assumptions": ["a1"], "derivation": "d", "proof_status": "proof_pending", "proof": "", "proof_obligations": ["missing step"], "falsifier": "f", "evidence_refs": []}],
+            "algorithm": "a",
+            "complexity": "c",
+            "boundary_conditions": [],
+            "counterexamples": [],
+            "rival_explanations": [],
+            "literature_comparison": [],
+            "executable_model": "e",
+            "review_state": "reviewed",
+            "review_ref": {"id": "review-1", "revision": 1}
+        })
+    }
+
+    #[test]
+    fn reviewed_theory_and_successful_receipts_pass() {
+        let theory = record_id("theory-1", "theory_package", theory_body());
+        let mut review = record_id("review-1", "theory_review", json!({}));
+        review.source_refs = vec![ObjectRef {
+            id: "theory-1".into(),
+            revision: 1,
+        }];
+        let mut result = record_id(
+            "result-1",
+            "simulation_result",
+            json!({"shards": [{"id": "shard-1", "revision": 1}]}),
+        );
+        result.source_refs = vec![ObjectRef {
+            id: "shard-1".into(),
+            revision: 1,
+        }];
+        let mut shard = record_id(
+            "shard-1",
+            "simulation_shard",
+            json!({"manifest_id": "manifest", "receipt": {"state": "succeeded", "attempt_id": "attempt-1"}, "result": {"metrics": []}}),
+        );
+        shard.source_refs = vec![ObjectRef {
+            id: "theory-1".into(),
+            revision: 1,
+        }];
+        let artifact = Artifact {
+            id: "artifact-1".into(),
+            project_id: "project".into(),
+            run_id: Some("run".into()),
+            revision: 1,
+            research_revision: 1,
+            relative_path: "research/project/result.json".into(),
+            original_name: "result.json".into(),
+            media_type: "application/json".into(),
+            size: 1,
+            kind: "simulation_result".into(),
+            attempt_id: Some("attempt-1".into()),
+            source: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let mut archive = archive(vec![theory, review, result, shard], vec![artifact]);
+        archive.tasks.push(ResearchTask {
+            id: "task-1".into(),
+            project_id: "project".into(),
+            run_id: "run".into(),
+            research_revision: 1,
+            stage: Stage::ResearchPackage,
+            kind: "stage".into(),
+            status: TaskStatus::Succeeded,
+            input: json!({}),
+            dependencies: vec![],
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            reason: None,
+            attempt_id: Some("attempt-1".into()),
+        });
+        archive.attempts.push(TaskAttempt {
+            id: "attempt-1".into(),
+            task_id: "task-1".into(),
+            project_id: "project".into(),
+            run_id: "run".into(),
+            research_revision: 1,
+            status: TaskStatus::Succeeded,
+            input: json!({}),
+            output: None,
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            finished_at: Some("2026-01-01T00:01:00Z".into()),
+            external_id: None,
+            usage: Usage::default(),
+        });
+        let report = audit(&archive);
+        assert!(report.passed, "{:?}", report.findings);
+    }
+
+    #[test]
+    fn clean_archive_passes() {
+        let report = audit(&archive(
+            vec![record(
+                "prior_work",
+                json!({"identity_verified": true, "title": "Paper", "source_id": "doi:1"}),
+            )],
+            vec![],
+        ));
+        assert!(report.passed);
+        assert!(report.findings.is_empty());
+    }
+
+    #[test]
+    fn missing_source_reference_is_critical() {
+        let mut record = record("evidence_claim", json!({"quote": "x"}));
+        record.source_refs.push(ObjectRef {
+            id: "missing".into(),
+            revision: 1,
+        });
+        let report = audit(&archive(vec![record], vec![]));
+        assert!(!report.passed);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check == "reference_integrity")
+        );
+    }
+
+    #[test]
+    fn duplicate_record_is_critical() {
+        let record = record(
+            "prior_work",
+            json!({"identity_verified": true, "title": "Paper", "source_id": "doi:1"}),
+        );
+        let report = audit(&archive(vec![record.clone(), record], vec![]));
+        assert!(!report.passed);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check == "duplicate_record")
+        );
+    }
+
+    #[test]
+    fn unknown_task_is_critical() {
+        let mut archive = archive(vec![], vec![]);
+        archive.tasks.push(ResearchTask {
+            id: "task".into(),
+            project_id: "project".into(),
+            run_id: "run".into(),
+            research_revision: 1,
+            stage: Stage::SimulationExecution,
+            kind: "stage".into(),
+            status: TaskStatus::Unknown,
+            input: json!({}),
+            dependencies: vec![],
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            reason: Some("timeout".into()),
+            attempt_id: Some("attempt".into()),
+        });
+        let report = audit(&archive);
+        assert!(!report.passed);
+        assert!(report.findings.iter().any(|f| f.check == "task_state"));
+    }
+
+    #[test]
+    fn proved_claim_with_obligations_is_critical() {
+        let theory = record(
+            "theory_package",
+            json!({
+                "idea_ref": {"id": "idea", "revision": 1},
+                "problem_definition": "p",
+                "system_model": "s",
+                "notation": [{"symbol": "x", "definition": "d", "unit": "u", "domain": "r"}],
+                "assumptions": [{"id": "a1", "statement": "s", "justification": "j", "provisional": false, "evidence_refs": []}],
+                "mathematical_derivation": "d",
+                "claims": [{"id": "c1", "kind": "theorem", "statement": "s", "assumptions": ["a1"], "derivation": "d", "proof_status": "proved", "proof": "proof", "proof_obligations": ["missing"], "falsifier": "f", "evidence_refs": []}],
+                "algorithm": "a",
+                "complexity": "c",
+                "boundary_conditions": [],
+                "counterexamples": [],
+                "rival_explanations": [],
+                "literature_comparison": [],
+                "executable_model": "e",
+                "review_state": "reviewed",
+                "review_ref": {"id": "review", "revision": 1}
+            }),
+        );
+        let report = audit(&archive(vec![theory], vec![]));
+        assert!(!report.passed);
+        assert!(report.findings.iter().any(|f| f.check == "theory_proof"));
+        assert!(report.findings.iter().any(|f| f.check == "theory_review"));
+    }
+
+    #[test]
+    fn empty_simulation_result_is_critical() {
+        let result = record("simulation_result", json!({"shards": []}));
+        let report = audit(&archive(vec![result], vec![]));
+        assert!(!report.passed);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check == "simulation_receipt")
+        );
+    }
+
+    #[test]
+    fn absolute_artifact_path_is_critical() {
+        let artifact = Artifact {
+            id: "artifact".into(),
+            project_id: "project".into(),
+            run_id: Some("run".into()),
+            revision: 1,
+            research_revision: 1,
+            relative_path: "/tmp/secret".into(),
+            original_name: "x".into(),
+            media_type: "text/plain".into(),
+            size: 1,
+            kind: "source".into(),
+            attempt_id: None,
+            source: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let report = audit(&archive(vec![], vec![artifact]));
+        assert!(!report.passed);
+        assert!(report.findings.iter().any(|f| f.check == "artifact_path"));
+    }
+
+    #[test]
+    fn attempt_running_is_critical() {
+        let mut archive = archive(vec![], vec![]);
+        archive.attempts.push(TaskAttempt {
+            id: "attempt".into(),
+            task_id: "task".into(),
+            project_id: "project".into(),
+            run_id: "run".into(),
+            research_revision: 1,
+            status: TaskStatus::Running,
+            input: json!({}),
+            output: None,
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            finished_at: None,
+            external_id: None,
+            usage: Usage::default(),
+        });
+        let report = audit(&archive);
+        assert!(!report.passed);
+        assert!(report.findings.iter().any(|f| f.check == "task_state"));
+    }
+}

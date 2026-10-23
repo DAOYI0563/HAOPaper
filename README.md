@@ -31,6 +31,7 @@ Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入�
 | `crates/compute` | SSH/SFTP、作业启动、环境检查与作业回执 |
 | `crates/orchestrator` | 科研阶段调度、模型调用、证据链与恢复 |
 | `crates/report` | 冻结版本的离线 HTML / Markdown 导出 |
+| `crates/integrity` | 导出前的科研完整性审计（引用、证明、回执、路径、未决任务） |
 | `crates/browser-host` | 浏览器 Native Messaging Host |
 | `crates/job-runner` | Linux 端独立作业启动器 |
 | `apps/desktop` | Tauri 桌面壳、托盘、单实例与原生命令 |
@@ -60,7 +61,8 @@ npm run ui:build
 cargo test \
   -p haopaper-domain -p haopaper-storage -p haopaper-model-gateway \
   -p haopaper-judgment -p haopaper-orchestrator -p haopaper-literature \
-  -p haopaper-compute -p haopaper-report -p haopaper-browser-host
+  -p haopaper-compute -p haopaper-report -p haopaper-browser-host \
+  -p haopaper-integrity
 ```
 
 代码检查：
@@ -88,6 +90,9 @@ npm run desktop:build
 - 运行日志写入数据目录下的 `logs/haopaper.log`，启动时超过 20 MB 自动轮转为 `.1`；panic 会记录消息、位置与 backtrace。
 - 模型提供商可配置统一上下文上限。请求发送前会做保守的 token 预检；超过上限时不会发起远程调用，而是尝试备用模型并给出可操作的错误信息。
 - 聊天上下文会按“当前修订 → 阶段门 → 理论/辩论/仿真结论 → 文献证据”的优先级压缩。入选记录保留完整引用；放不下的记录生成带 `source_refs` 的结构化摘要；仍放不下的才省略。完整记录始终保存在本地项目中。
+- 导出前执行确定性完整性审计：检查引用、证明状态、文献身份、执行回执、材料路径和未决任务。Critical 发现会阻止导出，报告以 `integrity_report` 记录保存，并在“成果资料”页展示。
+
+科研可靠性改进路线见 [docs/haopaper-improvement-plan.md](docs/haopaper-improvement-plan.md)。
 
 ## 测试范围
 

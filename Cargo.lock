@@ -2356,6 +2356,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haopaper-integrity"
+version = "0.1.0"
+dependencies = [
+ "haopaper-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "haopaper-job-runner"
 version = "0.1.0"
 dependencies = [
@@ -2425,6 +2433,7 @@ dependencies = [
  "haopaper-browser-host",
  "haopaper-compute",
  "haopaper-domain",
+ "haopaper-integrity",
  "haopaper-judgment",
  "haopaper-literature",
  "haopaper-model-gateway",

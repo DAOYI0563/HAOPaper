@@ -44,7 +44,8 @@ jobs:
             -p haopaper-literature \
             -p haopaper-compute \
             -p haopaper-report \
-            -p haopaper-browser-host
+            -p haopaper-browser-host \
+            -p haopaper-integrity
 
   windows:
     name: Compile platform crates (Windows)
@@ -68,4 +69,5 @@ jobs:
             -p haopaper-literature `
             -p haopaper-compute `
             -p haopaper-report `
-            -p haopaper-browser-host
+            -p haopaper-browser-host `
+            -p haopaper-integrity

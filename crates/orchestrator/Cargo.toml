@@ -11,6 +11,7 @@ haopaper-judgment.workspace = true
 haopaper-literature.workspace = true
 haopaper-compute.workspace = true
 haopaper-report.workspace = true
+haopaper-integrity.workspace = true
 haopaper-browser-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true

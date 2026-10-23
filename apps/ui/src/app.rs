@@ -679,10 +679,39 @@ fn Simulation() -> impl IntoView {
 }
 
 #[component]
+fn IntegrityPanel() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<section class="panel"><div class="panel-top"><h2>"科研完整性"</h2><span class="small muted">"导出前自动审计"</span></div><div class="panel-body">
+        <Show when=move||ui.project.get().is_some_and(|p|p.records.iter().any(|r|r.kind=="integrity_report")) fallback=||view!{<p class="muted">"尚未生成审计报告。导出时会检查主张、证明、文献身份、执行回执和材料路径。"</p>}>
+            <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="integrity_report").take(1).collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
+                let passed=record.body["passed"].as_bool().unwrap_or(false);
+                let findings=record.body["findings"].as_array().cloned().unwrap_or_default();
+                let total=findings.len();
+                let visible:Vec<Value>=findings.iter().take(10).cloned().collect();
+                let visible_count=visible.len();
+                let show_more=visible_count>10;
+                let critical=record.body["counts"]["critical"].as_u64().unwrap_or(0);
+                let major=record.body["counts"]["major"].as_u64().unwrap_or(0);
+                let panel_class=if passed{"empty-note"}else{"alert error"};
+                view!{<div class=panel_class><strong>{if passed{"完整性审计通过"}else{"完整性审计未通过"}}</strong><p class="small preserve-lines">{format!("Critical {} · Major {} · 共 {} 条发现",critical,major,total)}</p>
+                    <For each=move||visible.clone() key=|f|(f["check"].as_str().unwrap_or("").to_owned(),f["message"].as_str().unwrap_or("").to_owned()) children=move|finding|{
+                        let severity=finding["severity"].as_str().unwrap_or("minor").to_owned();
+                        let finding_class=if severity=="critical"{"alert error"}else{"empty-note"};
+                        view!{<div class=finding_class><strong>{format!("{} · {}",severity,finding["check"].as_str().unwrap_or(""))}</strong><p class="small preserve-lines">{finding["message"].as_str().unwrap_or("").to_owned()}</p><p class="small muted preserve-lines">{finding["remediation"].as_str().unwrap_or("").to_owned()}</p></div>}
+                    }/>
+                    <Show when=move||show_more><p class="small muted">"仅显示前 10 条；完整报告见资料记录。"</p></Show>
+                </div>}
+            }/>
+        </Show>
+    </div></section>}
+}
+
+#[component]
 fn Reports() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"科研资料"</h2><span class="tag neutral">"仿真阶段"</span></div><div class="panel-body"><p class="muted">"从同一冻结研究版本导出离线 HTML、可编辑 Markdown 和原始材料。尚未完成的证明、对比和验证会列明状态。"</p><div class="button-row mt-16"><button class="button primary" on:click=move |_|{let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<CommandReceipt>(Command::ExportProject{project_id,destination:None}).await{Ok(r)=>{ui.notice.set(format!("{}，完成后可打开离线报告",r.message));ui.refresh();},Err(e)=>ui.error.set(e)}});}>
+    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"科研资料"</h2><span class="tag neutral">"仿真阶段"</span></div><div class="panel-body"><p class="muted">"从同一冻结研究版本导出离线 HTML、可编辑 Markdown 和原始材料。尚未完成的证明、对比和验证会列明状态。"</p><div class="button-row mt-16"><button class="button primary" on:click=move |_|{let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<CommandReceipt>(Command::ExportProject{project_id,destination:None}).await{Ok(r)=>{ui.notice.set(format!("{}，完成后可打开离线报告",r.message));ui.refresh();},Err(e)=>{ui.error.set(e);ui.refresh();}}});}>
     <Icon name="download"/>"导出当前研究成果"</button></div><p class="small muted mt-16">"真实硬件验证：本版本未纳入。"</p>
+    <IntegrityPanel/>
     <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_package").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
         let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("研究修订 {}",record.research_revision)}</strong><small>{record.body["directory"].as_str().unwrap_or("").to_owned()}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_export",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开离线报告"</button></div>}
     }/></div></section><RecordsView kinds=vec![("research_package","成果导出"),("final_validation","最终复核"),("failure_report","失败记录")]/></div>}

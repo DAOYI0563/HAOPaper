@@ -7,4 +7,4 @@ cargo xwin env --target x86_64-pc-windows-msvc > "$haopaper_toolchain_env"
 source "$haopaper_toolchain_env"
 unset CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER
 cargo test --target x86_64-pc-windows-msvc \
-  -p haopaper-domain -p haopaper-storage -p haopaper-model-gateway -p haopaper-orchestrator -p haopaper-literature -p haopaper-compute -p haopaper-report -p haopaper-browser-host "$@"
+  -p haopaper-domain -p haopaper-storage -p haopaper-model-gateway -p haopaper-orchestrator -p haopaper-literature -p haopaper-compute -p haopaper-report -p haopaper-browser-host -p haopaper-integrity "$@"
