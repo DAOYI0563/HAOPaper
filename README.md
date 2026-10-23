@@ -107,7 +107,7 @@ npm run desktop:build
 - 聊天上下文会按“当前修订 → 阶段门 → 理论/辩论/仿真结论 → 文献证据”的优先级压缩。入选记录保留完整引用；放不下的记录生成带 `source_refs` 的结构化摘要；仍放不下的才省略。完整记录始终保存在本地项目中。
 - 导出前执行确定性完整性审计：检查引用、证明状态、文献身份、执行回执、材料路径和未决任务。Critical 发现会阻止导出，报告以 `integrity_report` 记录保存，并在“成果资料”页展示。
 
-科研可靠性改进路线见 [docs/haopaper-improvement-plan.md](docs/haopaper-improvement-plan.md)，版本说明见 [docs/releases/v0.2-v0.5.md](docs/releases/v0.2-v0.5.md)。
+科研可靠性改进路线见 [docs/haopaper-improvement-plan.md](docs/haopaper-improvement-plan.md)，版本说明见 [docs/releases/v0.2-v0.5.md](docs/releases/v0.2-v0.5.md)，最终实现审计见 [docs/final-audit.md](docs/final-audit.md)。
 
 ## 测试范围
 

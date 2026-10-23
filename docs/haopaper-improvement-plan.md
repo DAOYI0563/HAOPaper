@@ -20,6 +20,10 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 
 本计划按“先可评分，再可审计，再可积累，最后才受控进化”的顺序推进。**在评测 harness 和完整性审计完成前，不启动任何 RSI/自进化功能。**
 
+### 0.0 完成审计（2026-10-24）
+
+实现层已完成，证据见 [final-audit.md](final-audit.md)。自动化门禁：136 个原生测试、19/19 eval、Linux/Windows CI、`scripts/release-check.sh`。真实 Windows 安装包、live model eval、真实 SIG/ML/OPT 算法基准和行级 branch diff 属于外部/人工验收项，已在 release notes 与 final audit 中列明。
+
 ### 0.1 实施状态（2026-10-24）
 
 | 项 | 状态 | 说明 |
