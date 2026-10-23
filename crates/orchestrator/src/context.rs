@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 pub(crate) struct CompactedContext {
     pub value: Value,
     pub omitted: usize,
+    pub digested: usize,
     pub estimated_tokens: usize,
 }
 
@@ -14,12 +15,15 @@ pub(crate) struct CompactedContext {
 /// The full record history is unbounded. Keep the material that is most useful
 /// for the current research state and preserve every source/evidence reference
 /// of the records that survive; long prose and arrays are truncated only after
-/// the record itself has been selected.
+/// the record itself has been selected. Records that cannot fit receive a small
+/// structured digest so the model still knows what exists and can ask for it.
 pub(crate) fn compact_snapshot(
     snapshot: &ProjectSnapshot,
     token_budget: usize,
 ) -> CompactedContext {
     let token_budget = token_budget.max(512);
+    let digest_budget = (token_budget / 6).max(64);
+    let record_budget = token_budget.saturating_sub(digest_budget);
     let mut context = json!({
         "project": project_context(&snapshot.project),
         "run": run_context(&snapshot.run),
@@ -42,30 +46,58 @@ pub(crate) fn compact_snapshot(
     });
 
     let mut records = Vec::new();
+    let mut digests = Vec::new();
+    let mut digest_used = 0usize;
     let mut omitted = 0usize;
+    let mut digested = 0usize;
     for (_, record) in candidates {
         let compacted = compact_record(record);
         let tokens = estimate_value(&compacted).saturating_add(16);
-        if used.saturating_add(tokens) <= token_budget {
+        if used.saturating_add(tokens) <= record_budget {
             used = used.saturating_add(tokens);
             records.push(compacted);
+            continue;
+        }
+        let digest = compact_digest(record);
+        let tokens = estimate_value(&digest).saturating_add(16);
+        if digests.len() < 24 && digest_used.saturating_add(tokens) <= digest_budget {
+            digest_used = digest_used.saturating_add(tokens);
+            digests.push(digest);
+            digested += 1;
         } else {
             omitted += 1;
         }
     }
     context["records"] = Value::Array(records);
-    if omitted > 0 {
-        context["context_compaction"] = json!({
-            "omitted_records": omitted,
-            "token_budget": token_budget,
-            "estimated_tokens": used,
-            "policy": "优先保留当前修订、阶段门、理论/辩论/仿真结论与证据引用；长文本、深层对象和长数组已截断。被省略的记录仍保存在本地项目中。"
-        });
+    if !digests.is_empty() {
+        context["context_digest"] = Value::Array(digests);
+    }
+    if omitted > 0 || digested > 0 {
+        context["context_compaction"] = compaction_note(omitted, digested, token_budget);
     }
 
-    // The per-record estimate is not the serialized array size. Trim from the
-    // lowest-priority tail if the final document still exceeds the budget.
+    // The per-record estimate is not the serialized array size. Trim digests
+    // first (they are summaries of lower-priority records), then the full
+    // records from the lowest-priority tail.
     while estimate_value(&context) > token_budget {
+        let removed_digest = context
+            .get_mut("context_digest")
+            .and_then(Value::as_array_mut)
+            .and_then(|items| items.pop())
+            .is_some();
+        if removed_digest {
+            digested = digested.saturating_sub(1);
+            omitted += 1;
+            if context["context_digest"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            {
+                if let Some(object) = context.as_object_mut() {
+                    object.remove("context_digest");
+                }
+            }
+            continue;
+        }
         let Some(records) = context["records"].as_array_mut() else {
             break;
         };
@@ -73,30 +105,32 @@ pub(crate) fn compact_snapshot(
             break;
         }
         omitted += 1;
-        let estimated = estimate_value(&context);
-        if let Some(note) = context.get_mut("context_compaction") {
-            note["omitted_records"] = json!(omitted);
-            note["estimated_tokens"] = json!(estimated);
-        }
     }
 
     let estimated_tokens = estimate_value(&context);
-    if omitted > 0 && context.get("context_compaction").is_none() {
-        context["context_compaction"] = json!({
-            "omitted_records": omitted,
-            "token_budget": token_budget,
-            "estimated_tokens": estimated_tokens,
-            "policy": "超出预算的记录未放入本次对话上下文；完整记录仍保存在本地项目中。"
-        });
-    }
-    if let Some(note) = context.get_mut("context_compaction") {
-        note["estimated_tokens"] = json!(estimated_tokens);
+    if omitted > 0 || digested > 0 {
+        context["context_compaction"] = compaction_note(omitted, digested, token_budget);
+        if let Some(note) = context.get_mut("context_compaction") {
+            note["estimated_tokens"] = json!(estimated_tokens);
+        }
+    } else if let Some(object) = context.as_object_mut() {
+        object.remove("context_compaction");
     }
     CompactedContext {
         value: context,
         omitted,
+        digested,
         estimated_tokens,
     }
+}
+
+fn compaction_note(omitted: usize, digested: usize, token_budget: usize) -> Value {
+    json!({
+        "omitted_records": omitted,
+        "digested_records": digested,
+        "token_budget": token_budget,
+        "policy": "优先保留当前修订、阶段门、理论/辩论/仿真结论与证据引用；完整记录之后是结构化摘要，最后才省略。长文本、深层对象和长数组已截断。所有被省略或摘要的记录仍保存在本地项目中。"
+    })
 }
 
 fn project_context(project: &Project) -> Value {
@@ -169,19 +203,35 @@ fn compact_record(record: &Record) -> Value {
     })
 }
 
-fn compact_value(value: &Value, depth: usize) -> Value {
-    const MAX_STRING: usize = 1_600;
-    const MAX_ARRAY: usize = 8;
-    const MAX_DEPTH: usize = 5;
-    if depth > MAX_DEPTH {
+fn compact_digest(record: &Record) -> Value {
+    json!({
+        "ref": {"id": record.id, "revision": record.revision},
+        "kind": record.kind,
+        "title": record.title,
+        "research_revision": record.research_revision,
+        "evidence_kind": record.evidence_kind,
+        "applicability": record.applicability,
+        "source_refs": record.source_refs,
+        "digest": compact_value_with(&record.body, 0, 320, 3, 3),
+    })
+}
+
+fn compact_value_with(
+    value: &Value,
+    depth: usize,
+    max_string: usize,
+    max_array: usize,
+    max_depth: usize,
+) -> Value {
+    if depth > max_depth {
         return Value::String("[嵌套内容已省略]".into());
     }
     match value {
         Value::String(text) => {
-            if text.chars().count() > MAX_STRING {
+            if text.chars().count() > max_string {
                 Value::String(format!(
                     "{}…",
-                    text.chars().take(MAX_STRING).collect::<String>()
+                    text.chars().take(max_string).collect::<String>()
                 ))
             } else {
                 Value::String(text.clone())
@@ -190,8 +240,8 @@ fn compact_value(value: &Value, depth: usize) -> Value {
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .take(MAX_ARRAY)
-                .map(|item| compact_value(item, depth + 1))
+                .take(max_array)
+                .map(|item| compact_value_with(item, depth + 1, max_string, max_array, max_depth))
                 .collect(),
         ),
         Value::Object(object) => {
@@ -214,13 +264,20 @@ fn compact_value(value: &Value, depth: usize) -> Value {
                 ) {
                     compacted.insert(key.clone(), value.clone());
                 } else {
-                    compacted.insert(key.clone(), compact_value(value, depth + 1));
+                    compacted.insert(
+                        key.clone(),
+                        compact_value_with(value, depth + 1, max_string, max_array, max_depth),
+                    );
                 }
             }
             Value::Object(compacted)
         }
         other => other.clone(),
     }
+}
+
+fn compact_value(value: &Value, depth: usize) -> Value {
+    compact_value_with(value, depth, 1_600, 8, 5)
 }
 
 fn estimate_value(value: &Value) -> usize {
@@ -317,7 +374,7 @@ mod tests {
         );
         let compacted = compact_snapshot(&snapshot(vec![old, theory, gate]), 800);
         let records = compacted.value["records"].as_array().unwrap();
-        assert!(compacted.omitted > 0);
+        assert!(compacted.omitted + compacted.digested > 0);
         assert!(
             records
                 .iter()
@@ -365,6 +422,56 @@ mod tests {
         assert!(compacted.value["run"].get("owner_id").is_none());
         assert!(compacted.value["project"].get("active_run_id").is_none());
         assert!(compacted.value["project"].get("id").is_none());
+    }
+
+    #[test]
+    fn digest_is_compact_and_reference_preserving() {
+        let old = record(
+            "prior_work",
+            2,
+            "2026-01-01T00:00:00Z",
+            json!({"summary": "x".repeat(5_000)}),
+        );
+        let digest = compact_digest(&old);
+        assert_eq!(digest["source_refs"][0]["id"], "prior_work-source");
+        assert!(
+            digest["digest"]["summary"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 321
+        );
+        assert!(estimate_value(&digest) < estimate_value(&compact_record(&old)));
+    }
+
+    #[test]
+    fn many_records_produce_digests_within_budget() {
+        let records = (0..30)
+            .map(|index| {
+                record(
+                    "prior_work",
+                    2,
+                    &format!("2026-01-{index:02}T00:00:00Z"),
+                    json!({"summary": "x".repeat(80)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let compacted = compact_snapshot(&snapshot(records), 1_200);
+        assert!(
+            compacted.digested > 0,
+            "digested={} omitted={} value={}",
+            compacted.digested,
+            compacted.omitted,
+            compacted.value
+        );
+        assert!(
+            !compacted.value["context_digest"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(compacted.estimated_tokens <= 1_200);
     }
 
     #[test]

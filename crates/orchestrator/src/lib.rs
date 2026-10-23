@@ -921,6 +921,7 @@ impl Engine {
                 if compacted.omitted > 0 {
                     tracing::info!(
                         omitted = compacted.omitted,
+                        digested = compacted.digested,
                         estimated_tokens = compacted.estimated_tokens,
                         "聊天上下文已按优先级压缩"
                     );
