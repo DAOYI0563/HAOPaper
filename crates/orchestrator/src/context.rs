@@ -338,6 +338,7 @@ mod tests {
             id: format!("{kind}-{revision}"),
             project_id: "project".into(),
             run_id: Some("run".into()),
+            branch_id: None,
             revision: 1,
             research_revision: revision,
             kind: kind.into(),

@@ -335,6 +335,11 @@ impl Engine {
             id: new_id(),
             project_id: task.project_id.clone(),
             run_id: Some(task.run_id.clone()),
+            branch_id: task
+                .input
+                .get("branch_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             revision: 1,
             research_revision: task.research_revision,
             kind: kind.into(),
@@ -398,6 +403,7 @@ impl Engine {
             id: new_id(),
             project_id: parent.project_id.clone(),
             run_id: parent.run_id.clone(),
+            branch_id: parent.branch_id.clone(),
             research_revision: parent.research_revision,
             stage,
             kind: kind.into(),
@@ -913,6 +919,7 @@ mod tests {
             id: new_id(),
             project_id: new_id(),
             run_id: None,
+            branch_id: None,
             revision: 4,
             research_revision: 3,
             kind: "prior_work".into(),

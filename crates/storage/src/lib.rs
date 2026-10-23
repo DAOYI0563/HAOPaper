@@ -644,8 +644,9 @@ pub(crate) fn put_task(tx: &Connection, task: &ResearchTask) -> Result<()> {
     Ok(())
 }
 pub(crate) fn insert_task(tx: &Connection, task: &ResearchTask) -> Result<()> {
+    let branch_id = resolve_branch(tx, &task.project_id, task.branch_id.as_deref())?;
     tx.execute(
-        "INSERT INTO tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO tasks (id,project_id,run_id,revision,stage,kind,status,created_at,data,branch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             task.id,
             task.project_id,
@@ -655,7 +656,8 @@ pub(crate) fn insert_task(tx: &Connection, task: &ResearchTask) -> Result<()> {
             task.kind,
             enum_name(task.status)?,
             task.created_at,
-            json(task)?
+            json(task)?,
+            branch_id
         ],
     )?;
     for dependency in &task.dependencies {
@@ -666,6 +668,30 @@ pub(crate) fn insert_task(tx: &Connection, task: &ResearchTask) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn resolve_branch(
+    tx: &Connection,
+    project: &str,
+    requested: Option<&str>,
+) -> Result<String> {
+    if let Some(id) = requested {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM branches WHERE project_id=?1 AND id=?2)",
+            params![project, id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            bail!("分支不属于当前项目");
+        }
+        return Ok(id.to_owned());
+    }
+    tx.query_row(
+        "SELECT id FROM branches WHERE project_id=?1 AND parent_id IS NULL LIMIT 1",
+        [project],
+        |row| row.get(0),
+    )
+    .context("项目缺少主线分支")
+}
+
 pub(crate) fn insert_record(tx: &Connection, record: &Record) -> Result<()> {
     let exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
@@ -681,8 +707,9 @@ pub(crate) fn insert_record(tx: &Connection, record: &Record) -> Result<()> {
             bail!("成果不能跨项目关联运行");
         }
     }
+    let branch_id = resolve_branch(tx, &record.project_id, record.branch_id.as_deref())?;
     tx.execute(
-        "INSERT INTO records VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        "INSERT INTO records (id,revision,project_id,run_id,research_revision,kind,title,applicability,created_at,data,branch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             record.id,
             record.revision,
@@ -693,7 +720,8 @@ pub(crate) fn insert_record(tx: &Connection, record: &Record) -> Result<()> {
             record.title,
             enum_name(record.applicability)?,
             record.created_at,
-            json(record)?
+            json(record)?,
+            branch_id
         ],
     )?;
     for source in &record.source_refs {

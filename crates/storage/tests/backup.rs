@@ -50,6 +50,7 @@ fn incremental_materials_survive_source_removal_and_portable_restore() {
         id: new_id(),
         project_id: a.id.clone(),
         run_id: Some(a.active_run_id.clone()),
+        branch_id: None,
         revision: 1,
         research_revision: 1,
         kind: "research_package".into(),

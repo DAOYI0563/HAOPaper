@@ -357,6 +357,8 @@ pub struct Record {
     pub id: String,
     pub project_id: String,
     pub run_id: Option<String>,
+    #[serde(default)]
+    pub branch_id: Option<String>,
     pub revision: u32,
     pub research_revision: u32,
     pub kind: String,
@@ -374,6 +376,8 @@ pub struct ResearchTask {
     pub id: String,
     pub project_id: String,
     pub run_id: String,
+    #[serde(default)]
+    pub branch_id: Option<String>,
     pub research_revision: u32,
     pub stage: Stage,
     pub kind: String,
@@ -423,6 +427,8 @@ pub struct Artifact {
     pub id: String,
     pub project_id: String,
     pub run_id: Option<String>,
+    #[serde(default)]
+    pub branch_id: Option<String>,
     pub revision: u32,
     pub research_revision: u32,
     pub relative_path: String,

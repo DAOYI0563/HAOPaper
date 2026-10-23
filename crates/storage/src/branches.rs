@@ -20,6 +20,63 @@ impl Store {
         )
     }
 
+    pub fn assign_branch(
+        &self,
+        request: &str,
+        project: &str,
+        id: &str,
+        references: Vec<ObjectRef>,
+    ) -> Result<Value> {
+        if references.is_empty() {
+            bail!("至少选择一个要归属的记录或材料");
+        }
+        self.mutate(request, |tx| {
+            let mut branch: ResearchBranch = read_one(
+                tx,
+                "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                params![project, id],
+            )?;
+            let mut assigned = Vec::new();
+            for reference in references {
+                let mut changed = 0usize;
+                changed += tx.execute(
+                    "UPDATE records SET branch_id=?4,data=json_set(data,'$.branch_id',?4) WHERE project_id=?1 AND id=?2 AND revision=?3",
+                    params![project, reference.id, reference.revision, id],
+                )?;
+                changed += tx.execute(
+                    "UPDATE tasks SET branch_id=?4,data=json_set(data,'$.branch_id',?4) WHERE project_id=?1 AND id=?2 AND revision=?3",
+                    params![project, reference.id, reference.revision, id],
+                )?;
+                changed += tx.execute(
+                    "UPDATE artifacts SET branch_id=?4,data=json_set(data,'$.branch_id',?4) WHERE project_id=?1 AND id=?2 AND revision=?3",
+                    params![project, reference.id, reference.revision, id],
+                )?;
+                if changed == 0 {
+                    bail!("引用不属于当前项目或指定版本不存在");
+                }
+                if !branch.evidence_refs.iter().any(|known| {
+                    known.id == reference.id && known.revision == reference.revision
+                }) {
+                    branch.evidence_refs.push(reference.clone());
+                }
+                assigned.push(reference);
+            }
+            branch.updated_at = now();
+            tx.execute(
+                "UPDATE branches SET updated_at=?3,data=?4 WHERE project_id=?1 AND id=?2",
+                params![project, id, branch.updated_at, json(&branch)?],
+            )?;
+            event(
+                tx,
+                Some(project),
+                "branch_evidence_assigned",
+                id,
+                &value!({"count": assigned.len()}),
+            )?;
+            Ok(serde_json::to_value(branch)?)
+        })
+    }
+
     pub fn pivot_decisions(&self, project: &str) -> Result<Vec<PivotDecision>> {
         let conn = self.lock()?;
         read_many(
@@ -210,6 +267,24 @@ impl Store {
             }
             if target == BranchStatus::Pruned && branch.parent_id.is_none() {
                 bail!("主线不能剪枝");
+            }
+            if target == BranchStatus::Merged {
+                let simulations: i64 = tx.query_row(
+                    "SELECT count(*) FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='simulation_result'",
+                    params![project, id],
+                    |row| row.get(0),
+                )?;
+                if simulations == 0 {
+                    bail!("合并前需要该分支的仿真结果，请先关联结果");
+                }
+                let integrity: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='integrity_report' AND json_extract(data,'$.body.passed')=1)",
+                    params![project, id],
+                    |row| row.get(0),
+                )?;
+                if !integrity {
+                    bail!("合并前需要该分支通过完整性审计");
+                }
             }
             branch.status = target;
             branch.updated_at = now();

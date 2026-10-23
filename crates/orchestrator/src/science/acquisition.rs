@@ -56,6 +56,7 @@ mod tests {
                 id: new_id(),
                 project_id: project.id.clone(),
                 run_id: Some(project.active_run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: 1,
                 kind: "prior_work".into(),

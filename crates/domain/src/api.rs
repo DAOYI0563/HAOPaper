@@ -43,6 +43,11 @@ pub enum Command {
         branch_id: String,
         reason: String,
     },
+    AssignBranch {
+        project_id: String,
+        branch_id: String,
+        references: Vec<ObjectRef>,
+    },
     CreateProject {
         title: String,
         brief: String,

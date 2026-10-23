@@ -24,6 +24,12 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 6 {
         tx.execute_batch(include_str!("../migrations/006.sql"))?;
     }
+    if version < 7 {
+        ensure_column(&tx, "records", "branch_id")?;
+        ensure_column(&tx, "tasks", "branch_id")?;
+        ensure_column(&tx, "artifacts", "branch_id")?;
+        tx.execute_batch(include_str!("../migrations/007.sql"))?;
+    }
     tx.commit()?;
     let integrity: String = connection.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if integrity != "ok" || connection.prepare("PRAGMA foreign_key_check")?.exists([])? {
@@ -72,4 +78,18 @@ pub(crate) fn open_workspace_database(root: &Path) -> Result<Connection> {
         return Err(error.into());
     }
     Ok(Connection::open(path)?)
+}
+
+fn ensure_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<()> {
+    let mut statement = tx.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|name| name == column);
+    drop(statement);
+    if !exists {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+    }
+    Ok(())
 }

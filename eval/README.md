@@ -59,7 +59,7 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `run-control` | general | start/pause/cancel run transitions |
 | `records-pagination` | general | record total/offset/limit and substring query |
 | `settings-context-limit` | general | context_limit below 1024 is rejected |
-| `branch-decisions` | general | root branch, create/activate/prune/merge with reasons |
+| `branch-decisions` | general | root/child branch, evidence assignment, merge gate, prune/merge decisions |
 | `policy-lifecycle` | general | draft/evaluate/promote/supersede/rollback policy variants |
 
 The plan targets 12 tasks across communications/signal processing, ML and

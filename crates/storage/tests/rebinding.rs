@@ -23,6 +23,7 @@ fn reused_dependencies_point_to_the_corresponding_new_versions_and_keep_original
         id: new_id(),
         project_id: project.id.clone(),
         run_id: Some(run.id.clone()),
+        branch_id: None,
         revision: 1,
         research_revision: 1,
         kind: "candidate_idea".into(),

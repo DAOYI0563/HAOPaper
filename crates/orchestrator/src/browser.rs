@@ -418,6 +418,7 @@ impl Engine {
             id: new_id(),
             project_id: task.project_id.clone(),
             run_id: Some(task.run_id.clone()),
+            branch_id: None,
             revision: 1,
             research_revision: task.research_revision,
             kind: if matches!(action, BrowserAction::Snapshot { .. }) {

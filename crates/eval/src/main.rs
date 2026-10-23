@@ -469,6 +469,7 @@ async fn records_pagination() -> Result<Vec<CheckResult>> {
             id: format!("note-{index}"),
             project_id: project_id.clone(),
             run_id: None,
+            branch_id: None,
             revision: 1,
             research_revision: 1,
             kind: "note".into(),
@@ -806,6 +807,35 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
+    for (suffix, kind, body) in [
+        (
+            "simulation",
+            "simulation_result",
+            json!({"shards": [], "review_state": "reviewed"}),
+        ),
+        (
+            "integrity",
+            "integrity_report",
+            json!({"passed": true, "findings": []}),
+        ),
+    ] {
+        engine.store.insert_record(&Record {
+            id: format!("branch-{suffix}"),
+            project_id: project_id.clone(),
+            run_id: None,
+            branch_id: Some(second_id.clone()),
+            revision: 1,
+            research_revision: 1,
+            kind: kind.into(),
+            title: kind.into(),
+            body,
+            evidence_kind: EvidenceKind::Inference,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })?;
+    }
     let merged = dispatch(
         &engine,
         Command::MergeBranch {
@@ -1086,6 +1116,7 @@ fn fixture_record(kind: &str, body: Value) -> Record {
         id: format!("{kind}-1"),
         project_id: "eval-project".into(),
         run_id: Some("eval-run".into()),
+        branch_id: None,
         revision: 1,
         research_revision: 1,
         kind: kind.into(),

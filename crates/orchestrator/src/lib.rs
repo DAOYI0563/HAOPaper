@@ -291,6 +291,13 @@ impl Engine {
             } => self
                 .store
                 .merge_branch(id, &project_id, &branch_id, &reason),
+            Command::AssignBranch {
+                project_id,
+                branch_id,
+                references,
+            } => self
+                .store
+                .assign_branch(id, &project_id, &branch_id, references),
             Command::Record {
                 project_id,
                 reference,
@@ -822,6 +829,7 @@ impl Engine {
                 id: new_id(),
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: task.research_revision,
                 kind: "review_restart".into(),
@@ -901,6 +909,7 @@ impl Engine {
                     id: trace.id.clone(),
                     project_id: task.project_id.clone(),
                     run_id: Some(task.run_id.clone()),
+                    branch_id: None,
                     revision: 1,
                     research_revision: task.research_revision,
                     kind: "search_trace".into(),
@@ -918,6 +927,7 @@ impl Engine {
                         id: new_id(),
                         project_id: task.project_id.clone(),
                         run_id: Some(task.run_id.clone()),
+                        branch_id: None,
                         revision: 1,
                         research_revision: task.research_revision,
                         kind: "prior_work".into(),
@@ -1058,6 +1068,7 @@ impl Engine {
                 id: new_id(),
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: task.research_revision,
                 kind: "research_context".into(),
@@ -1238,7 +1249,7 @@ impl Engine {
                 revision: input_artifact.revision,
             };
             let intent_id = new_id();
-            self.store.insert_record(&Record{id:intent_id.clone(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),revision:1,research_revision:task.research_revision,kind:"model_request".into(),title:format!("{} · 调用意图",model.id),body:json!({"call_id":trace_id,"input_ref":input_ref,"provider_id":provider.id,"provider_revision":provider.revision,"protocol":provider.protocol,"model":model.id,"route":route,"started_at":started,"prompt_contract_version":CONTRACT_VERSION}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![input_ref.clone()],attempt_id:Some(attempt.id.clone()),created_at:started.clone()})?;
+            self.store.insert_record(&Record{id:intent_id.clone(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),branch_id:None,revision:1,research_revision:task.research_revision,kind:"model_request".into(),title:format!("{} · 调用意图",model.id),body:json!({"call_id":trace_id,"input_ref":input_ref,"provider_id":provider.id,"provider_revision":provider.revision,"protocol":provider.protocol,"model":model.id,"route":route,"started_at":started,"prompt_contract_version":CONTRACT_VERSION}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![input_ref.clone()],attempt_id:Some(attempt.id.clone()),created_at:started.clone()})?;
             let mut partial = String::new();
             let mut pending = String::new();
             let mut last_emit = std::time::Instant::now();
@@ -1286,6 +1297,7 @@ impl Engine {
                 id: trace_id,
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: task.research_revision,
                 kind: "model_trace".into(),
@@ -1395,7 +1407,7 @@ impl Engine {
             if original != input {
                 continue;
             }
-            self.store.insert_record(&Record{id:new_id(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),revision:1,research_revision:task.research_revision,kind:"model_reuse".into(),title:"接续时沿用已完成的纯文本模型回复".into(),body:json!({"trace_ref":{"id":trace.id,"revision":trace.revision},"input_ref":artifact,"reason":"同一尝试、提供商、模型与完整输入一致；未重复发出模型请求"}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![ObjectRef{id:trace.id,revision:trace.revision},artifact],attempt_id:Some(attempt.id.clone()),created_at:now()})?;
+            self.store.insert_record(&Record{id:new_id(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),branch_id:None,revision:1,research_revision:task.research_revision,kind:"model_reuse".into(),title:"接续时沿用已完成的纯文本模型回复".into(),body:json!({"trace_ref":{"id":trace.id,"revision":trace.revision},"input_ref":artifact,"reason":"同一尝试、提供商、模型与完整输入一致；未重复发出模型请求"}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![ObjectRef{id:trace.id,revision:trace.revision},artifact],attempt_id:Some(attempt.id.clone()),created_at:now()})?;
             return Ok(Some(output));
         }
         Ok(None)

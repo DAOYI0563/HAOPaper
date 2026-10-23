@@ -87,6 +87,7 @@ impl Store {
                 id: new_id(),
                 project_id: project.into(),
                 run_id: Some(run.into()),
+                branch_id: None,
                 revision: 1,
                 research_revision: revision,
                 relative_path: path
@@ -176,6 +177,7 @@ impl Store {
                 id,
                 project_id: project.into(),
                 run_id: Some(project_data.active_run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: project_data.revision,
                 relative_path: relative,
@@ -206,14 +208,14 @@ impl Store {
                 for task in &mut queued{task.status=TaskStatus::Superseded;task.reason=Some(format!("追加论文触发修订 {}",current.revision));put_task(tx,task)?;}
                 let mut records:Vec<Record>=read_many(tx,"SELECT data FROM records WHERE project_id=?1 AND applicability='current' AND kind NOT IN ('source_paper','model_trace','model_request','search_trace','canonical_document')",[project])?;
                 for record in &mut records {record.applicability=Applicability::NeedsReview;tx.execute("UPDATE records SET applicability='needs_review',data=?3 WHERE id=?1 AND revision=?2",params![record.id,record.revision,json(record)?])?;}
-                insert_task(tx,&ResearchTask{id:new_id(),project_id:project.into(),run_id:run.id.clone(),research_revision:current.revision,stage:Stage::PaperIngestion,kind:"revision_impact".into(),status:TaskStatus::Queued,input:serde_json::json!({"revision_id":revision.id,"new_papers":revision.changed_objects}),dependencies:vec![],created_at:now(),updated_at:now(),reason:None,attempt_id:None})?;
+                insert_task(tx,&ResearchTask{id:new_id(),project_id:project.into(),run_id:run.id.clone(),branch_id:None,research_revision:current.revision,stage:Stage::PaperIngestion,kind:"revision_impact".into(),status:TaskStatus::Queued,input:serde_json::json!({"revision_id":revision.id,"new_papers":revision.changed_objects}),dependencies:vec![],created_at:now(),updated_at:now(),reason:None,attempt_id:None})?;
                 run.research_revision=current.revision;run.outcome=None;run.reason=Some("新论文已保存，依赖它的研究等待相关性与影响分析".into());if matches!(run.status,RunStatus::Closed|RunStatus::Cancelled|RunStatus::Failed){run.status=RunStatus::Paused;}put_run(tx,&run)?;
                 event(tx,Some(project),"research_revised",&revision.id,&serde_json::json!({"revision":current.revision}))?;
             }
             for artifact in &mut artifacts {
                 artifact.research_revision=current.revision;
                 insert_artifact(tx,artifact)?;
-                let record=Record{id:new_id(),project_id:project.into(),run_id:Some(current.active_run_id.clone()),revision:1,research_revision:current.revision,
+                let record=Record{id:new_id(),project_id:project.into(),run_id:Some(current.active_run_id.clone()),branch_id:None,revision:1,research_revision:current.revision,
                     kind:"source_paper".into(),title:artifact.original_name.clone(),body:serde_json::json!({"artifact_id":artifact.id,"parse_state":"pending","evidence_scope":"original_pdf","quality_review":"not_started"}),
                     evidence_kind:EvidenceKind::Literature,applicability:Applicability::Current,source_refs:vec![ObjectRef{id:artifact.id.clone(),revision:1}],attempt_id:None,created_at:now()};
                 insert_record(tx,&record)?;
@@ -336,6 +338,7 @@ impl Store {
             id,
             project_id: project.into(),
             run_id: run.map(Into::into),
+            branch_id: None,
             revision: 1,
             research_revision: revision,
             relative_path: relative,
@@ -368,8 +371,9 @@ fn is_pdf_path(path: &Path) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("pdf"))
 }
 fn insert_artifact(tx: &Connection, a: &Artifact) -> Result<()> {
+    let branch_id = resolve_branch(tx, &a.project_id, a.branch_id.as_deref())?;
     tx.execute(
-        "INSERT INTO artifacts VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        "INSERT INTO artifacts (id,revision,project_id,run_id,relative_path,size,data,branch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             a.id,
             a.revision,
@@ -377,7 +381,8 @@ fn insert_artifact(tx: &Connection, a: &Artifact) -> Result<()> {
             a.run_id,
             a.relative_path,
             i64::try_from(a.size)?,
-            json(a)?
+            json(a)?,
+            branch_id
         ],
     )?;
     Ok(())

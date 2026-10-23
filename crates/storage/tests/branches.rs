@@ -41,6 +41,49 @@ fn root_branch_and_human_decisions_are_persisted() {
     .unwrap();
     assert_eq!(active.status, BranchStatus::Active);
 
+    let evidence = Record {
+        id: "branch-evidence".into(),
+        project_id: project.id.clone(),
+        run_id: Some(project.active_run_id.clone()),
+        branch_id: None,
+        revision: 1,
+        research_revision: 1,
+        kind: "simulation_result".into(),
+        title: "Branch result".into(),
+        body: serde_json::json!({"shards": []}),
+        evidence_kind: EvidenceKind::Simulation,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: None,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    store.insert_record(&evidence).unwrap();
+    let assigned: ResearchBranch = serde_json::from_value(
+        store
+            .assign_branch(
+                &new_id(),
+                &project.id,
+                &child.id,
+                vec![ObjectRef {
+                    id: evidence.id.clone(),
+                    revision: 1,
+                }],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(assigned.evidence_refs.len(), 1);
+    let stored = store
+        .record(
+            &project.id,
+            &ObjectRef {
+                id: evidence.id,
+                revision: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(stored.branch_id.as_deref(), Some(child.id.as_str()));
+
     let pruned: ResearchBranch = serde_json::from_value(
         store
             .prune_branch(&new_id(), &project.id, &child.id, "negative result")
@@ -66,6 +109,37 @@ fn root_branch_and_human_decisions_are_persisted() {
     store
         .activate_branch(&new_id(), &project.id, &second.id)
         .unwrap();
+    for (id, kind, body) in [
+        (
+            "second-simulation",
+            "simulation_result",
+            serde_json::json!({"shards": [], "review_state": "reviewed"}),
+        ),
+        (
+            "second-integrity",
+            "integrity_report",
+            serde_json::json!({"passed": true, "findings": []}),
+        ),
+    ] {
+        store
+            .insert_record(&Record {
+                id: id.into(),
+                project_id: project.id.clone(),
+                run_id: Some(project.active_run_id.clone()),
+                branch_id: Some(second.id.clone()),
+                revision: 1,
+                research_revision: 1,
+                kind: kind.into(),
+                title: kind.into(),
+                body,
+                evidence_kind: EvidenceKind::Inference,
+                applicability: Applicability::Current,
+                source_refs: vec![],
+                attempt_id: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            })
+            .unwrap();
+    }
     let merged: ResearchBranch = serde_json::from_value(
         store
             .merge_branch(&new_id(), &project.id, &second.id, "held-out passed")

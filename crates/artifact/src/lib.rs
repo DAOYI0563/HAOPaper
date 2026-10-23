@@ -24,6 +24,8 @@ pub struct ManifestRecord {
     pub id: String,
     pub revision: u32,
     pub kind: String,
+    #[serde(default)]
+    pub branch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -175,6 +177,7 @@ pub fn export(archive: &ResearchArchive, destination: &Path) -> Result<ArtifactM
                 id: record.id.clone(),
                 revision: record.revision,
                 kind: record.kind.clone(),
+                branch_id: record.branch_id.clone(),
             })
             .collect(),
         claims: claim_index(archive),
@@ -628,6 +631,7 @@ mod tests {
                 id: "prior-1".into(),
                 project_id: "project".into(),
                 run_id: Some("run".into()),
+                branch_id: None,
                 revision: 1,
                 research_revision: 2,
                 kind: "prior_work".into(),

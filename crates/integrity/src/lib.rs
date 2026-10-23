@@ -49,6 +49,7 @@ pub fn audit(archive: &ResearchArchive) -> IntegrityReport {
     check_evidence(&records, &mut report);
     check_packages(&records, &mut report);
     check_artifact_records(&records, &mut report);
+    check_branches(archive, &known, &mut report);
     report.finish()
 }
 
@@ -565,6 +566,54 @@ fn check_packages(records: &BTreeMap<(String, u32), &Record>, report: &mut Integ
     }
 }
 
+fn check_branches(
+    archive: &ResearchArchive,
+    known: &BTreeSet<(String, u32)>,
+    report: &mut IntegrityReport,
+) {
+    for branch in &archive.branches {
+        for reference in &branch.evidence_refs {
+            if !known.contains(&(reference.id.clone(), reference.revision)) {
+                push(
+                    report,
+                    "branch_evidence",
+                    Severity::Critical,
+                    format!(
+                        "分支 {} 引用了不存在的证据 {} revision {}",
+                        branch.id, reference.id, reference.revision
+                    ),
+                    vec![],
+                    "补齐分支证据或移除无效引用",
+                );
+            }
+        }
+        if branch.status == haopaper_domain::BranchStatus::Merged
+            && branch.merge_reason.as_deref().is_none_or(str::is_empty)
+        {
+            push(
+                report,
+                "branch_decision",
+                Severity::Major,
+                format!("已合并分支 {} 缺少合并理由", branch.id),
+                vec![],
+                "写入人类合并决定与理由",
+            );
+        }
+        if branch.status == haopaper_domain::BranchStatus::Pruned
+            && branch.prune_reason.as_deref().is_none_or(str::is_empty)
+        {
+            push(
+                report,
+                "branch_decision",
+                Severity::Major,
+                format!("已剪枝分支 {} 缺少剪枝理由", branch.id),
+                vec![],
+                "写入剪枝理由与失败证据",
+            );
+        }
+    }
+}
+
 fn check_artifact_records(
     records: &BTreeMap<(String, u32), &Record>,
     report: &mut IntegrityReport,
@@ -733,6 +782,7 @@ mod tests {
             id: format!("{kind}-1"),
             project_id: "project".into(),
             run_id: Some("run".into()),
+            branch_id: None,
             revision: 1,
             research_revision: 1,
             kind: kind.into(),
@@ -803,6 +853,7 @@ mod tests {
             id: "artifact-1".into(),
             project_id: "project".into(),
             run_id: Some("run".into()),
+            branch_id: None,
             revision: 1,
             research_revision: 1,
             relative_path: "research/project/result.json".into(),
@@ -819,6 +870,7 @@ mod tests {
             id: "task-1".into(),
             project_id: "project".into(),
             run_id: "run".into(),
+            branch_id: None,
             research_revision: 1,
             stage: Stage::ResearchPackage,
             kind: "stage".into(),
@@ -902,6 +954,7 @@ mod tests {
             id: "task".into(),
             project_id: "project".into(),
             run_id: "run".into(),
+            branch_id: None,
             research_revision: 1,
             stage: Stage::SimulationExecution,
             kind: "stage".into(),
@@ -966,6 +1019,7 @@ mod tests {
             id: "artifact".into(),
             project_id: "project".into(),
             run_id: Some("run".into()),
+            branch_id: None,
             revision: 1,
             research_revision: 1,
             relative_path: "/tmp/secret".into(),

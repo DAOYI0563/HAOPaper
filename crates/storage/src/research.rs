@@ -154,6 +154,7 @@ impl Store {
                 id: new_id(),
                 project_id: project_id.into(),
                 run_id: Some(run.id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: run.research_revision,
                 kind: "scope_change_decision".into(),
@@ -179,6 +180,7 @@ impl Store {
                     id: recheck_id.clone(),
                     project_id: project_id.into(),
                     run_id: run.id.clone(),
+                    branch_id: None,
                     research_revision: run.research_revision,
                     stage: run.stage,
                     kind: "recheck_stage".into(),
@@ -313,12 +315,17 @@ impl Store {
                 if let Some(id)=duplicate {return Ok(serde_json::to_value(CommandReceipt{request_id:request.into(),state:"queued".into(),message:"此论文已有解析任务，继续使用原任务".into(),object_id:Some(id)})?);}
             }
             let id = new_id();
+            let branch_id = input
+                .get("branch_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             insert_task(
                 tx,
                 &ResearchTask {
                     id: id.clone(),
                     project_id: project_id.into(),
                     run_id: run.id,
+                    branch_id,
                     research_revision: project.revision,
                     stage: match kind {"parse_paper"=>Stage::PaperIngestion,"literature_search"=>Stage::LiteratureVerification,_=>run.stage},
                     kind: kind.into(),
@@ -616,7 +623,7 @@ impl Store {
             let message=ChatMessage{id:message_id.clone(),project_id:project_id.into(),run_id:Some(run.id.clone()),role:"user".into(),content:content.into(),stage,
                 attachments:attachments.clone(),command_id:Some(request.into()),task_id:Some(task_id.clone()),state:"queued".into(),created_at:at.clone()};
             insert_message(tx,&message)?;
-            let task=ResearchTask{id:task_id.clone(),project_id:project_id.into(),run_id:run.id,research_revision:project.revision,stage:stage.unwrap_or(run.stage),kind:"chat".into(),status:TaskStatus::Queued,
+            let task=ResearchTask{id:task_id.clone(),project_id:project_id.into(),run_id:run.id,branch_id:None,research_revision:project.revision,stage:stage.unwrap_or(run.stage),kind:"chat".into(),status:TaskStatus::Queued,
                 input:value!({"message_id":message_id,"content":content,"attachments":attachments}),dependencies:vec![],created_at:at.clone(),updated_at:at,reason:None,attempt_id:None};
             insert_task(tx,&task)?;
             event(tx,Some(project_id),"message_created",&message_id,&value!({"task_id":task_id}))?;
@@ -650,7 +657,7 @@ impl Store {
             }
             let mut queued: Vec<ResearchTask>=read_many(tx,"SELECT data FROM tasks WHERE run_id=?1 AND status='QUEUED' AND kind!='chat'",[&run.id])?;
             for task in &mut queued {task.status=TaskStatus::Superseded;task.reason=Some(format!("等待修订 {} 的影响分析",project.revision));put_task(tx,task)?;}
-            let task=ResearchTask{id:new_id(),project_id:project_id.into(),run_id:run.id.clone(),research_revision:project.revision,
+            let task=ResearchTask{id:new_id(),project_id:project_id.into(),run_id:run.id.clone(),branch_id:None,research_revision:project.revision,
                 stage:run.stage,kind:"revision_impact".into(),status:TaskStatus::Queued,input:value!({"revision_id":rev.id,"reason":reason,"previous":previous}),
                 dependencies:vec![],created_at:now(),updated_at:now(),reason:None,attempt_id:None};
             insert_task(tx,&task)?;
@@ -896,12 +903,17 @@ impl Store {
         let exists: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE run_id=?1 AND revision=?2 AND stage=?3 AND kind='stage' AND status IN ('QUEUED','DISPATCHING','RUNNING','UNKNOWN','SUCCEEDED','FAILED'))",params![run.id,run.research_revision,enum_name(run.stage)?],|r|r.get(0))?;
         let pending_impact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE run_id=?1 AND kind='revision_impact' AND status!='SUCCEEDED' AND revision=?2)",params![run.id,run.research_revision],|r|r.get(0))?;
         if !exists && !pending_impact {
+            let branch_id = input
+                .get("branch_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             insert_task(
                 &tx,
                 &ResearchTask {
                     id: new_id(),
                     project_id: run.project_id.clone(),
                     run_id: run.id.clone(),
+                    branch_id,
                     research_revision: run.research_revision,
                     stage: run.stage,
                     kind: "stage".into(),
@@ -1175,6 +1187,7 @@ impl Store {
                 id: new_id(),
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
+                branch_id: None,
                 revision: 1,
                 research_revision: attempt.research_revision,
                 kind: "stage_gate".into(),
