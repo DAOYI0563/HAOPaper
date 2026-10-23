@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "settings-revision-guard",
+  "domain": "general",
+  "title": "过期配置 revision 被拒绝",
+  "goal": "读取设置、成功保存一次，然后用旧 revision 保存，确认并发保护生效。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["settings_saved", "stale_revision_rejected"],
+  "rubric": "rubric.md"
+}

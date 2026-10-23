@@ -185,20 +185,55 @@ async fn run() -> Result<()> {
 }
 
 async fn dispatch(engine: &Arc<Engine>, command: Command) -> Result<Value> {
+    dispatch_with_request(engine, new_id(), command).await
+}
+
+async fn dispatch_with_request(
+    engine: &Arc<Engine>,
+    request_id: String,
+    command: Command,
+) -> Result<Value> {
     Ok(engine
         .dispatch(CommandEnvelope {
             version: CONTRACT_VERSION,
-            request_id: new_id(),
+            request_id,
             command,
         })
         .await?)
 }
 
+async fn new_engine() -> Result<(Arc<Engine>, tempfile::TempDir)> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(directory.path().join("workspace"))?);
+    let credentials = Arc::new(CredentialStore::new(directory.path().join("credentials"))?);
+    let engine = Engine::new(store, credentials)?;
+    Ok((engine, directory))
+}
+
+async fn create_project(engine: &Arc<Engine>, title: &str, brief: &str) -> Result<String> {
+    let value = dispatch(
+        engine,
+        Command::CreateProject {
+            title: title.into(),
+            brief: brief.into(),
+        },
+    )
+    .await?;
+    Ok(value["id"]
+        .as_str()
+        .context("CreateProject 没有返回项目 id")?
+        .to_owned())
+}
+
 async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
     match spec.id.as_str() {
         "project-create" => project_create().await,
+        "message-idempotency" => message_idempotency().await,
+        "archive-guard" => archive_guard().await,
+        "settings-revision-guard" => settings_revision_guard().await,
         "integrity-clean" => integrity_clean(),
         "integrity-broken" => integrity_broken(),
+        "integrity-proof-gap" => integrity_proof_gap(),
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -293,6 +328,171 @@ async fn project_create() -> Result<Vec<CheckResult>> {
         detail: format!("receipt={receipt} tasks={}", snapshot["tasks"]),
     });
     Ok(checks)
+}
+
+async fn message_idempotency() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · 消息幂等", "验证消息幂等。").await?;
+    let request_id = new_id();
+    let command = Command::SendMessage {
+        project_id: project_id.clone(),
+        content: "同一条消息只能保存一次".into(),
+        stage: None,
+        attachments: vec![],
+    };
+    let first = dispatch_with_request(&engine, request_id.clone(), command.clone()).await?;
+    let second = dispatch_with_request(&engine, request_id, command).await?;
+    let snapshot = dispatch(&engine, Command::Project { project_id }).await?;
+    let messages = snapshot["messages"].as_array().cloned().unwrap_or_default();
+    let tasks = snapshot["tasks"].as_array().cloned().unwrap_or_default();
+    Ok(vec![
+        CheckResult {
+            name: "same_receipt".into(),
+            passed: first["object_id"] == second["object_id"]
+                && first["state"] == "queued"
+                && second["state"] == "queued",
+            detail: format!("first={first} second={second}"),
+        },
+        CheckResult {
+            name: "one_message".into(),
+            passed: messages.len() == 2,
+            detail: format!("messages={}", messages.len()),
+        },
+        CheckResult {
+            name: "one_chat_task".into(),
+            passed: tasks.iter().filter(|task| task["kind"] == "chat").count() == 1,
+            detail: format!("tasks={}", tasks.len()),
+        },
+    ])
+}
+
+async fn archive_guard() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let project_id = create_project(&engine, "评测项目 · 归档保护", "验证归档保护。").await?;
+    dispatch(
+        &engine,
+        Command::ControlRun {
+            project_id: project_id.clone(),
+            action: RunControl::Start,
+        },
+    )
+    .await?;
+    let blocked = dispatch(
+        &engine,
+        Command::ArchiveProject {
+            project_id: project_id.clone(),
+            archived: true,
+        },
+    )
+    .await;
+    let blocked_text = blocked
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    dispatch(
+        &engine,
+        Command::ControlRun {
+            project_id: project_id.clone(),
+            action: RunControl::Cancel,
+        },
+    )
+    .await?;
+    let archived = dispatch(
+        &engine,
+        Command::ArchiveProject {
+            project_id: project_id.clone(),
+            archived: true,
+        },
+    )
+    .await?;
+    Ok(vec![
+        CheckResult {
+            name: "archive_blocked".into(),
+            passed: blocked.is_err() && blocked_text.contains("暂停或取消"),
+            detail: blocked_text,
+        },
+        CheckResult {
+            name: "cancel_allows_archive".into(),
+            passed: archived["archived"] == true,
+            detail: format!("{:?}", archived.get("archived")),
+        },
+    ])
+}
+
+async fn settings_revision_guard() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let current = dispatch(&engine, Command::ReadSettings).await?;
+    let settings: Settings = serde_json::from_value(current)?;
+    let stale_revision = settings.revision;
+    let saved = dispatch(
+        &engine,
+        Command::SaveSettings {
+            settings: settings.clone(),
+        },
+    )
+    .await?;
+    let mut stale = settings;
+    stale.revision = stale_revision;
+    let rejected = dispatch(&engine, Command::SaveSettings { settings: stale }).await;
+    let rejected_text = rejected
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    Ok(vec![
+        CheckResult {
+            name: "settings_saved".into(),
+            passed: saved["revision"].as_u64() == Some(u64::from(stale_revision + 1)),
+            detail: format!("saved={saved}"),
+        },
+        CheckResult {
+            name: "stale_revision_rejected".into(),
+            passed: rejected.is_err() && rejected_text.contains("配置已被另一操作更新"),
+            detail: rejected_text,
+        },
+    ])
+}
+
+fn integrity_proof_gap() -> Result<Vec<CheckResult>> {
+    let record = fixture_record(
+        "theory_package",
+        json!({
+            "idea_ref": {"id": "idea", "revision": 1},
+            "problem_definition": "p",
+            "system_model": "s",
+            "notation": [{"symbol": "x", "definition": "d", "unit": "u", "domain": "r"}],
+            "assumptions": [{"id": "a1", "statement": "s", "justification": "j", "provisional": false, "evidence_refs": []}],
+            "mathematical_derivation": "d",
+            "claims": [{"id": "c1", "kind": "theorem", "statement": "s", "assumptions": ["a1"], "derivation": "d", "proof_status": "proved", "proof": "proof text", "proof_obligations": ["missing step"], "falsifier": "f", "evidence_refs": []}],
+            "algorithm": "a",
+            "complexity": "c",
+            "boundary_conditions": [],
+            "counterexamples": [],
+            "rival_explanations": [],
+            "literature_comparison": [],
+            "executable_model": "e"
+        }),
+    );
+    let report = audit(&fixture_archive(vec![record]));
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.check == "theory_proof");
+    Ok(vec![
+        CheckResult {
+            name: "audit_failed".into(),
+            passed: !report.passed,
+            detail: format!("counts={:?}", report.counts),
+        },
+        CheckResult {
+            name: "theory_proof_finding".into(),
+            passed: finding.is_some_and(|finding| {
+                finding.severity == Severity::Critical && !finding.record_refs.is_empty()
+            }),
+            detail: format!("{finding:?}"),
+        },
+    ])
 }
 
 fn integrity_clean() -> Result<Vec<CheckResult>> {

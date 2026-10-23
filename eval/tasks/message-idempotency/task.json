@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "message-idempotency",
+  "domain": "general",
+  "title": "重复消息请求不产生重复消息或任务",
+  "goal": "验证同一 request_id 的 SendMessage 只保存一条消息、只创建一个 chat 任务。",
+  "mode": "mock",
+  "time_limit_seconds": 30,
+  "checks": ["same_receipt", "one_message", "one_chat_task"],
+  "rubric": "rubric.md"
+}

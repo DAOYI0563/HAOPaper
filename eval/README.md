@@ -50,6 +50,10 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `project-create` | general | project creation, initial message, duplicate request idempotency, chat task queue |
 | `integrity-clean` | general | a clean archive passes integrity audit |
 | `integrity-broken` | general | a missing reference is reported as Critical |
+| `integrity-proof-gap` | general | a `proved` claim with open obligations is Critical |
+| `message-idempotency` | general | duplicate `request_id` does not duplicate messages/tasks |
+| `archive-guard` | general | a queued run blocks archive until cancelled |
+| `settings-revision-guard` | general | stale settings revisions are rejected |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 3-task slice.
+optimization/statistics. This is the initial 7-task slice.

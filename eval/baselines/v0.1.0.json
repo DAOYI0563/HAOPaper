@@ -1,17 +1,38 @@
 {
   "schema_version": 1,
-  "run_id": "f34127a0-fe5a-4071-b8f2-67b483775e12",
-  "started_at": "2026-10-23T17:32:19.808Z",
-  "finished_at": "2026-10-23T17:32:19.864Z",
+  "run_id": "2edc0c33-46bb-4cb6-9d9c-8f7767f286c3",
+  "started_at": "2026-10-23T17:40:25.510Z",
+  "finished_at": "2026-10-23T17:40:25.578Z",
   "mode": "mock",
   "tasks": [
+    {
+      "id": "archive-guard",
+      "title": "排队运行阻止归档，取消后可归档",
+      "domain": "general",
+      "goal": "验证 run 处于排队状态时归档被拒绝；取消 run 后归档成功。",
+      "status": "passed",
+      "duration_ms": 42,
+      "checks": [
+        {
+          "name": "archive_blocked",
+          "passed": true,
+          "detail": "先暂停或取消研究并核对在途任务，再归档项目"
+        },
+        {
+          "name": "cancel_allows_archive",
+          "passed": true,
+          "detail": "Some(Bool(true))"
+        }
+      ],
+      "error": null
+    },
     {
       "id": "integrity-broken",
       "title": "缺失引用被完整性审计拦截",
       "domain": "general",
       "goal": "构造一个 evidence_claim 引用不存在对象的 archive，确认审计返回 Critical 和可定位的发现。",
       "status": "passed",
-      "duration_ms": 4,
+      "duration_ms": 1,
       "checks": [
         {
           "name": "audit_failed",
@@ -48,22 +69,69 @@
       "error": null
     },
     {
+      "id": "integrity-proof-gap",
+      "title": "proved 标签带未完成义务被拦截",
+      "domain": "general",
+      "goal": "构造 proved + 非空 proof_obligations 的理论包，确认审计返回 theory_proof Critical。",
+      "status": "passed",
+      "duration_ms": 0,
+      "checks": [
+        {
+          "name": "audit_failed",
+          "passed": true,
+          "detail": "counts={\"critical\": 1, \"major\": 1}"
+        },
+        {
+          "name": "theory_proof_finding",
+          "passed": true,
+          "detail": "Some(IntegrityFinding { check: \"theory_proof\", severity: Critical, message: \"主张 c1 标为 proved，但仍有未完成义务\", record_refs: [ObjectRef { id: \"theory_package-1\", revision: 1 }], remediation: \"完成或明确列出证明义务，不能同时标记为已证明\" })"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "message-idempotency",
+      "title": "重复消息请求不产生重复消息或任务",
+      "domain": "general",
+      "goal": "验证同一 request_id 的 SendMessage 只保存一条消息、只创建一个 chat 任务。",
+      "status": "passed",
+      "duration_ms": 8,
+      "checks": [
+        {
+          "name": "same_receipt",
+          "passed": true,
+          "detail": "first={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"d4ff0b55-b152-4ea6-a1bd-9cc801516ba0\",\"request_id\":\"4241e056-802a-42db-8631-239b2423b721\",\"state\":\"queued\"} second={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"d4ff0b55-b152-4ea6-a1bd-9cc801516ba0\",\"request_id\":\"4241e056-802a-42db-8631-239b2423b721\",\"state\":\"queued\"}"
+        },
+        {
+          "name": "one_message",
+          "passed": true,
+          "detail": "messages=2"
+        },
+        {
+          "name": "one_chat_task",
+          "passed": true,
+          "detail": "tasks=1"
+        }
+      ],
+      "error": null
+    },
+    {
       "id": "project-create",
       "title": "创建项目、保存消息且重复请求幂等",
       "domain": "general",
       "goal": "不调用模型，验证项目创建、初始消息、聊天任务和重复 request_id 的一致性。",
       "status": "passed",
-      "duration_ms": 49,
+      "duration_ms": 7,
       "checks": [
         {
           "name": "project_created",
           "passed": true,
-          "detail": "first_id=\"51785da8-c819-4722-a6c7-5d78d10aa073\" second_id=\"51785da8-c819-4722-a6c7-5d78d10aa073\" projects=[{\"active_run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:32:19.856Z\",\"id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T17:32:19.856Z\"}]"
+          "detail": "first_id=\"b12555bc-a560-4e02-b7c0-f95f75d98b51\" second_id=\"b12555bc-a560-4e02-b7c0-f95f75d98b51\" projects=[{\"active_run_id\":\"97f7b581-5e76-484c-933d-9c6ec538851f\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:40:25.568Z\",\"id\":\"b12555bc-a560-4e02-b7c0-f95f75d98b51\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T17:40:25.568Z\"}]"
         },
         {
           "name": "initial_message_saved",
           "passed": true,
-          "detail": "messages=[{\"attachments\":[],\"command_id\":\"1e58238c-5d28-4cde-b1a3-0a345f46953d\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:32:19.856Z\",\"id\":\"2f26f141-36d3-49be-9f22-6c67cc338d6d\",\"project_id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"role\":\"user\",\"run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
+          "detail": "messages=[{\"attachments\":[],\"command_id\":\"82f0858e-b2cd-4588-99b2-495d721a18f0\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T17:40:25.568Z\",\"id\":\"2aea3d1d-9a25-4187-88ee-a08f14a34e22\",\"project_id\":\"b12555bc-a560-4e02-b7c0-f95f75d98b51\",\"role\":\"user\",\"run_id\":\"97f7b581-5e76-484c-933d-9c6ec538851f\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
         },
         {
           "name": "duplicate_request_idempotent",
@@ -73,15 +141,36 @@
         {
           "name": "chat_task_queued",
           "passed": true,
-          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"15d9eb62-d6e3-41da-97a6-33876348e024\",\"request_id\":\"2f42e2cb-586e-4e29-b977-92ad663acf09\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"created_at\":\"2026-10-23T17:32:19.860Z\",\"dependencies\":[],\"id\":\"15d9eb62-d6e3-41da-97a6-33876348e024\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"51785da8-c819-4722-a6c7-5d78d10aa073\",\"reason\":null,\"research_revision\":1,\"run_id\":\"3a8e0cd2-6d69-43c4-93a9-1591308481d6\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T17:32:19.860Z\"}]"
+          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"b031a43f-0531-428f-81e9-eb3d92129c44\",\"request_id\":\"1f0cea09-d141-4517-bcd4-8d53df1cb7de\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"created_at\":\"2026-10-23T17:40:25.570Z\",\"dependencies\":[],\"id\":\"b031a43f-0531-428f-81e9-eb3d92129c44\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"b12555bc-a560-4e02-b7c0-f95f75d98b51\",\"reason\":null,\"research_revision\":1,\"run_id\":\"97f7b581-5e76-484c-933d-9c6ec538851f\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T17:40:25.570Z\"}]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "settings-revision-guard",
+      "title": "过期配置 revision 被拒绝",
+      "domain": "general",
+      "goal": "读取设置、成功保存一次，然后用旧 revision 保存，确认并发保护生效。",
+      "status": "passed",
+      "duration_ms": 7,
+      "checks": [
+        {
+          "name": "settings_saved",
+          "passed": true,
+          "detail": "saved={\"automatic_backup\":true,\"backup_directory\":null,\"browser\":{\"chromium_extension_ids\":[],\"enabled\":false,\"selected_profile_id\":null},\"compute_targets\":[],\"default_compute_target\":null,\"default_language\":\"python\",\"git_mode\":\"auto_checkpoint\",\"judgment_providers\":[],\"max_active_projects\":1,\"max_model_requests\":3,\"max_remote_jobs\":2,\"providers\":[],\"revision\":2,\"routes\":[],\"services\":[],\"theme\":\"light\"}"
+        },
+        {
+          "name": "stale_revision_rejected",
+          "passed": true,
+          "detail": "配置已被另一操作更新，请重新加载后保存"
         }
       ],
       "error": null
     }
   ],
   "summary": {
-    "total": 3,
-    "passed": 3,
+    "total": 7,
+    "passed": 7,
     "failed": 0,
     "errors": 0,
     "regressions": []

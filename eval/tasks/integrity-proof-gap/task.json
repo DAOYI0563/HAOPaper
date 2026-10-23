@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "integrity-proof-gap",
+  "domain": "general",
+  "title": "proved 标签带未完成义务被拦截",
+  "goal": "构造 proved + 非空 proof_obligations 的理论包，确认审计返回 theory_proof Critical。",
+  "mode": "mock",
+  "time_limit_seconds": 10,
+  "checks": ["audit_failed", "theory_proof_finding"],
+  "rubric": "rubric.md"
+}

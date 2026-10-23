@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "archive-guard",
+  "domain": "general",
+  "title": "排队运行阻止归档，取消后可归档",
+  "goal": "验证 run 处于排队状态时归档被拒绝；取消 run 后归档成功。",
+  "mode": "mock",
+  "time_limit_seconds": 30,
+  "checks": ["archive_blocked", "cancel_allows_archive"],
+  "rubric": "rubric.md"
+}
