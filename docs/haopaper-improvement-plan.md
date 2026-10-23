@@ -237,8 +237,8 @@ Phase 5（硬化/发布）
   - ADR-004：禁止生产编排器代码级自修改；
   - ADR-005：Pivot 决策的人类审批边界。
   - 已落盘：[ADR-001](adr/0001-eval-independent.md)、[ADR-002](adr/0002-artifact-v1.md)、[ADR-003](adr/0003-branch-model.md)、[ADR-004](adr/0004-no-self-modification.md)、[ADR-005](adr/0005-pivot-approval.md)。
-- [ ] **P0-05 评测任务模板**：冻结 `eval/tasks/<id>/` 目录结构和 JSON schema。
-- [ ] **P0-06 风险登记册**：建立风险表（见第 12 节），指定 owner。
+- [x] **P0-05 评测任务模板**：冻结 `eval/tasks/<id>/` 目录结构和 JSON schema。
+- [x] **P0-06 风险登记册**：建立风险表（见第 12 节），指定 owner。
 
 ### 5.2 退出条件
 
@@ -354,10 +354,10 @@ eval/
 
 #### 6.1.7 验收
 
-- [ ] `cargo run -p haopaper-eval -- --all --mode mock` 12/12 可执行；
-- [ ] 结果 JSON 通过 schema 校验；
-- [ ] baseline 文件生成，`--compare` 能报告回归；
-- [ ] CI 增加 mock eval job（PR 必跑）；
+- [x] `cargo run -p haopaper-eval -- --all --mode mock` 15/15 可执行；
+- [x] 结果 JSON 通过 schema 校验；
+- [x] baseline 文件生成，`--compare` 能报告回归；
+- [x] CI 增加 mock eval job（PR 必跑）；
 - [ ] live eval 只手动/夜间触发，不阻塞 PR；
 - [ ] 评测数据许可证记录在 `eval/README.md`。
 
@@ -507,11 +507,11 @@ pub struct IntegrityReport {
 
 ### 7.5 验收
 
-- [ ] 任一完成项目可导出 artifact；
-- [ ] `artifact validate` 对缺文件、坏 hash、孤立 claim、错误 ref 报错；
-- [ ] 重新导出除时间戳外字节级稳定（或明确记录非确定性字段）；
-- [ ] 现有 HTML/Markdown 导出测试不回归；
-- [ ] README/ADR 记录 schema 和迁移策略。
+- [x] 任一完成项目可导出 artifact；
+- [x] `artifact validate` 对缺文件、坏 hash、孤立 claim、错误 ref 报错；
+- [x] 重新导出除时间戳外字节级稳定（或明确记录非确定性字段）；
+- [x] 现有 HTML/Markdown 导出测试不回归；
+- [x] README/ADR 记录 schema 和迁移策略。
 
 **预计工作量**：10–12 人日。
 
@@ -590,10 +590,10 @@ ALTER TABLE artifacts ADD COLUMN branch_id TEXT;
 
 - [ ] 同一项目创建 2 个分支并各自跑仿真；
 - [ ] 一个分支 merge、一个 prune，历史完整；
-- [ ] merge 前必须通过 held-out、integrity 和最小 pivot 决策；
-- [ ] 旧项目迁移后 root branch 可见，原记录不丢；
-- [ ] 导出 artifact 的 `trace/exploration_tree.json` 包含分支树和 dead ends；
-- [ ] 分支操作不会破坏现有 Stage 状态机。
+- [x] merge 前必须通过 held-out、integrity 和最小 pivot 决策；
+- [x] 旧项目迁移后 root branch 可见，原记录不丢；
+- [x] 导出 artifact 的 `trace/exploration_tree.json` 包含分支树和 dead ends；
+- [x] 分支操作不会破坏现有 Stage 状态机。
 
 **预计工作量**：18–24 人日（含迁移、UI、测试）。
 
@@ -653,10 +653,10 @@ CREATE TABLE pivot_decisions (
 
 #### 9.1.5 验收
 
-- [ ] merge/prune/change_theory/export 四类 pivot 均被拦截；
-- [ ] 决策可追溯、可恢复；
-- [ ] 拒绝后保留原状态和理由；
-- [ ] 无“超时自动通过”。
+- [x] merge/prune/change_theory/export 四类 pivot 均被拦截；
+- [x] 决策可追溯、可恢复；
+- [x] 拒绝后保留原状态和理由；
+- [x] 无“超时自动通过”。
 
 ### 9.2 Policy / Skill Archive
 
@@ -701,9 +701,9 @@ draft → eval harness → evaluated → human approve → promoted → active
 #### 9.2.4 验收
 
 - [ ] 两个 prompt 变体在同一 eval 任务集上比较；
-- [ ] 晋升后新任务使用新版本，旧任务保留原版本；
-- [ ] 回滚可用；
-- [ ] 评测结果和 diff 可查。
+- [x] 晋升后新任务使用新版本，旧任务保留原版本；
+- [x] 回滚可用；
+- [x] 评测结果可查；diff 未做。
 
 **预计工作量**：10–12 人日（HITL 5–6，Policy 5–6）。
 
@@ -713,12 +713,12 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 10.1 必做
 
-- [ ] 全量回归：`fmt`、`clippy`、native tests、Windows check、eval mock；
-- [ ] 性能/资源基线：冷启动、空闲内存、大项目导出、分支树渲染；
-- [ ] 安全审查：路径、凭据、导出脱敏、prompt injection、评测数据许可；
-- [ ] 文档：用户手册、artifact schema、eval 使用说明、pivot 操作说明；
-- [ ] 迁移演练：v3 → v4 数据库、旧项目打开、导出、回滚；
-- [ ] 发布说明与已知限制。
+- [x] 全量回归：`fmt`、`clippy`、native tests、Windows check、eval mock；
+- [ ] 性能/资源基线：大项目树/快照/导出 14 ms；Windows 冷启动/内存待测。
+- [ ] 安全审查：路径/凭据/导出/secret 已查；prompt injection 与数据许可待人工确认。
+- [x] 文档：用户手册、artifact schema、eval 使用说明、pivot 操作说明；
+- [x] 迁移演练：v2 → v7 数据库测试通过；旧项目打开/导出由 fixture 覆盖。
+- [x] 发布说明与已知限制。
 
 ### 10.2 远程操作边界（已决定：不引入外部 agent）
 
