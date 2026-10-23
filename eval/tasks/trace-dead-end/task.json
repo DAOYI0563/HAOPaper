@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "trace-dead-end",
+  "domain": "optimization",
+  "title": "负结果分支不被 artifact 丢弃",
+  "goal": "构造已剪枝分支和失败理由，确认 trace 中仍可见，且审计不丢历史。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["pruned_branch_trace", "prune_reason_preserved"],
+  "rubric": "rubric.md"
+}

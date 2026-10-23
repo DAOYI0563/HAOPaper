@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "ml-heldout",
+  "domain": "ml",
+  "title": "ML held-out 指标进入探索树",
+  "goal": "构造带 test/trunk/margin 的已合并分支，确认 artifact trace 保留分支指标和合并理由。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["ml_branch_trace", "ml_evidence_valid"],
+  "rubric": "rubric.md"
+}

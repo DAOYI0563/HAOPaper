@@ -63,8 +63,11 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `policy-lifecycle` | general | draft/evaluate/promote/supersede/rollback policy variants |
 | `pivot-queue` | general | pending pivot, approve/reject, one-shot decision lock |
 | `policy-tool-gate` | general | promoted tool_policy blocks browser commands |
+| `signal-receipt` | communications | SNR/BER simulation receipt survives audit and artifact export |
+| `ml-heldout` | ml | held-out test/trunk/margin and merge reason survive in branch trace |
+| `trace-dead-end` | optimization | pruned negative-result branch remains in trace |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 16-task slice; domain coverage is
-still `general` and needs domain-specific tasks before the Phase 1 domain gate
-can be considered complete.
+optimization/statistics. This is the initial 19-task slice. The three domain tasks currently verify
+domain payload/evidence preservation; real domain algorithm benchmarks remain
+the Phase 1 open item.

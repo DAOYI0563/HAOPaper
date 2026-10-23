@@ -243,6 +243,9 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "policy-lifecycle" => policy_lifecycle().await,
         "pivot-queue" => pivot_queue().await,
         "policy-tool-gate" => policy_tool_gate().await,
+        "signal-receipt" => signal_receipt(),
+        "ml-heldout" => ml_heldout(),
+        "trace-dead-end" => trace_dead_end(),
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -700,6 +703,157 @@ async fn policy_tool_gate() -> Result<Vec<CheckResult>> {
             passed: blocked.is_err()
                 && (text.contains("浏览器工具") || text.contains("tool_disabled")),
             detail: text,
+        },
+    ])
+}
+
+fn signal_receipt() -> Result<Vec<CheckResult>> {
+    let shard = fixture_record(
+        "simulation_shard",
+        json!({
+            "manifest_id": "signal-manifest",
+            "receipt": {"state": "succeeded", "attempt_id": "signal-attempt"},
+            "result": {"metrics": {"snr_db": 12.5, "ber": 0.001}}
+        }),
+    );
+    let mut result = fixture_record(
+        "simulation_result",
+        json!({"shards": [{"id": shard.id, "revision": 1}], "review_state": "reviewed"}),
+    );
+    result.source_refs = vec![ObjectRef {
+        id: shard.id.clone(),
+        revision: 1,
+    }];
+    let mut archive = fixture_archive(vec![shard, result]);
+    archive.attempts.push(TaskAttempt {
+        id: "signal-attempt".into(),
+        task_id: "signal-task".into(),
+        project_id: "eval-project".into(),
+        run_id: "eval-run".into(),
+        research_revision: 1,
+        status: TaskStatus::Succeeded,
+        input: json!({}),
+        output: None,
+        error: None,
+        started_at: "2026-01-01T00:00:00Z".into(),
+        finished_at: Some("2026-01-01T00:01:00Z".into()),
+        external_id: None,
+        usage: Usage::default(),
+    });
+    let audit = audit(&archive);
+    let directory = tempfile::tempdir()?;
+    haopaper_artifact::export(&archive, directory.path())?;
+    let receipts = std::fs::read_to_string(directory.path().join("evidence/receipts.json"))?;
+    Ok(vec![
+        CheckResult {
+            name: "receipt_audit".into(),
+            passed: audit.passed,
+            detail: format!("{:?}", audit.findings),
+        },
+        CheckResult {
+            name: "metrics_preserved".into(),
+            passed: receipts.contains("snr_db") && receipts.contains("0.001"),
+            detail: receipts,
+        },
+    ])
+}
+
+fn branch_fixture(status: BranchStatus, reason: Option<&str>) -> ResearchBranch {
+    ResearchBranch {
+        id: "domain-branch".into(),
+        project_id: "eval-project".into(),
+        run_id: "eval-run".into(),
+        parent_id: Some("root".into()),
+        title: "Domain branch".into(),
+        hypothesis: "A measurable domain hypothesis".into(),
+        falsifier: "A measurable failure".into(),
+        status,
+        research_revision: 1,
+        score: Some(0.91),
+        metric: Some("task_success".into()),
+        dev_metric: Some(0.88),
+        test_metric: Some(0.91),
+        trunk_metric: Some(0.84),
+        merge_margin: Some(0.05),
+        held_out_ref: None,
+        test_locked_at: Some("2026-01-01T00:00:00Z".into()),
+        evidence_refs: vec![],
+        merge_reason: if status == BranchStatus::Merged {
+            reason.map(Into::into)
+        } else {
+            None
+        },
+        prune_reason: if status == BranchStatus::Pruned {
+            reason.map(Into::into)
+        } else {
+            None
+        },
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+fn ml_heldout() -> Result<Vec<CheckResult>> {
+    let mut archive = fixture_archive(vec![]);
+    archive.branches = vec![branch_fixture(
+        BranchStatus::Merged,
+        Some("held-out AUC above margin"),
+    )];
+    let audit = audit(&archive);
+    let directory = tempfile::tempdir()?;
+    haopaper_artifact::export(&archive, directory.path())?;
+    let trace: Value = serde_json::from_slice(&std::fs::read(
+        directory.path().join("trace/exploration_tree.json"),
+    )?)?;
+    let branch = trace["branches"]
+        .as_array()
+        .and_then(|items| items.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(vec![
+        CheckResult {
+            name: "ml_branch_trace".into(),
+            passed: branch["test_metric"] == 0.91
+                && branch["trunk_metric"] == 0.84
+                && branch["merge_margin"] == 0.05
+                && branch["status"] == "merged",
+            detail: format!("{branch}"),
+        },
+        CheckResult {
+            name: "ml_evidence_valid".into(),
+            passed: audit.passed && branch["merge_reason"] == "held-out AUC above margin",
+            detail: format!("{:?}", audit.findings),
+        },
+    ])
+}
+
+fn trace_dead_end() -> Result<Vec<CheckResult>> {
+    let mut archive = fixture_archive(vec![]);
+    archive.branches = vec![branch_fixture(
+        BranchStatus::Pruned,
+        Some("negative result retained"),
+    )];
+    let audit = audit(&archive);
+    let directory = tempfile::tempdir()?;
+    haopaper_artifact::export(&archive, directory.path())?;
+    let trace: Value = serde_json::from_slice(&std::fs::read(
+        directory.path().join("trace/exploration_tree.json"),
+    )?)?;
+    let branch = trace["branches"]
+        .as_array()
+        .and_then(|items| items.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(vec![
+        CheckResult {
+            name: "pruned_branch_trace".into(),
+            passed: branch["status"] == "pruned",
+            detail: format!("{branch}"),
+        },
+        CheckResult {
+            name: "prune_reason_preserved".into(),
+            passed: branch["prune_reason"] == "negative result retained" && audit.passed,
+            detail: format!("{:?}", audit.findings),
         },
     ])
 }

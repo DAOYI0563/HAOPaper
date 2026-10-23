@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "signal-receipt",
+  "domain": "communications",
+  "title": "信号仿真回执与指标进入 artifact",
+  "goal": "构造 SNR/BER 仿真分片和成功回执，确认审计通过且 metrics 被 artifact 原样保留。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["receipt_audit", "metrics_preserved"],
+  "rubric": "rubric.md"
+}
