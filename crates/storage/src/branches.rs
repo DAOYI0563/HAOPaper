@@ -298,6 +298,13 @@ impl Store {
                     &value!({"status": branch.status, "reason": final_reason}),
                 )?;
             }
+            if approve && decision.kind == "expand_scope" {
+                let target = decision
+                    .target_id
+                    .as_deref()
+                    .context("范围变更 pivot 缺少提案")?;
+                approve_scope_proposal(tx, project, target, &final_reason)?;
+            }
             let at = now();
             decision.status = if approve { "approved" } else { "rejected" }.into();
             decision.choice = if approve { "approve" } else { "reject" }.into();
@@ -511,6 +518,70 @@ impl Store {
             Ok(serde_json::to_value(branch)?)
         })
     }
+}
+
+fn approve_scope_proposal(
+    tx: &Connection,
+    project: &str,
+    proposal_id: &str,
+    reason: &str,
+) -> Result<()> {
+    let mut proposal: Record = read_one(
+        tx,
+        "SELECT data FROM records WHERE project_id=?1 AND id=?2 AND kind='scope_change_proposal' ORDER BY revision DESC LIMIT 1",
+        params![project, proposal_id],
+    )?;
+    if proposal.body["state"] != "awaiting_user_decision" {
+        bail!("范围变更提案已处理或不属于当前状态");
+    }
+    let previous = ObjectRef {
+        id: proposal.id.clone(),
+        revision: proposal.revision,
+    };
+    let latest: u32 = tx.query_row(
+        "SELECT coalesce(max(revision),0) FROM records WHERE id=?1",
+        [&proposal.id],
+        |row| row.get(0),
+    )?;
+    proposal.revision = latest + 1;
+    proposal.body["state"] = Value::String("approved_pending_brief".into());
+    proposal.body["decision"] = Value::String("expand_scope".into());
+    proposal.body["decision_reason"] = Value::String(reason.into());
+    proposal.source_refs.push(previous.clone());
+    proposal.created_at = now();
+    insert_record(tx, &proposal)?;
+    let decision = Record {
+        id: new_id(),
+        project_id: project.into(),
+        run_id: proposal.run_id.clone(),
+        branch_id: proposal.branch_id.clone(),
+        revision: 1,
+        research_revision: proposal.research_revision,
+        kind: "scope_change_decision".into(),
+        title: "范围变更已批准，等待修订研究描述".into(),
+        body: value!({
+            "proposal_ref": {"id": proposal.id, "revision": proposal.revision},
+            "decision": "expand_scope",
+            "reason": reason,
+        }),
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![ObjectRef {
+            id: proposal.id.clone(),
+            revision: proposal.revision,
+        }],
+        attempt_id: None,
+        created_at: now(),
+    };
+    insert_record(tx, &decision)?;
+    event(
+        tx,
+        Some(project),
+        "scope_change_approved",
+        &decision.id,
+        &value!({"proposal": proposal.id, "reason": reason}),
+    )?;
+    Ok(())
 }
 
 fn apply_branch_state(

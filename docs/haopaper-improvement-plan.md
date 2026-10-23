@@ -33,7 +33,7 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | Artifact v1 | 部分完成 | `haopaper-artifact` crate + manifest/hash/validator + 导出集成 + 成果页入口；schema/UI 细节与回归待补 |
 | Branch v1 | 部分完成 | migration v7、root 回填、Branch domain/commands、完整树 UI、branch_id、证据归属、仿真+完整性+held-out margin Gate、compare 视图、test 锁定；分支仿真代码与结果目录按 branch_id 隔离 |
 | Policy Archive | 部分完成 | migration v6、草稿/评测/晋升/替代/回滚、双变体对比、可导入 eval result、theory/simulation prompt 与 context budget 注入；尚未自动触发 eval 或按策略内容重跑任务集 |
-| Pivot | 部分完成 | pending 队列 + 四类非分支 pivot + 分支 merge/prune 批准执行 + 导出前人工确认；expand_scope/export 后的业务动作仍需人工重试 |
+| Pivot | 部分完成 | pending 队列 + 四类非分支 pivot + 分支 merge/prune 批准执行 + 导出前人工确认 + expand_scope 批准后标记提案待修订；brief 修改仍由用户完成 |
 
 ---
 

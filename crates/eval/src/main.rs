@@ -713,6 +713,57 @@ async fn pivot_queue() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
+    let proposal = Record {
+        id: "scope-proposal".into(),
+        project_id: project_id.clone(),
+        run_id: None,
+        branch_id: None,
+        revision: 1,
+        research_revision: 1,
+        kind: "scope_change_proposal".into(),
+        title: "Scope proposal".into(),
+        body: json!({"state": "awaiting_user_decision", "proposed_changes": ["wider scope"]}),
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: None,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+    engine.store.insert_record(&proposal)?;
+    let scope_request = dispatch(
+        &engine,
+        Command::RequestPivot {
+            project_id: project_id.clone(),
+            kind: "expand_scope".into(),
+            target_id: Some("scope-proposal".into()),
+            reason: "需要更宽的范围".into(),
+        },
+    )
+    .await?;
+    dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id: scope_request["id"]
+                .as_str()
+                .context("scope pivot 缺少 id")?
+                .to_owned(),
+            approve: true,
+            reason: "批准范围草案".into(),
+        },
+    )
+    .await?;
+    let proposals = dispatch(
+        &engine,
+        Command::Records {
+            project_id: project_id.clone(),
+            kind: Some("scope_change_proposal".into()),
+            query: String::new(),
+            offset: 0,
+            limit: 10,
+        },
+    )
+    .await?;
     let list = dispatch(&engine, Command::PivotRequests { project_id }).await?;
     Ok(vec![
         CheckResult {
@@ -732,13 +783,32 @@ async fn pivot_queue() -> Result<Vec<CheckResult>> {
             detail: format!("approved={approved} duplicate={duplicate:?}"),
         },
         CheckResult {
+            name: "scope_approval_marks_proposal".into(),
+            passed: proposals["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["body"]["state"] == "approved_pending_brief"
+                        && item["body"]["decision"] == "expand_scope"
+                })
+            }),
+            detail: format!("{proposals}"),
+        },
+        CheckResult {
             name: "reject_locked".into(),
             passed: rejected["status"] == "rejected"
                 && rejected["choice"] == "reject"
                 && rejected["reason"]
                     .as_str()
                     .is_some_and(|reason| reason.contains("超出用户目标"))
-                && list.as_array().is_some_and(|items| items.len() == 2),
+                && list.as_array().is_some_and(|items| {
+                    items.len() >= 2
+                        && items.iter().any(|item| {
+                            item["kind"] == "expand_scope"
+                                && item["status"] == "rejected"
+                                && item["reason"]
+                                    .as_str()
+                                    .is_some_and(|reason| reason.contains("超出用户目标"))
+                        })
+                }),
             detail: format!("rejected={rejected} list={list}"),
         },
     ])

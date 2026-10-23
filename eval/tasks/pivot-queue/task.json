@@ -6,6 +6,6 @@
   "goal": "创建 change_theory 和 expand_scope 两个 pending pivot，一个批准、一个拒绝，验证决策记录不可重复处理。",
   "mode": "mock",
   "time_limit_seconds": 30,
-  "checks": ["pending_created", "approval_resolved", "reject_locked"],
+  "checks": ["pending_created", "approval_resolved", "reject_locked", "scope_approval_marks_proposal"],
   "rubric": "rubric.md"
 }
