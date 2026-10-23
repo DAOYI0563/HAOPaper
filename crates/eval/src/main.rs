@@ -836,6 +836,21 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
             created_at: "2026-01-01T00:00:00Z".into(),
         })?;
     }
+    dispatch(
+        &engine,
+        Command::RecordBranchEvaluation {
+            project_id: project_id.clone(),
+            branch_id: second_id.clone(),
+            metric: Some("task_success".into()),
+            score: Some(0.9),
+            dev_metric: Some(0.85),
+            test_metric: Some(0.9),
+            trunk_metric: Some(0.8),
+            merge_margin: Some(0.05),
+            held_out_ref: None,
+        },
+    )
+    .await?;
     let merged = dispatch(
         &engine,
         Command::MergeBranch {

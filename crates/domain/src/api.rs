@@ -48,6 +48,17 @@ pub enum Command {
         branch_id: String,
         references: Vec<ObjectRef>,
     },
+    RecordBranchEvaluation {
+        project_id: String,
+        branch_id: String,
+        metric: Option<String>,
+        score: Option<f64>,
+        dev_metric: Option<f64>,
+        test_metric: Option<f64>,
+        trunk_metric: Option<f64>,
+        merge_margin: Option<f64>,
+        held_out_ref: Option<ObjectRef>,
+    },
     CreateProject {
         title: String,
         brief: String,

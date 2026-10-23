@@ -259,6 +259,16 @@ pub struct ResearchBranch {
     pub score: Option<f64>,
     pub metric: Option<String>,
     #[serde(default)]
+    pub dev_metric: Option<f64>,
+    #[serde(default)]
+    pub test_metric: Option<f64>,
+    #[serde(default)]
+    pub trunk_metric: Option<f64>,
+    #[serde(default)]
+    pub merge_margin: Option<f64>,
+    #[serde(default)]
+    pub held_out_ref: Option<ObjectRef>,
+    #[serde(default)]
     pub evidence_refs: Vec<ObjectRef>,
     pub merge_reason: Option<String>,
     pub prune_reason: Option<String>,

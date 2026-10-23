@@ -77,6 +77,94 @@ impl Store {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_branch_evaluation(
+        &self,
+        request: &str,
+        project: &str,
+        id: &str,
+        metric: Option<String>,
+        score: Option<f64>,
+        dev_metric: Option<f64>,
+        test_metric: Option<f64>,
+        trunk_metric: Option<f64>,
+        merge_margin: Option<f64>,
+        held_out_ref: Option<ObjectRef>,
+    ) -> Result<Value> {
+        if metric.is_none()
+            && score.is_none()
+            && dev_metric.is_none()
+            && test_metric.is_none()
+            && trunk_metric.is_none()
+            && merge_margin.is_none()
+            && held_out_ref.is_none()
+        {
+            bail!("至少填写一项评测指标");
+        }
+        if merge_margin.is_some_and(|margin| margin < 0.0) {
+            bail!("merge margin 不能为负数");
+        }
+        self.mutate(request, |tx| {
+            let mut branch: ResearchBranch = read_one(
+                tx,
+                "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                params![project, id],
+            )?;
+            if matches!(branch.status, BranchStatus::Merged | BranchStatus::Pruned) {
+                bail!("已合并或已剪枝的分支不能再写入评测");
+            }
+            if let Some(reference) = &held_out_ref {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND id=?2 AND revision=?3)",
+                    params![project, reference.id, reference.revision],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    bail!("held-out 评测记录不存在");
+                }
+            }
+            if let Some(metric) = metric {
+                branch.metric = Some(metric);
+            }
+            if let Some(score) = score {
+                branch.score = Some(score);
+            }
+            if let Some(value) = dev_metric {
+                branch.dev_metric = Some(value);
+            }
+            if let Some(value) = test_metric {
+                branch.test_metric = Some(value);
+            }
+            if let Some(value) = trunk_metric {
+                branch.trunk_metric = Some(value);
+            }
+            if let Some(value) = merge_margin {
+                branch.merge_margin = Some(value);
+            }
+            if let Some(reference) = &held_out_ref {
+                if !branch.evidence_refs.iter().any(|known| {
+                    known.id == reference.id && known.revision == reference.revision
+                }) {
+                    branch.evidence_refs.push(reference.clone());
+                }
+            }
+            branch.held_out_ref = held_out_ref.or(branch.held_out_ref);
+            branch.updated_at = now();
+            tx.execute(
+                "UPDATE branches SET updated_at=?3,data=?4 WHERE project_id=?1 AND id=?2",
+                params![project, id, branch.updated_at, json(&branch)?],
+            )?;
+            event(
+                tx,
+                Some(project),
+                "branch_evaluated",
+                id,
+                &value!({"test_metric": branch.test_metric, "trunk_metric": branch.trunk_metric, "merge_margin": branch.merge_margin}),
+            )?;
+            Ok(serde_json::to_value(branch)?)
+        })
+    }
+
     pub fn pivot_decisions(&self, project: &str) -> Result<Vec<PivotDecision>> {
         let conn = self.lock()?;
         read_many(
@@ -160,6 +248,11 @@ impl Store {
                 research_revision: project_row.revision,
                 score: None,
                 metric: None,
+                dev_metric: None,
+                test_metric: None,
+                trunk_metric: None,
+                merge_margin: None,
+                held_out_ref: None,
                 evidence_refs: vec![],
                 merge_reason: None,
                 prune_reason: None,
@@ -269,6 +362,18 @@ impl Store {
                 bail!("主线不能剪枝");
             }
             if target == BranchStatus::Merged {
+                let test = branch
+                    .test_metric
+                    .context("合并前需要 held-out test 指标")?;
+                let trunk = branch
+                    .trunk_metric
+                    .context("合并前需要主线对照指标")?;
+                let margin = branch.merge_margin.unwrap_or(0.0);
+                if test <= trunk + margin {
+                    bail!(
+                        "held-out 指标 {test:.4} 未超过主线 {trunk:.4} + margin {margin:.4}"
+                    );
+                }
                 let simulations: i64 = tx.query_row(
                     "SELECT count(*) FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='simulation_result'",
                     params![project, id],

@@ -140,6 +140,20 @@ fn root_branch_and_human_decisions_are_persisted() {
             })
             .unwrap();
     }
+    store
+        .record_branch_evaluation(
+            &new_id(),
+            &project.id,
+            &second.id,
+            Some("task_success".into()),
+            Some(0.9),
+            None,
+            Some(0.9),
+            Some(0.8),
+            Some(0.05),
+            None,
+        )
+        .unwrap();
     let merged: ResearchBranch = serde_json::from_value(
         store
             .merge_branch(&new_id(), &project.id, &second.id, "held-out passed")
@@ -149,8 +163,46 @@ fn root_branch_and_human_decisions_are_persisted() {
     assert_eq!(merged.status, BranchStatus::Merged);
     assert_eq!(merged.merge_reason.as_deref(), Some("held-out passed"));
 
+    let weak: ResearchBranch = serde_json::from_value(
+        store
+            .create_branch(
+                &new_id(),
+                &project.id,
+                Some(roots[0].id.clone()),
+                "Weak replication",
+                "The effect is below the margin",
+                "No margin",
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    store
+        .activate_branch(&new_id(), &project.id, &weak.id)
+        .unwrap();
+    store
+        .record_branch_evaluation(
+            &new_id(),
+            &project.id,
+            &weak.id,
+            Some("task_success".into()),
+            Some(0.81),
+            None,
+            Some(0.81),
+            Some(0.8),
+            Some(0.05),
+            None,
+        )
+        .unwrap();
+    assert!(
+        store
+            .merge_branch(&new_id(), &project.id, &weak.id, "below margin")
+            .unwrap_err()
+            .to_string()
+            .contains("未超过主线")
+    );
+
     let snapshot = store.snapshot(&project.id).unwrap();
-    assert_eq!(snapshot.branches.len(), 3);
+    assert_eq!(snapshot.branches.len(), 4);
     assert_eq!(
         store
             .prune_branch(&new_id(), &project.id, &second.id, "late")

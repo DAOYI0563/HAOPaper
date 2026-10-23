@@ -298,6 +298,28 @@ impl Engine {
             } => self
                 .store
                 .assign_branch(id, &project_id, &branch_id, references),
+            Command::RecordBranchEvaluation {
+                project_id,
+                branch_id,
+                metric,
+                score,
+                dev_metric,
+                test_metric,
+                trunk_metric,
+                merge_margin,
+                held_out_ref,
+            } => self.store.record_branch_evaluation(
+                id,
+                &project_id,
+                &branch_id,
+                metric,
+                score,
+                dev_metric,
+                test_metric,
+                trunk_metric,
+                merge_margin,
+                held_out_ref,
+            ),
             Command::Record {
                 project_id,
                 reference,
