@@ -154,6 +154,24 @@ fn root_branch_and_human_decisions_are_persisted() {
             None,
         )
         .unwrap();
+    assert!(
+        store
+            .record_branch_evaluation(
+                &new_id(),
+                &project.id,
+                &second.id,
+                None,
+                None,
+                None,
+                Some(0.95),
+                None,
+                None,
+                None,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("已锁定")
+    );
     let merged: ResearchBranch = serde_json::from_value(
         store
             .merge_branch(&new_id(), &project.id, &second.id, "held-out passed")

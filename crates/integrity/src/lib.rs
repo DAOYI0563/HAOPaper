@@ -50,6 +50,7 @@ pub fn audit(archive: &ResearchArchive) -> IntegrityReport {
     check_packages(&records, &mut report);
     check_artifact_records(&records, &mut report);
     check_branches(archive, &known, &mut report);
+    check_secrets(&records, &mut report);
     report.finish()
 }
 
@@ -566,6 +567,41 @@ fn check_packages(records: &BTreeMap<(String, u32), &Record>, report: &mut Integ
     }
 }
 
+fn check_secrets(records: &BTreeMap<(String, u32), &Record>, report: &mut IntegrityReport) {
+    const SECRET_KEYS: [&str; 9] = [
+        "api_key",
+        "apikey",
+        "authorization",
+        "password",
+        "secret",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "private_key",
+    ];
+    for record in records.values() {
+        let Some(object) = record.body.as_object() else {
+            continue;
+        };
+        for (key, value) in object {
+            if SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str())
+                && value
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty() && text.trim() != "***")
+            {
+                push(
+                    report,
+                    "secret_leakage",
+                    Severity::Critical,
+                    format!("记录 {} 的 {} 字段疑似包含明文凭据", record.id, key),
+                    vec![reference(record)],
+                    "移除明文凭据，改用凭据引用或脱敏占位符",
+                );
+            }
+        }
+    }
+}
+
 fn check_branches(
     archive: &ResearchArchive,
     known: &BTreeSet<(String, u32)>,
@@ -1034,6 +1070,17 @@ mod tests {
         let report = audit(&archive(vec![], vec![artifact]));
         assert!(!report.passed);
         assert!(report.findings.iter().any(|f| f.check == "artifact_path"));
+    }
+
+    #[test]
+    fn plaintext_secret_is_critical() {
+        let record = record(
+            "model_trace",
+            json!({"api_key": "sk-live-secret", "token_usage": {"input_tokens": 12}}),
+        );
+        let report = audit(&archive(vec![record], vec![]));
+        assert!(!report.passed);
+        assert!(report.findings.iter().any(|f| f.check == "secret_leakage"));
     }
 
     #[test]

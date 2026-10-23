@@ -28,10 +28,10 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | 评测领域 | 已确认 | 通信/信号处理、ML、优化/统计 |
 | 分支树范围 | 已确认 | 完整 UI，直接 master；不做 CLI-only |
 | Pivot 边界 | 已确认 | merge/prune/change theory/expand/export 必须人类确认 |
-| Integrity v1 | 部分完成 | `haopaper-integrity` crate + 10 组检查 + 导出 Gate + 成果页面板；数值一致性、dead-end 保留待补 |
+| Integrity v1 | 部分完成 | `haopaper-integrity` crate + 11 组检查 + 导出 Gate + 成果页面板；数值一致性、dead-end 保留待补 |
 | Eval Harness | 部分完成 | `haopaper-eval` crate + 14 个任务 + baseline + CI；任务数量达标，领域分布仍为 general |
 | Artifact v1 | 部分完成 | `haopaper-artifact` crate + manifest/hash/validator + 导出集成 + 成果页入口；schema/UI 细节与回归待补 |
-| Branch v1 | 部分完成 | migration v7、root 回填、Branch domain/commands、完整树 UI、branch_id、证据归属、仿真+完整性+held-out margin Gate；分支 compare 指标视图已做，一次性 test 记录未做 |
+| Branch v1 | 部分完成 | migration v7、root 回填、Branch domain/commands、完整树 UI、branch_id、证据归属、仿真+完整性+held-out margin Gate、compare 视图、test 锁定；分支级仿真目录未做 |
 | Policy Archive | 部分完成 | migration v6、草稿/评测/晋升/替代/回滚、策略页；尚未与 eval runner 自动比较 |
 | Pivot | 部分完成 | branch merge/prune 已写 `pivot_decisions` 并展示历史；尚无 pending 决策/四类 pivot |
 

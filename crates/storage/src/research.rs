@@ -453,6 +453,7 @@ impl Store {
                 trunk_metric: None,
                 merge_margin: None,
                 held_out_ref: None,
+                test_locked_at: None,
                 evidence_refs: vec![],
                 merge_reason: None,
                 prune_reason: None,

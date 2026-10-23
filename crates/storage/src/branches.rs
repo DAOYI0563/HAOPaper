@@ -133,7 +133,11 @@ impl Store {
                 branch.dev_metric = Some(value);
             }
             if let Some(value) = test_metric {
+                if branch.test_locked_at.is_some() {
+                    bail!("held-out test 已锁定，不能重复或覆盖");
+                }
                 branch.test_metric = Some(value);
+                branch.test_locked_at = Some(now());
             }
             if let Some(value) = trunk_metric {
                 branch.trunk_metric = Some(value);
@@ -253,6 +257,7 @@ impl Store {
                 trunk_metric: None,
                 merge_margin: None,
                 held_out_ref: None,
+                test_locked_at: None,
                 evidence_refs: vec![],
                 merge_reason: None,
                 prune_reason: None,

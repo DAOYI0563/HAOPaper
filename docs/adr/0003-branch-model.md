@@ -1,6 +1,6 @@
 # ADR-003: Branch data model and migration
 
-- Status: proposed (Phase 3)
+- Status: accepted (v1; execution isolation is metadata-only)
 - Date: 2026-10-24
 
 Branches are project-scoped research hypotheses. Each branch has a parent, a

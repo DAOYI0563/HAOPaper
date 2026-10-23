@@ -269,6 +269,8 @@ pub struct ResearchBranch {
     #[serde(default)]
     pub held_out_ref: Option<ObjectRef>,
     #[serde(default)]
+    pub test_locked_at: Option<String>,
+    #[serde(default)]
     pub evidence_refs: Vec<ObjectRef>,
     pub merge_reason: Option<String>,
     pub prune_reason: Option<String>,
