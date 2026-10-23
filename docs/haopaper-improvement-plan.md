@@ -124,8 +124,8 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | Phase 0 | 第 0 周 | 决策、基线、ADR | 计划评审通过；评测任务清单和 schema 冻结 |
 | Phase 1 | 第 1–4 周 | 评测 harness + 完整性审计 | 12 个任务可跑；8 类损坏样例被拦截；baseline 入库 |
 | Phase 2 | 第 5–8 周 | Research Artifact Protocol | 导出可校验；旧报告兼容；README/ADR 完成 |
-| Phase 3 | 第 9–12 周 | 假设树 + held-out | 双分支运行、合并/剪枝、旧项目迁移通过 |
-| Phase 4 | 第 13–16 周 | HITL Pivot + Policy Archive | pivot 决策持久化；两个策略变体可比/可回滚 |
+| Phase 3 | 第 9–12 周 | 假设树 + held-out + 最小 Pivot | 双分支运行、合并/剪枝（人工确认）、旧项目迁移通过 |
+| Phase 4 | 第 13–16 周 | HITL Pivot 完整化 + Policy Archive | 四类 pivot 持久化；两个策略变体可比/可回滚 |
 | Phase 5 | 第 17–18 周 | 收敛、硬化、可选 Pi 试点 | 全量回归；发布说明；风险清单关闭 |
 | 后续 | 第 19 周+ | 仿真代码程序进化、Pi 容器化 | 单独立项 |
 
@@ -155,7 +155,7 @@ Phase 5（硬化/可选 Operator）
 
 - **Eval Harness 是 Policy Archive 的前置条件**；没有 baseline 不能晋升策略变体。
 - **Integrity Report 是 Artifact v1 的必需文件**；schema 需先冻结。
-- **Pivot Service 是 Branch merge/prune 的前置条件**；分支不能绕过人类决策直接合并。
+- **Pivot Service 是 Branch merge/prune 的前置条件**；Phase 3 先实现 merge/prune 两种最小 pivot，Phase 4 再扩展到其余类型。分支不能绕过人类决策直接合并。
 - **Branch schema 是 UI 分支页的前置条件**；先迁移/回填，再开发界面。
 
 ### 4.2 版本切片
@@ -185,7 +185,7 @@ Phase 5（硬化/可选 Operator）
 | 0 | 范围冻结、评测领域/任务清单、ADR、baseline | 计划评审通过 |
 | 1 | `haopaper-eval` crate、task/result schema、mock provider | 单任务可跑 |
 | 2 | runner（all/compare）、baseline、CI mock job | 3 个任务 + 回归报告 |
-| 3 | 12 个任务、rubric、失败 taxonomy | 12 任务全绿（mock） |
+| 3 | 12 个任务、rubric、失败 taxonomy | 12 任务可重复执行，baseline 记录 |
 | 4 | Integrity 10 checks、8 个负向 fixture、导出 Gate | `v0.2-eval` |
 | 5 | Artifact schema v1、manifest/hash、导出器 | 单项目 artifact 导出 |
 | 6 | validator、引用完整性、确定性排序 | 校验器可用 |
@@ -193,10 +193,10 @@ Phase 5（硬化/可选 Operator）
 | 8 | Artifact 回归、schema 冻结、发布候选 | Phase 2 退出 |
 | 9 | 迁移 v4、branch 对象、root 回填 | 旧项目迁移通过 |
 | 10 | BranchService、命令、状态机、测试 | 双分支 CRUD |
-| 11 | branch-scoped 仿真、dev/test、merge gate | 一个分支可合并 |
+| 11 | branch-scoped 仿真、dev/test、merge gate、最小 pivot | 一个分支可合并（人工确认） |
 | 12 | 分支树 UI、compare、导出 trace | `v0.4-branch` |
-| 13 | Pivot 数据模型、命令、等待/恢复 | merge/prune 被拦截 |
-| 14 | Pivot UI、审计事件、四类 pivot 测试 | Phase 4 HITL 完成 |
+| 13 | Pivot 扩展（其余三类）、审计事件、等待/恢复 | 四类 pivot 可创建 |
+| 14 | Pivot UI、审计事件、其余三类 pivot 测试 | Phase 4 HITL 完成 |
 | 15 | Policy schema、draft/evaluate、baseline 对比 | 两个变体可比 |
 | 16 | promote/rollback、UI、审计、`v0.5-policy` | Phase 4 退出 |
 | 17 | 全量回归、迁移演练、安全审查、性能 | 发布候选 |
@@ -559,6 +559,7 @@ ALTER TABLE artifacts ADD COLUMN branch_id TEXT;
   2. integrity audit 无 Critical；
   3. 人类 pivot 决策通过；
   4. 可复现（同 manifest 重跑通过）。
+- Phase 3 只实现 `merge_branch` / `prune_branch` 两种最小 pivot；`change_theory`、`expand_scope`、`export_complete` 在 Phase 4 接入。最小 pivot 仍必须持久化决定和理由，不能直接改状态。
 - 剪枝必须写 reason 和失败证据；不得删除记录。
 - 回填：子分支结果生成 `insight` record，父分支引用；UI 可在树上查看。
 
@@ -572,7 +573,7 @@ ALTER TABLE artifacts ADD COLUMN branch_id TEXT;
 
 - [ ] 同一项目创建 2 个分支并各自跑仿真；
 - [ ] 一个分支 merge、一个 prune，历史完整；
-- [ ] merge 前必须通过 held-out 和 integrity；
+- [ ] merge 前必须通过 held-out、integrity 和最小 pivot 决策；
 - [ ] 旧项目迁移后 root branch 可见，原记录不丢；
 - [ ] 导出 artifact 的 `trace/exploration_tree.json` 包含分支树和 dead ends；
 - [ ] 分支操作不会破坏现有 Stage 状态机。
@@ -823,7 +824,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 13.3 发布门
 
-- [ ] 12 个 eval 任务 mock 全绿；
+- [ ] 12 个 eval 任务可重复执行；与 baseline 比较无意外回归；
 - [ ] 导出 artifact 100% 通过 validator；
 - [ ] Integrity Critical = 0（正常项目）；
 - [ ] 旧项目迁移演练通过；
