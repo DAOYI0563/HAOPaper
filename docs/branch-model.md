@@ -29,6 +29,12 @@ Schema v7 adds `branch_id` columns and backfills the root branch. The migration
 uses a staged copy, `integrity_check` and `foreign_key_check`; the previous
 database remains under `upgrades/`.
 
+## Comparison
+
+The branch page compares up to four branches. It shows status, test/trunk/margin,
+evidence count, the latest theory record and the latest simulation-code record
+for each selected branch. Excerpts, not a line-level diff, are shown.
+
 ## Current limit
 
 Simulation code and result directories are branch-scoped

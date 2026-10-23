@@ -74,6 +74,12 @@ cargo run -p haopaper-eval -- --all --mode mock \
   --compare eval/baselines/v0.1.0.json
 ```
 
+完整发布检查：
+
+```bash
+./scripts/release-check.sh
+```
+
 代码检查：
 
 ```bash
