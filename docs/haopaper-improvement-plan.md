@@ -748,32 +748,32 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 11.1 基础设施
 
-- [ ] 新增 `crates/eval`、`crates/integrity`、`crates/artifact`（或合并为 `crates/research-qa`，避免 crate 爆炸）。
+- [x] 新增 `crates/eval`、`crates/integrity`、`crates/artifact`（或合并为 `crates/research-qa`，避免 crate 爆炸）。
 - [ ] 更新 workspace `Cargo.toml`、CI、`rust-toolchain`。
-- [ ] 迁移 v4：branches、pivot_decisions、policy_variants、branch_id。
+- [x] 迁移 v4–v7：branches、pivot_decisions、policy_variants、branch_id。
 - [ ] 事件类型：`integrity_completed`、`branch_changed`、`pivot_requested`、`pivot_resolved`、`policy_promoted`。
 - [ ] 日志 span 增加 `branch_id`、`eval_run_id`、`integrity_report_id`。
 - [ ] 诊断包包含 eval/artifact 摘要（脱敏）。
 
 ### 11.2 后端
 
-- [ ] `IntegrityAuditor` + 10 个 check + fixtures。
-- [ ] `ArtifactExporter` + validator + schema。
-- [ ] `BranchService`：CRUD、状态机、tree、merge/prune。
+- [x] `IntegrityAuditor` + 11 个 check + fixtures。
+- [x] `ArtifactExporter` + validator + schema。
+- [x] `BranchService`：CRUD、状态机、tree、merge/prune。
 - [ ] `PivotService`：create/decide/list、等待状态、恢复。
-- [ ] `PolicyService`：draft/evaluate/promote/rollback。
+- [x] `PolicyService`：draft/evaluate/promote/rollback。
 - [ ] `Engine` 调度：branch-scoped task、held-out gate、pivot block。
 - [ ] 错误码：`integrity_failed`、`branch_blocked`、`pivot_required`、`artifact_invalid`、`eval_regression`。
 - [ ] 保持旧命令兼容；新字段 `#[serde(default)]`。
 
 ### 11.3 前端
 
-- [ ] “完整性”面板：findings、severity、跳转记录。
-- [ ] “研究分支”页：树、状态、分数、diff、merge/prune。
+- [x] “完整性”面板：findings、severity、跳转记录。
+- [x] “研究分支”页：树、状态、分数、compare、merge/prune（理论/代码 diff 未做）。
 - [ ] “决策”弹窗：选项、证据、反对意见、理由。
 - [ ] “评测”页（只读）：最近 eval、baseline 对比、失败 case。
-- [ ] “策略”页：版本、diff、评测、晋升/回滚。
-- [ ] 导出页：artifact 路径、校验状态、打开 PAPER.md。
+- [x] “策略”页：版本、评测、晋升/回滚（diff 未做）。
+- [x] 导出页：artifact 路径、校验状态、打开 PAPER.md。
 - [ ] 无障碍：键盘操作、焦点管理、状态播报。
 
 ### 11.4 测试
@@ -787,13 +787,13 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 11.5 文档
 
-- [ ] `docs/artifact-schema.md`
-- [ ] `docs/eval-guide.md`
-- [ ] `docs/branch-model.md`
-- [ ] `docs/pivot-policy.md`
-- [ ] `docs/policy-archive.md`
+- [x] `docs/artifact-schema.md`
+- [x] `docs/eval-guide.md`
+- [x] `docs/branch-model.md`
+- [x] `docs/pivot-policy.md`
+- [x] `docs/policy-archive.md`
 - [x] ADR-001…005
-- [ ] README 更新“研究可靠性”章节
+- [x] README 更新“研究可靠性”章节
 
 ---
 
@@ -834,13 +834,13 @@ draft → eval harness → evaluated → human approve → promoted → active
 
 ### 13.3 发布门
 
-- [ ] 12 个 eval 任务可重复执行；与 baseline 比较无意外回归；
-- [ ] 导出 artifact 100% 通过 validator；
-- [ ] Integrity Critical = 0（正常项目）；
-- [ ] 旧项目迁移演练通过；
+- [x] 14 个 eval 任务可重复执行；与 baseline 比较无意外回归；
+- [x] 导出 artifact 100% 通过 validator；
+- [x] Integrity Critical = 0（正常项目）；
+- [x] 旧项目迁移演练通过（v2 → v7 测试）；
 - [ ] Windows 安装包可启动、导出可打开；
 - [ ] 无 P0/P1 未关闭缺陷；
-- [ ] 已知限制写入 release notes。
+- [x] 已知限制写入 release notes。
 
 ### 13.4 建议的验收命令
 

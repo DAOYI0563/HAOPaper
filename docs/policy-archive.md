@@ -1,0 +1,26 @@
+# Policy Archive
+
+Policy variants are versioned inference-time artifacts. Kinds:
+
+- `theory_prompt`
+- `context_compaction`
+- `simulation_code`
+- `route_policy`
+- `tool_policy`
+
+## Lifecycle
+
+`draft → evaluated → promoted → superseded | rolled_back`
+
+- A draft stores name, content and optional baseline.
+- Evaluation stores a JSON metrics object. Promotion requires
+  `metrics.passed = true`.
+- Promoting a same-kind variant supersedes the previously promoted one.
+- Rollback is terminal and keeps the evaluation and reason.
+- Production Rust code is never modified by a policy.
+
+## Current limit
+
+The UI accepts metrics manually. Automatic invocation of `haopaper-eval` and a
+strict baseline-diff gate are the next step; until then policy promotion is a
+human-reviewed bookkeeping action, not an automated RSI loop.
