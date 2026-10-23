@@ -325,6 +325,20 @@ impl Store {
         })
     }
 
+    pub fn approved_pivot(
+        &self,
+        project: &str,
+        kind: &str,
+        target_id: Option<&str>,
+    ) -> Result<Option<PivotDecision>> {
+        let decisions = self.pivot_decisions(project)?;
+        Ok(decisions.into_iter().find(|decision| {
+            decision.kind == kind
+                && decision.status == "approved"
+                && decision.target_id.as_deref() == target_id
+        }))
+    }
+
     pub fn pivot_decisions(&self, project: &str) -> Result<Vec<PivotDecision>> {
         let conn = self.lock()?;
         read_many(

@@ -219,6 +219,32 @@ fn root_branch_and_human_decisions_are_persisted() {
             .contains("未超过主线")
     );
 
+    let export_request = store
+        .request_pivot(
+            &new_id(),
+            &project.id,
+            "export_complete",
+            Some("revision-1".into()),
+            "ready to export",
+        )
+        .unwrap();
+    let export_id = export_request["id"].as_str().unwrap().to_owned();
+    assert!(
+        store
+            .approved_pivot(&project.id, "export_complete", Some("revision-1"))
+            .unwrap()
+            .is_none()
+    );
+    store
+        .resolve_pivot(&new_id(), &project.id, &export_id, true, "approved")
+        .unwrap();
+    assert!(
+        store
+            .approved_pivot(&project.id, "export_complete", Some("revision-1"))
+            .unwrap()
+            .is_some()
+    );
+
     let snapshot = store.snapshot(&project.id).unwrap();
     assert_eq!(snapshot.branches.len(), 4);
     assert_eq!(

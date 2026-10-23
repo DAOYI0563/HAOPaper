@@ -234,6 +234,24 @@ impl Engine {
         if archive.run.research_revision != expected_revision {
             bail!("导出任务对应的修订已经改变，请重新创建快照");
         }
+        let export_target = format!("revision-{}", task.research_revision);
+        if self
+            .store
+            .approved_pivot(&task.project_id, "export_complete", Some(&export_target))?
+            .is_none()
+        {
+            let request = format!("export-confirm-{}", task.research_revision);
+            self.store.request_pivot(
+                &request,
+                &task.project_id,
+                "export_complete",
+                Some(export_target),
+                "导出前需要人类确认研究范围、完整性与已知限制",
+            )?;
+            bail!(
+                "导出需要人类确认：已创建 export_complete 决策，请在“研究分支/待处理决策”中批准后重试"
+            );
+        }
         let integrity = haopaper_integrity::audit(&archive);
         let integrity_record = self.science_record(
             task,

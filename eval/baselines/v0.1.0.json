@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "run_id": "d763827f-f941-401c-a249-db38ec15833b",
-  "started_at": "2026-10-23T19:50:07.075Z",
-  "finished_at": "2026-10-23T19:50:07.191Z",
+  "run_id": "e4519037-60d7-49bf-b8c8-3d6bbeba7eb9",
+  "started_at": "2026-10-23T20:00:59.288Z",
+  "finished_at": "2026-10-23T20:00:59.401Z",
   "mode": "mock",
   "tasks": [
     {
@@ -11,7 +11,7 @@
       "domain": "general",
       "goal": "验证 run 处于排队状态时归档被拒绝；取消 run 后归档成功。",
       "status": "passed",
-      "duration_ms": 42,
+      "duration_ms": 41,
       "checks": [
         {
           "name": "archive_blocked",
@@ -32,7 +32,7 @@
       "domain": "general",
       "goal": "从冻结 archive 导出机器可读 artifact，校验 manifest/hash，并确认篡改会被拦截。",
       "status": "passed",
-      "duration_ms": 2,
+      "duration_ms": 1,
       "checks": [
         {
           "name": "manifest_complete",
@@ -89,22 +89,22 @@
         {
           "name": "root_and_children",
           "passed": true,
-          "detail": "tree=[{\"created_at\":\"2026-10-23T19:50:07.127Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"\",\"held_out_ref\":null,\"hypothesis\":\"验证分支状态机。\",\"id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":null,\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":null,\"status\":\"active\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"主线\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T19:50:07.127Z\"},{\"created_at\":\"2026-10-23T19:50:07.128Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"26d5e18c-2b36-47b2-b314-3bcac55e6307\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T19:50:07.129Z\"},{\"created_at\":\"2026-10-23T19:50:07.129Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"df742502-2092-4166-96a4-0357fe38de04\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T19:50:07.130Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T19:50:07.130Z\"}] snapshot=[{\"created_at\":\"2026-10-23T19:50:07.127Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"\",\"held_out_ref\":null,\"hypothesis\":\"验证分支状态机。\",\"id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":null,\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":null,\"status\":\"active\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"主线\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T19:50:07.127Z\"},{\"created_at\":\"2026-10-23T19:50:07.128Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"26d5e18c-2b36-47b2-b314-3bcac55e6307\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T19:50:07.129Z\"},{\"created_at\":\"2026-10-23T19:50:07.129Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"df742502-2092-4166-96a4-0357fe38de04\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T19:50:07.130Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T19:50:07.130Z\"}]"
+          "detail": "tree=[{\"created_at\":\"2026-10-23T20:00:59.337Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"\",\"held_out_ref\":null,\"hypothesis\":\"验证分支状态机。\",\"id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":null,\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":null,\"status\":\"active\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"主线\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T20:00:59.337Z\"},{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"3dba45b1-c6d3-4996-a401-01aad5931c24\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T20:00:59.340Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T20:00:59.341Z\"},{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"a5979bec-9e4e-4868-82e1-cbacdbc2cac6\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T20:00:59.339Z\"}] snapshot=[{\"created_at\":\"2026-10-23T20:00:59.337Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"\",\"held_out_ref\":null,\"hypothesis\":\"验证分支状态机。\",\"id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":null,\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":null,\"status\":\"active\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"主线\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T20:00:59.337Z\"},{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"3dba45b1-c6d3-4996-a401-01aad5931c24\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T20:00:59.340Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T20:00:59.341Z\"},{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"a5979bec-9e4e-4868-82e1-cbacdbc2cac6\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T20:00:59.339Z\"}]"
         },
         {
           "name": "prune_keeps_reason",
           "passed": true,
-          "detail": "{\"created_at\":\"2026-10-23T19:50:07.128Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"26d5e18c-2b36-47b2-b314-3bcac55e6307\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T19:50:07.129Z\"}"
+          "detail": "{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":null,\"evidence_refs\":[],\"falsifier\":\"尾部误差没有下降\",\"held_out_ref\":null,\"hypothesis\":\"鲁棒损失降低尾部误差\",\"id\":\"a5979bec-9e4e-4868-82e1-cbacdbc2cac6\",\"merge_margin\":null,\"merge_reason\":null,\"metric\":null,\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":null,\"status\":\"pruned\",\"test_locked_at\":null,\"test_metric\":null,\"title\":\"Robust loss\",\"trunk_metric\":null,\"updated_at\":\"2026-10-23T20:00:59.339Z\"}"
         },
         {
           "name": "merge_keeps_reason",
           "passed": true,
-          "detail": "{\"created_at\":\"2026-10-23T19:50:07.129Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"df742502-2092-4166-96a4-0357fe38de04\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-310cd43a-3517-46bb-86bc-33ee8713e17d\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"504aba41-27d9-450d-a9d3-255927672e72\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T19:50:07.130Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T19:50:07.130Z\"}"
+          "detail": "{\"created_at\":\"2026-10-23T20:00:59.339Z\",\"dev_metric\":0.85,\"evidence_refs\":[],\"falsifier\":\"效应在留出数据上消失\",\"held_out_ref\":null,\"hypothesis\":\"效应在留出数据上复现\",\"id\":\"3dba45b1-c6d3-4996-a401-01aad5931c24\",\"merge_margin\":0.05,\"merge_reason\":\"留出指标超过主线；决定：确认合并\",\"metric\":\"task_success\",\"parent_id\":\"root-7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"prune_reason\":null,\"research_revision\":1,\"run_id\":\"42bf5940-7a58-4331-b55b-8313f4fe25cc\",\"score\":0.9,\"status\":\"merged\",\"test_locked_at\":\"2026-10-23T20:00:59.340Z\",\"test_metric\":0.9,\"title\":\"Held-out replication\",\"trunk_metric\":0.8,\"updated_at\":\"2026-10-23T20:00:59.341Z\"}"
         },
         {
           "name": "decisions_persisted",
           "passed": true,
-          "detail": "snapshot=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.128Z\",\"decided_at\":\"2026-10-23T19:50:07.129Z\",\"id\":\"4be4f639-a4f0-47c9-b3e8-3bffc3d328a5\",\"kind\":\"prune_branch\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"status\":\"approved\",\"target_id\":\"26d5e18c-2b36-47b2-b314-3bcac55e6307\"},{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.130Z\",\"decided_at\":\"2026-10-23T19:50:07.130Z\",\"id\":\"676b3cfa-239e-4cc1-bec0-224daca0040c\",\"kind\":\"merge_branch\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"reason\":\"留出指标超过主线；决定：确认合并\",\"status\":\"approved\",\"target_id\":\"df742502-2092-4166-96a4-0357fe38de04\"}] decisions=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.128Z\",\"decided_at\":\"2026-10-23T19:50:07.129Z\",\"id\":\"4be4f639-a4f0-47c9-b3e8-3bffc3d328a5\",\"kind\":\"prune_branch\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"status\":\"approved\",\"target_id\":\"26d5e18c-2b36-47b2-b314-3bcac55e6307\"},{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.130Z\",\"decided_at\":\"2026-10-23T19:50:07.130Z\",\"id\":\"676b3cfa-239e-4cc1-bec0-224daca0040c\",\"kind\":\"merge_branch\",\"project_id\":\"310cd43a-3517-46bb-86bc-33ee8713e17d\",\"reason\":\"留出指标超过主线；决定：确认合并\",\"status\":\"approved\",\"target_id\":\"df742502-2092-4166-96a4-0357fe38de04\"}]"
+          "detail": "snapshot=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.339Z\",\"decided_at\":\"2026-10-23T20:00:59.339Z\",\"id\":\"82252fbd-09b3-4865-8453-e374c905d5c3\",\"kind\":\"prune_branch\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"status\":\"approved\",\"target_id\":\"a5979bec-9e4e-4868-82e1-cbacdbc2cac6\"},{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.341Z\",\"decided_at\":\"2026-10-23T20:00:59.341Z\",\"id\":\"285b0406-3070-4bcc-9835-121871ec0049\",\"kind\":\"merge_branch\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"reason\":\"留出指标超过主线；决定：确认合并\",\"status\":\"approved\",\"target_id\":\"3dba45b1-c6d3-4996-a401-01aad5931c24\"}] decisions=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.339Z\",\"decided_at\":\"2026-10-23T20:00:59.339Z\",\"id\":\"82252fbd-09b3-4865-8453-e374c905d5c3\",\"kind\":\"prune_branch\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"reason\":\"负结果：尾误差上升；决定：确认剪枝\",\"status\":\"approved\",\"target_id\":\"a5979bec-9e4e-4868-82e1-cbacdbc2cac6\"},{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.341Z\",\"decided_at\":\"2026-10-23T20:00:59.341Z\",\"id\":\"285b0406-3070-4bcc-9835-121871ec0049\",\"kind\":\"merge_branch\",\"project_id\":\"7ea2a9cb-ae7a-4cb7-93a6-611f8e037609\",\"reason\":\"留出指标超过主线；决定：确认合并\",\"status\":\"approved\",\"target_id\":\"3dba45b1-c6d3-4996-a401-01aad5931c24\"}]"
         }
       ],
       "error": null
@@ -178,12 +178,12 @@
       "domain": "general",
       "goal": "验证同一 request_id 的 SendMessage 只保存一条消息、只创建一个 chat 任务。",
       "status": "passed",
-      "duration_ms": 7,
+      "duration_ms": 6,
       "checks": [
         {
           "name": "same_receipt",
           "passed": true,
-          "detail": "first={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"30993458-d8ca-4464-9d52-299b2ae05eb5\",\"request_id\":\"2578779b-5b8d-40c7-9532-36d5b59f7b4f\",\"state\":\"queued\"} second={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"30993458-d8ca-4464-9d52-299b2ae05eb5\",\"request_id\":\"2578779b-5b8d-40c7-9532-36d5b59f7b4f\",\"state\":\"queued\"}"
+          "detail": "first={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"7a1478e5-b292-4a14-93ee-699c5997dbad\",\"request_id\":\"a3115c07-1d5d-4872-a1d4-e1b118fc008e\",\"state\":\"queued\"} second={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"7a1478e5-b292-4a14-93ee-699c5997dbad\",\"request_id\":\"a3115c07-1d5d-4872-a1d4-e1b118fc008e\",\"state\":\"queued\"}"
         },
         {
           "name": "one_message",
@@ -204,22 +204,22 @@
       "domain": "general",
       "goal": "创建 change_theory 和 expand_scope 两个 pending pivot，一个批准、一个拒绝，验证决策记录不可重复处理。",
       "status": "passed",
-      "duration_ms": 5,
+      "duration_ms": 6,
       "checks": [
         {
           "name": "pending_created",
           "passed": true,
-          "detail": "{\"actor\":\"system\",\"choice\":\"pending\",\"created_at\":\"2026-10-23T19:50:07.144Z\",\"decided_at\":null,\"id\":\"05443cd0-282d-4218-af27-b798ad95b268\",\"kind\":\"change_theory\",\"project_id\":\"11cad9bf-5617-463d-beb6-e305eb2cb2fe\",\"reason\":\"新证据反驳了原假设\",\"status\":\"pending\",\"target_id\":\"theory-1\"}"
+          "detail": "{\"actor\":\"system\",\"choice\":\"pending\",\"created_at\":\"2026-10-23T20:00:59.355Z\",\"decided_at\":null,\"id\":\"ae5b1a92-2ba8-4c8e-bb22-cf878c0dd6d6\",\"kind\":\"change_theory\",\"project_id\":\"de6316d8-0ded-4755-aa0d-da9aca65cf25\",\"reason\":\"新证据反驳了原假设\",\"status\":\"pending\",\"target_id\":\"theory-1\"}"
         },
         {
           "name": "approval_resolved",
           "passed": true,
-          "detail": "approved={\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.144Z\",\"decided_at\":\"2026-10-23T19:50:07.145Z\",\"id\":\"05443cd0-282d-4218-af27-b798ad95b268\",\"kind\":\"change_theory\",\"project_id\":\"11cad9bf-5617-463d-beb6-e305eb2cb2fe\",\"reason\":\"新证据反驳了原假设；决定：证据充分\",\"status\":\"approved\",\"target_id\":\"theory-1\"} duplicate=Err(该 pivot 已经决定，不能重复处理)"
+          "detail": "approved={\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.355Z\",\"decided_at\":\"2026-10-23T20:00:59.355Z\",\"id\":\"ae5b1a92-2ba8-4c8e-bb22-cf878c0dd6d6\",\"kind\":\"change_theory\",\"project_id\":\"de6316d8-0ded-4755-aa0d-da9aca65cf25\",\"reason\":\"新证据反驳了原假设；决定：证据充分\",\"status\":\"approved\",\"target_id\":\"theory-1\"} duplicate=Err(该 pivot 已经决定，不能重复处理)"
         },
         {
           "name": "reject_locked",
           "passed": true,
-          "detail": "rejected={\"actor\":\"local_user\",\"choice\":\"reject\",\"created_at\":\"2026-10-23T19:50:07.145Z\",\"decided_at\":\"2026-10-23T19:50:07.145Z\",\"id\":\"925ac7f5-f644-4b2c-91f9-b33e94e9360e\",\"kind\":\"expand_scope\",\"project_id\":\"11cad9bf-5617-463d-beb6-e305eb2cb2fe\",\"reason\":\"扩大研究范围；决定：超出用户目标\",\"status\":\"rejected\",\"target_id\":null} list=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T19:50:07.144Z\",\"decided_at\":\"2026-10-23T19:50:07.145Z\",\"id\":\"05443cd0-282d-4218-af27-b798ad95b268\",\"kind\":\"change_theory\",\"project_id\":\"11cad9bf-5617-463d-beb6-e305eb2cb2fe\",\"reason\":\"新证据反驳了原假设；决定：证据充分\",\"status\":\"approved\",\"target_id\":\"theory-1\"},{\"actor\":\"local_user\",\"choice\":\"reject\",\"created_at\":\"2026-10-23T19:50:07.145Z\",\"decided_at\":\"2026-10-23T19:50:07.145Z\",\"id\":\"925ac7f5-f644-4b2c-91f9-b33e94e9360e\",\"kind\":\"expand_scope\",\"project_id\":\"11cad9bf-5617-463d-beb6-e305eb2cb2fe\",\"reason\":\"扩大研究范围；决定：超出用户目标\",\"status\":\"rejected\",\"target_id\":null}]"
+          "detail": "rejected={\"actor\":\"local_user\",\"choice\":\"reject\",\"created_at\":\"2026-10-23T20:00:59.355Z\",\"decided_at\":\"2026-10-23T20:00:59.355Z\",\"id\":\"cf8af7ce-5260-4966-9099-72e9e97c280f\",\"kind\":\"expand_scope\",\"project_id\":\"de6316d8-0ded-4755-aa0d-da9aca65cf25\",\"reason\":\"扩大研究范围；决定：超出用户目标\",\"status\":\"rejected\",\"target_id\":null} list=[{\"actor\":\"local_user\",\"choice\":\"approve\",\"created_at\":\"2026-10-23T20:00:59.355Z\",\"decided_at\":\"2026-10-23T20:00:59.355Z\",\"id\":\"ae5b1a92-2ba8-4c8e-bb22-cf878c0dd6d6\",\"kind\":\"change_theory\",\"project_id\":\"de6316d8-0ded-4755-aa0d-da9aca65cf25\",\"reason\":\"新证据反驳了原假设；决定：证据充分\",\"status\":\"approved\",\"target_id\":\"theory-1\"},{\"actor\":\"local_user\",\"choice\":\"reject\",\"created_at\":\"2026-10-23T20:00:59.355Z\",\"decided_at\":\"2026-10-23T20:00:59.355Z\",\"id\":\"cf8af7ce-5260-4966-9099-72e9e97c280f\",\"kind\":\"expand_scope\",\"project_id\":\"de6316d8-0ded-4755-aa0d-da9aca65cf25\",\"reason\":\"扩大研究范围；决定：超出用户目标\",\"status\":\"rejected\",\"target_id\":null}]"
         }
       ],
       "error": null
@@ -235,22 +235,27 @@
         {
           "name": "draft_evaluated",
           "passed": true,
-          "detail": "first={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T19:50:07.151Z\",\"evaluation\":null,\"id\":\"895e5dbf-1148-4dc3-855d-edc7aa13c559\",\"kind\":\"theory_prompt\",\"metrics\":{},\"name\":\"v1\",\"notes\":\"\",\"promoted_at\":null,\"rolled_back_at\":null,\"status\":\"draft\",\"updated_at\":\"2026-10-23T19:50:07.151Z\"} evaluated={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T19:50:07.151Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.8},\"id\":\"895e5dbf-1148-4dc3-855d-edc7aa13c559\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.8},\"name\":\"v1\",\"notes\":\"\",\"promoted_at\":null,\"rolled_back_at\":null,\"status\":\"evaluated\",\"updated_at\":\"2026-10-23T19:50:07.151Z\"}"
+          "detail": "first={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T20:00:59.361Z\",\"evaluation\":null,\"id\":\"344435cd-03c0-481e-a76d-f4bae33d8af3\",\"kind\":\"theory_prompt\",\"metrics\":{},\"name\":\"v1\",\"notes\":\"\",\"promoted_at\":null,\"rolled_back_at\":null,\"status\":\"draft\",\"updated_at\":\"2026-10-23T20:00:59.361Z\"} evaluated={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T20:00:59.361Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.8},\"id\":\"344435cd-03c0-481e-a76d-f4bae33d8af3\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.8},\"name\":\"v1\",\"notes\":\"\",\"promoted_at\":null,\"rolled_back_at\":null,\"status\":\"evaluated\",\"updated_at\":\"2026-10-23T20:00:59.361Z\"}"
+        },
+        {
+          "name": "import_eval_result",
+          "passed": true,
+          "detail": "{\"baseline\":\"v0.1.0\",\"content\":\"context v2\",\"created_at\":\"2026-10-23T20:00:59.362Z\",\"evaluation\":{\"errors\":0,\"failed\":0,\"mode\":\"mock\",\"passed\":true,\"passed_tasks\":3,\"regressions\":[],\"run_id\":\"eval-run\",\"source\":\"eval_run\",\"total\":3},\"id\":\"8206ec45-d6b7-4f38-a375-1c9c66c3685b\",\"kind\":\"context_compaction\",\"metrics\":{\"errors\":0,\"failed\":0,\"mode\":\"mock\",\"passed\":true,\"passed_tasks\":3,\"regressions\":[],\"run_id\":\"eval-run\",\"source\":\"eval_run\",\"total\":3},\"name\":\"imported\",\"notes\":\"\",\"promoted_at\":null,\"rolled_back_at\":null,\"status\":\"evaluated\",\"updated_at\":\"2026-10-23T20:00:59.362Z\"}"
         },
         {
           "name": "promotion_supersedes",
           "passed": true,
-          "detail": "first_after={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T19:50:07.151Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.8},\"id\":\"895e5dbf-1148-4dc3-855d-edc7aa13c559\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.8},\"name\":\"v1\",\"notes\":\"baseline improvement\",\"promoted_at\":\"2026-10-23T19:50:07.151Z\",\"rolled_back_at\":null,\"status\":\"superseded\",\"updated_at\":\"2026-10-23T19:50:07.152Z\"} second={\"baseline\":\"v1\",\"content\":\"prompt v2\",\"created_at\":\"2026-10-23T19:50:07.151Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.9},\"id\":\"983e8cca-3639-4db7-8193-25db9b8d2185\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.9},\"name\":\"v2\",\"notes\":\"higher task success\",\"promoted_at\":\"2026-10-23T19:50:07.152Z\",\"rolled_back_at\":null,\"status\":\"promoted\",\"updated_at\":\"2026-10-23T19:50:07.152Z\"}"
+          "detail": "first_after={\"baseline\":\"v0.1.0\",\"content\":\"prompt v1\",\"created_at\":\"2026-10-23T20:00:59.361Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.8},\"id\":\"344435cd-03c0-481e-a76d-f4bae33d8af3\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.8},\"name\":\"v1\",\"notes\":\"baseline improvement\",\"promoted_at\":\"2026-10-23T20:00:59.361Z\",\"rolled_back_at\":null,\"status\":\"superseded\",\"updated_at\":\"2026-10-23T20:00:59.361Z\"} second={\"baseline\":\"v1\",\"content\":\"prompt v2\",\"created_at\":\"2026-10-23T20:00:59.361Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.9},\"id\":\"90a0070e-8215-4453-98c7-0f389bc44a39\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.9},\"name\":\"v2\",\"notes\":\"higher task success\",\"promoted_at\":\"2026-10-23T20:00:59.361Z\",\"rolled_back_at\":null,\"status\":\"promoted\",\"updated_at\":\"2026-10-23T20:00:59.361Z\"}"
         },
         {
           "name": "rollback_persisted",
           "passed": true,
-          "detail": "{\"baseline\":\"v1\",\"content\":\"prompt v2\",\"created_at\":\"2026-10-23T19:50:07.151Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.9},\"id\":\"983e8cca-3639-4db7-8193-25db9b8d2185\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.9},\"name\":\"v2\",\"notes\":\"regression on citation validity\",\"promoted_at\":\"2026-10-23T19:50:07.152Z\",\"rolled_back_at\":\"2026-10-23T19:50:07.152Z\",\"status\":\"rolled_back\",\"updated_at\":\"2026-10-23T19:50:07.152Z\"}"
+          "detail": "{\"baseline\":\"v1\",\"content\":\"prompt v2\",\"created_at\":\"2026-10-23T20:00:59.361Z\",\"evaluation\":{\"passed\":true,\"task_success\":0.9},\"id\":\"90a0070e-8215-4453-98c7-0f389bc44a39\",\"kind\":\"theory_prompt\",\"metrics\":{\"passed\":true,\"task_success\":0.9},\"name\":\"v2\",\"notes\":\"regression on citation validity\",\"promoted_at\":\"2026-10-23T20:00:59.361Z\",\"rolled_back_at\":\"2026-10-23T20:00:59.362Z\",\"status\":\"rolled_back\",\"updated_at\":\"2026-10-23T20:00:59.362Z\"}"
         },
         {
           "name": "promoted_policy_lookup",
           "passed": true,
-          "detail": "Some(PolicyVariant { id: \"983e8cca-3639-4db7-8193-25db9b8d2185\", kind: \"theory_prompt\", name: \"v2\", content: \"prompt v2\", status: Promoted, baseline: Some(\"v1\"), metrics: Object {\"passed\": Bool(true), \"task_success\": Number(0.9)}, evaluation: Some(Object {\"passed\": Bool(true), \"task_success\": Number(0.9)}), notes: \"higher task success\", created_at: \"2026-10-23T19:50:07.151Z\", updated_at: \"2026-10-23T19:50:07.152Z\", promoted_at: Some(\"2026-10-23T19:50:07.152Z\"), rolled_back_at: None })"
+          "detail": "Some(PolicyVariant { id: \"90a0070e-8215-4453-98c7-0f389bc44a39\", kind: \"theory_prompt\", name: \"v2\", content: \"prompt v2\", status: Promoted, baseline: Some(\"v1\"), metrics: Object {\"passed\": Bool(true), \"task_success\": Number(0.9)}, evaluation: Some(Object {\"passed\": Bool(true), \"task_success\": Number(0.9)}), notes: \"higher task success\", created_at: \"2026-10-23T20:00:59.361Z\", updated_at: \"2026-10-23T20:00:59.361Z\", promoted_at: Some(\"2026-10-23T20:00:59.361Z\"), rolled_back_at: None })"
         }
       ],
       "error": null
@@ -266,12 +271,12 @@
         {
           "name": "project_created",
           "passed": true,
-          "detail": "first_id=\"157b5e01-8599-4aaf-89e4-b09bc233c19f\" second_id=\"157b5e01-8599-4aaf-89e4-b09bc233c19f\" projects=[{\"active_run_id\":\"d356b444-d825-4f36-91bd-4905f3ba059f\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T19:50:07.158Z\",\"id\":\"157b5e01-8599-4aaf-89e4-b09bc233c19f\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T19:50:07.158Z\"}]"
+          "detail": "first_id=\"5c41d085-459e-485b-a3ad-5e620c15c477\" second_id=\"5c41d085-459e-485b-a3ad-5e620c15c477\" projects=[{\"active_run_id\":\"930911dd-8eab-480e-8955-e5728815f5ae\",\"archived\":false,\"brief\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T20:00:59.368Z\",\"id\":\"5c41d085-459e-485b-a3ad-5e620c15c477\",\"revision\":1,\"title\":\"评测项目 · 项目创建\",\"updated_at\":\"2026-10-23T20:00:59.368Z\"}]"
         },
         {
           "name": "initial_message_saved",
           "passed": true,
-          "detail": "messages=[{\"attachments\":[],\"command_id\":\"7f523b69-e94b-4c11-9efe-602129ac3f54\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T19:50:07.158Z\",\"id\":\"92ec9627-41d5-4043-ba37-10157af2c03f\",\"project_id\":\"157b5e01-8599-4aaf-89e4-b09bc233c19f\",\"role\":\"user\",\"run_id\":\"d356b444-d825-4f36-91bd-4905f3ba059f\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
+          "detail": "messages=[{\"attachments\":[],\"command_id\":\"86825902-4de2-4f8e-944f-4eff2a332129\",\"content\":\"验证项目创建、初始消息与聊天任务的一致性。\",\"created_at\":\"2026-10-23T20:00:59.368Z\",\"id\":\"58fc62d4-753f-45ff-80e2-92c15c23bcf6\",\"project_id\":\"5c41d085-459e-485b-a3ad-5e620c15c477\",\"role\":\"user\",\"run_id\":\"930911dd-8eab-480e-8955-e5728815f5ae\",\"stage\":\"PROJECT_INTAKE\",\"state\":\"saved\",\"task_id\":null}]"
         },
         {
           "name": "duplicate_request_idempotent",
@@ -281,7 +286,7 @@
         {
           "name": "chat_task_queued",
           "passed": true,
-          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"48a4e569-69fa-4ab7-b819-0bc3cd2d9480\",\"request_id\":\"7e1ec637-d22e-47f3-a839-22ada756e101\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"branch_id\":null,\"created_at\":\"2026-10-23T19:50:07.160Z\",\"dependencies\":[],\"id\":\"48a4e569-69fa-4ab7-b819-0bc3cd2d9480\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"157b5e01-8599-4aaf-89e4-b09bc233c19f\",\"reason\":null,\"research_revision\":1,\"run_id\":\"d356b444-d825-4f36-91bd-4905f3ba059f\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T19:50:07.160Z\"}]"
+          "detail": "receipt={\"message\":\"消息已保存，等待研究助手处理\",\"object_id\":\"ed1af3a2-c55a-41cc-b5b8-a6bac1c72edd\",\"request_id\":\"3ed44bef-1843-47f4-8e5f-cbb0f1e2532c\",\"state\":\"queued\"} tasks=[{\"attempt_id\":null,\"branch_id\":null,\"created_at\":\"2026-10-23T20:00:59.370Z\",\"dependencies\":[],\"id\":\"ed1af3a2-c55a-41cc-b5b8-a6bac1c72edd\",\"input\":{},\"kind\":\"chat\",\"project_id\":\"5c41d085-459e-485b-a3ad-5e620c15c477\",\"reason\":null,\"research_revision\":1,\"run_id\":\"930911dd-8eab-480e-8955-e5728815f5ae\",\"stage\":\"PROJECT_INTAKE\",\"status\":\"QUEUED\",\"updated_at\":\"2026-10-23T20:00:59.370Z\"}]"
         }
       ],
       "error": null
@@ -292,17 +297,17 @@
       "domain": "general",
       "goal": "插入固定记录，验证 Records 命令的 total/offset/limit 和子串查询。",
       "status": "passed",
-      "duration_ms": 8,
+      "duration_ms": 7,
       "checks": [
         {
           "name": "page_metadata",
           "passed": true,
-          "detail": "page={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"ordinary text\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-1\",\"kind\":\"note\",\"project_id\":\"c6f6caf2-53eb-4004-bee5-a26534ed543a\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 1\"},{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"c6f6caf2-53eb-4004-bee5-a26534ed543a\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":2,\"offset\":1,\"total\":5}"
+          "detail": "page={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"ordinary text\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-1\",\"kind\":\"note\",\"project_id\":\"873c8194-fe49-4d24-a886-9dfa78ee26b4\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 1\"},{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"873c8194-fe49-4d24-a886-9dfa78ee26b4\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":2,\"offset\":1,\"total\":5}"
         },
         {
           "name": "query_filter",
           "passed": true,
-          "detail": "query={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"c6f6caf2-53eb-4004-bee5-a26534ed543a\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":10,\"offset\":0,\"total\":1}"
+          "detail": "query={\"items\":[{\"applicability\":\"current\",\"attempt_id\":null,\"body\":{\"text\":\"a needle in the body\"},\"branch_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"evidence_kind\":\"inference\",\"id\":\"note-2\",\"kind\":\"note\",\"project_id\":\"873c8194-fe49-4d24-a886-9dfa78ee26b4\",\"research_revision\":1,\"revision\":1,\"run_id\":null,\"source_refs\":[],\"title\":\"note 2\"}],\"limit\":10,\"offset\":0,\"total\":1}"
         }
       ],
       "error": null
@@ -313,7 +318,7 @@
       "domain": "general",
       "goal": "创建项目后依次 Start、Pause、Cancel，验证 run 状态和回执。",
       "status": "passed",
-      "duration_ms": 7,
+      "duration_ms": 8,
       "checks": [
         {
           "name": "start_queues",

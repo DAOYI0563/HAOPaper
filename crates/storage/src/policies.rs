@@ -118,6 +118,40 @@ impl Store {
         })
     }
 
+    pub fn import_policy_evaluation(&self, request: &str, id: &str, path: &str) -> Result<Value> {
+        let metadata = fs::metadata(path).with_context(|| format!("无法读取评测结果 {path}"))?;
+        if metadata.len() > 4 * 1024 * 1024 {
+            bail!("评测结果文件过大");
+        }
+        let value: Value = serde_json::from_slice(
+            &fs::read(path).with_context(|| format!("无法读取评测结果 {path}"))?,
+        )
+        .with_context(|| format!("评测结果不是有效 JSON：{path}"))?;
+        let summary = value
+            .get("summary")
+            .and_then(Value::as_object)
+            .context("评测结果缺少 summary")?;
+        let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
+        let passed = summary.get("passed").and_then(Value::as_u64).unwrap_or(0);
+        let failed = summary.get("failed").and_then(Value::as_u64).unwrap_or(0);
+        let errors = summary.get("errors").and_then(Value::as_u64).unwrap_or(0);
+        if total == 0 {
+            bail!("评测结果没有任务");
+        }
+        let metrics = value!({
+            "source": "eval_run",
+            "run_id": value.get("run_id"),
+            "mode": value.get("mode"),
+            "passed": failed == 0 && errors == 0,
+            "total": total,
+            "passed_tasks": passed,
+            "failed": failed,
+            "errors": errors,
+            "regressions": summary.get("regressions").cloned().unwrap_or(Value::Null),
+        });
+        self.evaluate_policy(request, id, metrics)
+    }
+
     pub fn promote_policy(&self, request: &str, id: &str, reason: &str) -> Result<Value> {
         if reason.trim().is_empty() {
             bail!("晋升必须填写理由");

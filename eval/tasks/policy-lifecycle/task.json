@@ -6,6 +6,6 @@
   "goal": "创建两个同类型策略变体，评测并依次晋升，确认旧变体被替代，再回滚新变体。",
   "mode": "mock",
   "time_limit_seconds": 30,
-  "checks": ["draft_evaluated", "promotion_supersedes", "rollback_persisted", "promoted_policy_lookup"],
+  "checks": ["draft_evaluated", "import_eval_result", "promotion_supersedes", "rollback_persisted", "promoted_policy_lookup"],
   "rubric": "rubric.md"
 }

@@ -200,6 +200,10 @@ pub enum Command {
         policy_id: String,
         metrics: Value,
     },
+    ImportPolicyEvaluation {
+        policy_id: String,
+        path: String,
+    },
     PromotePolicy {
         policy_id: String,
         reason: String,

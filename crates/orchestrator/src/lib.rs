@@ -269,6 +269,9 @@ impl Engine {
             Command::EvaluatePolicy { policy_id, metrics } => {
                 self.store.evaluate_policy(id, &policy_id, metrics)
             }
+            Command::ImportPolicyEvaluation { policy_id, path } => {
+                self.store.import_policy_evaluation(id, &policy_id, &path)
+            }
             Command::PromotePolicy { policy_id, reason } => {
                 self.store.promote_policy(id, &policy_id, &reason)
             }

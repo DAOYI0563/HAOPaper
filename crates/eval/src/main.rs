@@ -801,6 +801,38 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
     )
     .await?;
     let promoted_lookup = engine.store.promoted_policy("theory_prompt")?;
+    let imported = dispatch(
+        &engine,
+        Command::CreatePolicyDraft {
+            kind: "context_compaction".into(),
+            name: "imported".into(),
+            content: "context v2".into(),
+            baseline: Some("v0.1.0".into()),
+        },
+    )
+    .await?;
+    let report = tempfile::NamedTempFile::new()?;
+    serde_json::to_writer(
+        report.as_file(),
+        &json!({
+            "schema_version": 1,
+            "run_id": "eval-run",
+            "mode": "mock",
+            "tasks": [],
+            "summary": {"total": 3, "passed": 3, "failed": 0, "errors": 0, "regressions": []}
+        }),
+    )?;
+    let imported_eval = dispatch(
+        &engine,
+        Command::ImportPolicyEvaluation {
+            policy_id: imported["id"]
+                .as_str()
+                .context("导入策略缺少 id")?
+                .to_owned(),
+            path: report.path().to_string_lossy().into_owned(),
+        },
+    )
+    .await?;
     let rolled_back = dispatch(
         &engine,
         Command::RollbackPolicy {
@@ -820,6 +852,13 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             name: "draft_evaluated".into(),
             passed: first["status"] == "draft" && evaluated["status"] == "evaluated",
             detail: format!("first={first} evaluated={evaluated}"),
+        },
+        CheckResult {
+            name: "import_eval_result".into(),
+            passed: imported_eval["status"] == "evaluated"
+                && imported_eval["metrics"]["total"] == 3
+                && imported_eval["metrics"]["passed"] == true,
+            detail: format!("{imported_eval}"),
         },
         CheckResult {
             name: "promotion_supersedes".into(),
