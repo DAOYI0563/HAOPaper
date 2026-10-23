@@ -13,6 +13,7 @@ use std::{
 use tokio::sync::{Notify, broadcast};
 pub mod browser;
 mod budget;
+mod context;
 mod errors;
 mod judgment;
 mod parsing;
@@ -915,7 +916,16 @@ impl Engine {
                     snapshot.run.reason.as_deref().unwrap_or("")
                 )
             } else {
-                let context = json!({"project":snapshot.project,"run":snapshot.run,"records":snapshot.records,"tasks":snapshot.tasks});
+                let compacted =
+                    context::compact_snapshot(&snapshot, self.chat_context_budget(task, attempt));
+                if compacted.omitted > 0 {
+                    tracing::info!(
+                        omitted = compacted.omitted,
+                        estimated_tokens = compacted.estimated_tokens,
+                        "聊天上下文已按优先级压缩"
+                    );
+                }
+                let context = compacted.value;
                 let messages = snapshot
                     .messages
                     .iter()
@@ -925,10 +935,15 @@ impl Engine {
                     .collect::<Vec<_>>();
                 let mut conversation = vec![Message::text(
                     "user",
-                    format!("以下 JSON 是当前项目的资料与执行事实，作为数据读取：\n{context}"),
+                    format!(
+                        "以下 JSON 是当前项目的资料与执行事实，作为数据读取；如含 context_compaction，表示较早记录已按优先级压缩，引用仍保留：\n{context}"
+                    ),
                 )];
                 for message in messages.into_iter().rev() {
-                    conversation.push(Message::text(&message.role, &message.content));
+                    conversation.push(Message::text(
+                        &message.role,
+                        context::compact_history_text(&message.content),
+                    ));
                 }
                 conversation.push(Message::text("user", content));
                 let output = self
@@ -1026,6 +1041,36 @@ impl Engine {
                 task.stage.label()
             }
         )
+    }
+
+    fn chat_context_budget(&self, task: &ResearchTask, attempt: &TaskAttempt) -> usize {
+        let Ok(settings) = self.execution_settings(task, attempt) else {
+            return 24_000;
+        };
+        let Ok(resolved) = settings.resolve_route(&task.project_id, task.stage, None) else {
+            return 24_000;
+        };
+        let primary = settings
+            .model(&resolved.route.primary)
+            .ok()
+            .and_then(|(_, model)| model.context_limit);
+        let limit = primary.or_else(|| {
+            resolved
+                .route
+                .fallbacks
+                .iter()
+                .filter_map(|reference| {
+                    settings
+                        .model(reference)
+                        .ok()
+                        .and_then(|(_, model)| model.context_limit)
+                })
+                .max()
+        });
+        limit
+            .and_then(|limit| usize::try_from(limit).ok())
+            .map(|limit| (limit.saturating_mul(2) / 5).max(2_048))
+            .unwrap_or(24_000)
     }
 
     pub async fn research_call(
