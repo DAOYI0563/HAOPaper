@@ -48,6 +48,7 @@ pub fn audit(archive: &ResearchArchive) -> IntegrityReport {
     check_prior_work(&records, &mut report);
     check_evidence(&records, &mut report);
     check_packages(&records, &mut report);
+    check_artifact_records(&records, &mut report);
     report.finish()
 }
 
@@ -564,6 +565,82 @@ fn check_packages(records: &BTreeMap<(String, u32), &Record>, report: &mut Integ
     }
 }
 
+fn check_artifact_records(
+    records: &BTreeMap<(String, u32), &Record>,
+    report: &mut IntegrityReport,
+) {
+    for record in records.values() {
+        if record.kind != "research_artifact" {
+            continue;
+        }
+        if record.body["validation"]["passed"].as_bool() != Some(true) {
+            push(
+                report,
+                "artifact_manifest",
+                Severity::Critical,
+                format!("Artifact {} 的 manifest 校验未通过", record.id),
+                vec![reference(record)],
+                "重新导出并修复缺失文件或 hash 不一致",
+            );
+        }
+        let Some(files) = record.body["manifest"]["files"].as_array() else {
+            push(
+                report,
+                "artifact_manifest",
+                Severity::Critical,
+                format!("Artifact {} 缺少 manifest 文件列表", record.id),
+                vec![reference(record)],
+                "重新导出 artifact",
+            );
+            continue;
+        };
+        if files.is_empty() {
+            push(
+                report,
+                "artifact_manifest",
+                Severity::Critical,
+                format!("Artifact {} 的 manifest 文件列表为空", record.id),
+                vec![reference(record)],
+                "重新导出 artifact",
+            );
+        }
+        for file in files {
+            let path = file["path"].as_str().unwrap_or_default();
+            if path.trim().is_empty()
+                || Path::new(path).is_absolute()
+                || Path::new(path).components().any(|component| {
+                    matches!(
+                        component,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+            {
+                push(
+                    report,
+                    "artifact_manifest",
+                    Severity::Critical,
+                    format!("Artifact {} 含不安全文件路径", record.id),
+                    vec![reference(record)],
+                    "manifest 路径必须是相对路径且不得越出 artifact 目录",
+                );
+            }
+        }
+        if record.body["manifest"]["integrity_report"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        {
+            push(
+                report,
+                "artifact_manifest",
+                Severity::Critical,
+                format!("Artifact {} 没有登记完整性报告", record.id),
+                vec![reference(record)],
+                "在 manifest 中写入 integrity_report.json",
+            );
+        }
+    }
+}
+
 fn parse_ref(value: &Value) -> Option<ObjectRef> {
     serde_json::from_value(value.clone()).ok()
 }
@@ -901,6 +978,25 @@ mod tests {
         let report = audit(&archive(vec![], vec![artifact]));
         assert!(!report.passed);
         assert!(report.findings.iter().any(|f| f.check == "artifact_path"));
+    }
+
+    #[test]
+    fn broken_artifact_manifest_is_critical() {
+        let artifact = record(
+            "research_artifact",
+            json!({
+                "validation": {"passed": false, "findings": [{"path": "PAPER.md", "message": "sha mismatch"}]},
+                "manifest": {"files": [], "integrity_report": ""}
+            }),
+        );
+        let report = audit(&archive(vec![artifact], vec![]));
+        assert!(!report.passed);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check == "artifact_manifest")
+        );
     }
 
     #[test]

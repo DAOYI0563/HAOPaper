@@ -28,7 +28,7 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | 评测领域 | 已确认 | 通信/信号处理、ML、优化/统计 |
 | 分支树范围 | 已确认 | 完整 UI，直接 master；不做 CLI-only |
 | Pivot 边界 | 已确认 | merge/prune/change theory/expand/export 必须人类确认 |
-| Integrity v1 | 部分完成 | `haopaper-integrity` crate + 9 组检查 + 导出 Gate + 成果页面板；数值一致性、artifact 链接、dead-end、export manifest 待补 |
+| Integrity v1 | 部分完成 | `haopaper-integrity` crate + 10 组检查 + 导出 Gate + 成果页面板；数值一致性、dead-end 保留待补 |
 | Eval Harness | 部分完成 | `haopaper-eval` crate + 12 个任务 + baseline + CI；任务数量达标，领域分布仍为 general |
 | Artifact v1 | 部分完成 | `haopaper-artifact` crate + manifest/hash/validator + 导出集成 + 成果页入口；schema/UI 细节与回归待补 |
 | Branch/Pivot/Policy | 未开始 | Phase 3–4 |
@@ -223,17 +223,18 @@ Phase 5（硬化/发布）
 
 ### 5.1 任务
 
-- [ ] **P0-00 范围冻结**：确认本计划只做可靠性/评测/Artifact/分支/HITL/策略 archive；论文写作、硬件、权重训练不做。
-- [ ] **P0-01 评测领域选择**：选 3 个领域，每个 4–6 个任务；优先通信/信号处理、机器学习、优化/统计。任务必须能用公开数据或合成数据复现。
+- [x] **P0-00 范围冻结**：确认本计划只做可靠性/评测/Artifact/分支/HITL/策略 archive；论文写作、硬件、权重训练不做。
+- [x] **P0-01 评测领域选择**：选 3 个领域，每个 4–6 个任务；优先通信/信号处理、机器学习、优化/统计。任务必须能用公开数据或合成数据复现。
 - [ ] **P0-02 数据合规**：确认评测数据许可证；禁止把 ScienceAgentBench 的受限数据、密码保护的 RE-Bench 解、或未授权论文全文提交到仓库/模型 API。
-- [ ] **P0-02b 组件决策**：不引入 Pi/OpenCode/DeepSeek Harness sidecar；远程操作继续使用现有 Rust SSH/SFTP + JobRunner，harness 改造只在本项目内完成。
+- [x] **P0-02b 组件决策**：不引入 Pi/OpenCode/DeepSeek Harness sidecar；远程操作继续使用现有 Rust SSH/SFTP + JobRunner，harness 改造只在本项目内完成。
 - [ ] **P0-03 Baseline 记录**：记录当前版本的 `cargo test`、安装包大小、冷启动/内存（如已有）、一次完整 demo 的 token/耗时/失败点。
-- [ ] **P0-04 ADR**：
+- [x] **P0-04 ADR**：
   - ADR-001：评测 harness 独立于项目数据库；
   - ADR-002：Artifact schema v1 与校验规则；
   - ADR-003：Branch 数据模型与迁移策略；
   - ADR-004：禁止生产编排器代码级自修改；
   - ADR-005：Pivot 决策的人类审批边界。
+  - 已落盘：[ADR-001](adr/0001-eval-independent.md)、[ADR-002](adr/0002-artifact-v1.md)、[ADR-003](adr/0003-branch-model.md)、[ADR-004](adr/0004-no-self-modification.md)、[ADR-005](adr/0005-pivot-approval.md)。
 - [ ] **P0-05 评测任务模板**：冻结 `eval/tasks/<id>/` 目录结构和 JSON schema。
 - [ ] **P0-06 风险登记册**：建立风险表（见第 12 节），指定 owner。
 
@@ -789,7 +790,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 - [ ] `docs/branch-model.md`
 - [ ] `docs/pivot-policy.md`
 - [ ] `docs/policy-archive.md`
-- [ ] ADR-001…005
+- [x] ADR-001…005
 - [ ] README 更新“研究可靠性”章节
 
 ---
