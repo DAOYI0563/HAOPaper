@@ -21,6 +21,6 @@ Policy variants are versioned inference-time artifacts. Kinds:
 
 ## Current limit
 
-The UI accepts metrics manually. Automatic invocation of `haopaper-eval` and a
+The UI accepts metrics manually and can compare two variants side by side. Automatic invocation of `haopaper-eval` and a
 strict baseline-diff gate are the next step; until then policy promotion is a
 human-reviewed bookkeeping action, not an automated RSI loop.

@@ -844,6 +844,7 @@ fn Policies() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let content = RwSignal::new(String::new());
     let baseline = RwSignal::new(String::new());
+    let compare = RwSignal::new(Vec::<String>::new());
     let load = move || {
         spawn_local(async move {
             match api::rpc::<Vec<PolicyVariant>>(Command::Policies).await {
@@ -900,9 +901,10 @@ fn Policies() -> impl IntoView {
                 let status_class=if matches!(policy.status,PolicyStatus::Promoted){"tag"}else if matches!(policy.status,PolicyStatus::RolledBack){"tag red"}else{"tag neutral"};
                 let can_promote=matches!(policy.status,PolicyStatus::Evaluated);
                 let can_rollback=matches!(policy.status,PolicyStatus::Promoted);
-                view!{<div class="file-row"><Icon name="policy"/><div><div class="button-row"><strong>{policy.name.clone()}</strong><span class=status_class>{policy.status.label()}</span><span class="tag neutral">{policy.kind.clone()}</span>{policy.baseline.clone().map(|b|view!{<span class="small muted">{format!("基线 {b}")}</span>})}</div><p class="small muted preserve-lines">{policy.content.chars().take(240).collect::<String>()}</p><p class="small muted">{format!("评测：{} · 更新 {}",serde_json::to_string(&policy.metrics).unwrap_or_default(),policy.updated_at)}</p><p class="small muted preserve-lines">{policy.notes.clone()}</p></div><div class="button-row"><button class="button quiet" on:click=evaluate>"记录评测"</button>{if can_promote{view!{<button class="button quiet" on:click=promote>"晋升"</button>}.into_any()}else{view!{}.into_any()}}{if can_rollback{view!{<button class="button quiet" on:click=rollback>"回滚"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
+                view!{<div class="file-row"><Icon name="policy"/><div><div class="button-row"><strong>{policy.name.clone()}</strong><span class=status_class>{policy.status.label()}</span><span class="tag neutral">{policy.kind.clone()}</span>{policy.baseline.clone().map(|b|view!{<span class="small muted">{format!("基线 {b}")}</span>})}</div><p class="small muted preserve-lines">{policy.content.chars().take(240).collect::<String>()}</p><p class="small muted">{format!("评测：{} · 更新 {}",serde_json::to_string(&policy.metrics).unwrap_or_default(),policy.updated_at)}</p><p class="small muted preserve-lines">{policy.notes.clone()}</p></div><div class="button-row"><button class="button quiet" on:click=evaluate>"记录评测"</button><button class="button quiet" on:click=move |_|{let id=policy_id.clone();let mut selected=compare.get_untracked();if let Some(index)=selected.iter().position(|known|known==&id){selected.remove(index);}else{if selected.len()>=2{selected.remove(0);}selected.push(id);}compare.set(selected);}>"对比"</button>{if can_promote{view!{<button class="button quiet" on:click=promote>"晋升"</button>}.into_any()}else{view!{}.into_any()}}{if can_rollback{view!{<button class="button quiet" on:click=rollback>"回滚"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
             }/>
         </div></section>
+        <Show when=move||!compare.get().is_empty() fallback=||view!{}><section class="panel"><div class="panel-top"><h2>"策略对比"</h2><button class="button quiet" on:click=move |_|compare.set(Vec::new())>"清空"</button></div><div class="panel-body"><div class="table-wrap"><table><thead><tr><th>"名称"</th><th>"状态"</th><th>"类型"</th><th>"指标"</th><th>"晋升时间"</th></tr></thead><tbody>{move||{let selected=compare.get();policies.get().into_iter().filter(|policy|selected.iter().any(|id|id==&policy.id)).map(|policy|view!{<tr><td>{policy.name.clone()}</td><td>{policy.status.label()}</td><td>{policy.kind.clone()}</td><td>{serde_json::to_string(&policy.metrics).unwrap_or_default()}</td><td>{policy.promoted_at.clone().unwrap_or_default()}</td></tr>}).collect_view()}}</tbody></table></div></div></section></Show>
     </div>}
 }
 
