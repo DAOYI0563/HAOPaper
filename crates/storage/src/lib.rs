@@ -559,6 +559,20 @@ impl Store {
         .collect()
     }
 
+    pub fn note_event(
+        &self,
+        project: &str,
+        kind: &str,
+        object_id: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        event(&tx, Some(project), kind, object_id, payload)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn insert_record(&self, record: &Record) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;

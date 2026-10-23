@@ -263,6 +263,16 @@ impl Engine {
             vec![],
         )?;
         self.store.insert_record(&integrity_record)?;
+        self.store.note_event(
+            &task.project_id,
+            "integrity_completed",
+            &integrity_record.id,
+            &json!({
+                "passed": integrity.passed,
+                "critical": integrity.counts.get("critical").copied().unwrap_or(0),
+                "major": integrity.counts.get("major").copied().unwrap_or(0),
+            }),
+        )?;
         if !integrity.passed {
             let critical = integrity.counts.get("critical").copied().unwrap_or(0);
             let messages = integrity
@@ -273,9 +283,12 @@ impl Engine {
                 .map(|finding| finding.message.as_str())
                 .collect::<Vec<_>>()
                 .join("；");
-            bail!(
-                "完整性审计未通过（{critical} 个 Critical）：{messages}；完整报告已保存为 integrity_report"
-            );
+            return Err(anyhow::Error::new(AppError::new(
+                "integrity_failed",
+                format!(
+                    "完整性审计未通过（{critical} 个 Critical）：{messages}；完整报告已保存为 integrity_report"
+                ),
+            )));
         }
         let artifact_directory = destination.with_file_name(format!(
             "{}-artifact",
@@ -292,15 +305,18 @@ impl Engine {
         .await??;
         let artifact_validation = haopaper_artifact::validate(&artifact_directory)?;
         if !artifact_validation.passed {
-            bail!(
-                "Artifact 校验未通过：{}",
-                artifact_validation
-                    .findings
-                    .iter()
-                    .map(|finding| format!("{}: {}", finding.path, finding.message))
-                    .collect::<Vec<_>>()
-                    .join("；")
-            );
+            return Err(anyhow::Error::new(AppError::new(
+                "artifact_invalid",
+                format!(
+                    "Artifact 校验未通过：{}",
+                    artifact_validation
+                        .findings
+                        .iter()
+                        .map(|finding| format!("{}: {}", finding.path, finding.message))
+                        .collect::<Vec<_>>()
+                        .join("；")
+                ),
+            )));
         }
         let artifact_record = self.science_record(
             task,

@@ -751,7 +751,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 - [x] 新增 `crates/eval`、`crates/integrity`、`crates/artifact`（或合并为 `crates/research-qa`，避免 crate 爆炸）。
 - [ ] 更新 workspace `Cargo.toml`、CI、`rust-toolchain`。
 - [x] 迁移 v4–v7：branches、pivot_decisions、policy_variants、branch_id。
-- [ ] 事件类型：`integrity_completed`、`branch_changed`、`pivot_requested`、`pivot_resolved`、`policy_promoted`。
+- [x] 事件类型：`integrity_completed`、`branch_changed`、`pivot_requested`、`pivot_resolved`、`policy_promoted`。
 - [ ] 日志 span 增加 `branch_id`、`eval_run_id`、`integrity_report_id`。
 - [ ] 诊断包包含 eval/artifact 摘要（脱敏）。
 
@@ -763,7 +763,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 - [ ] `PivotService`：create/decide/list、等待状态、恢复。
 - [x] `PolicyService`：draft/evaluate/promote/rollback。
 - [ ] `Engine` 调度：branch-scoped task、held-out gate、pivot block。
-- [ ] 错误码：`integrity_failed`、`branch_blocked`、`pivot_required`、`artifact_invalid`、`eval_regression`。
+- [x] 错误码：`integrity_failed`、`pivot_required`、`artifact_invalid` 已接入；`branch_blocked`/`eval_regression` 仍用操作错误。
 - [ ] 保持旧命令兼容；新字段 `#[serde(default)]`。
 
 ### 11.3 前端
