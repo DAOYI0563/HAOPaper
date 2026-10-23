@@ -179,15 +179,43 @@ impl Store {
     ) -> Result<Value> {
         if !matches!(
             kind,
-            "change_theory" | "expand_scope" | "export_complete" | "resume_unknown"
+            "change_theory"
+                | "expand_scope"
+                | "export_complete"
+                | "resume_unknown"
+                | "merge_branch"
+                | "prune_branch"
         ) {
             bail!("不支持的 pivot 类型");
+        }
+        if matches!(kind, "merge_branch" | "prune_branch") && target_id.is_none() {
+            bail!("分支 pivot 必须指定分支");
         }
         if reason.trim().is_empty() {
             bail!("pivot 请求必须填写理由");
         }
         self.mutate(request, |tx| {
             let _: Project = read_one(tx, "SELECT data FROM projects WHERE id=?1", [project])?;
+            if let Some(target) = target_id.as_deref()
+                && matches!(kind, "merge_branch" | "prune_branch")
+            {
+                let branch: ResearchBranch = read_one(
+                    tx,
+                    "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                    params![project, target],
+                )?;
+                if branch.status != BranchStatus::Active {
+                    bail!("只有进行中的分支可以发起合并/剪枝 pivot");
+                }
+                let pending: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pivot_decisions WHERE project_id=?1 AND status='pending' AND kind=?2 AND target_id=?3)",
+                    params![project, kind, target],
+                    |row| row.get(0),
+                )?;
+                if pending {
+                    bail!("该分支已有待处理的同类 pivot");
+                }
+            }
             let at = now();
             let decision = PivotDecision {
                 id: new_id(),
@@ -245,12 +273,35 @@ impl Store {
             if !approve && reason.trim().is_empty() {
                 bail!("拒绝 pivot 必须填写理由");
             }
+            let final_reason = if reason.trim().is_empty() {
+                decision.reason.clone()
+            } else {
+                format!("{}；决定：{}", decision.reason, reason.trim())
+            };
+            if approve && matches!(decision.kind.as_str(), "merge_branch" | "prune_branch") {
+                let target = decision
+                    .target_id
+                    .as_deref()
+                    .context("分支 pivot 缺少目标分支")?;
+                let status = if decision.kind == "merge_branch" {
+                    "merged"
+                } else {
+                    "pruned"
+                };
+                let branch =
+                    apply_branch_state(tx, project, target, status, Some(&final_reason))?;
+                event(
+                    tx,
+                    Some(project),
+                    "branch_changed",
+                    &branch.id,
+                    &value!({"status": branch.status, "reason": final_reason}),
+                )?;
+            }
             let at = now();
             decision.status = if approve { "approved" } else { "rejected" }.into();
             decision.choice = if approve { "approve" } else { "reject" }.into();
-            if !reason.trim().is_empty() {
-                decision.reason = format!("{}；决定：{}", decision.reason, reason.trim());
-            }
+            decision.reason = final_reason;
             decision.actor = "local_user".into();
             decision.decided_at = Some(at);
             tx.execute(
@@ -432,131 +483,9 @@ impl Store {
         reason: Option<&str>,
     ) -> Result<Value> {
         self.mutate(request, |tx| {
-            let mut branch: ResearchBranch = read_one(
-                tx,
-                "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
-                params![project, id],
-            )?;
-            let target = match target {
-                "active" => BranchStatus::Active,
-                "pruned" => BranchStatus::Pruned,
-                "merged" => BranchStatus::Merged,
-                _ => bail!("不支持的分支状态"),
-            };
-            match target {
-                BranchStatus::Active
-                    if !matches!(
-                        branch.status,
-                        BranchStatus::Proposed | BranchStatus::Blocked
-                    ) =>
-                {
-                    bail!("只有提议或受阻的分支可以激活");
-                }
-                BranchStatus::Pruned
-                    if !matches!(
-                        branch.status,
-                        BranchStatus::Proposed | BranchStatus::Active | BranchStatus::Blocked
-                    ) =>
-                {
-                    bail!("当前分支状态不能剪枝");
-                }
-                BranchStatus::Merged if branch.status != BranchStatus::Active => {
-                    bail!("只有进行中的分支可以合并");
-                }
-                _ => {}
-            }
-            if target == BranchStatus::Merged && branch.parent_id.is_none() {
-                bail!("主线不能合并到自身");
-            }
-            if target == BranchStatus::Pruned && branch.parent_id.is_none() {
-                bail!("主线不能剪枝");
-            }
-            if target == BranchStatus::Merged {
-                let test = branch
-                    .test_metric
-                    .context("合并前需要 held-out test 指标")?;
-                let trunk = branch
-                    .trunk_metric
-                    .context("合并前需要主线对照指标")?;
-                let margin = branch.merge_margin.unwrap_or(0.0);
-                if test <= trunk + margin {
-                    bail!(
-                        "held-out 指标 {test:.4} 未超过主线 {trunk:.4} + margin {margin:.4}"
-                    );
-                }
-                let simulations: i64 = tx.query_row(
-                    "SELECT count(*) FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='simulation_result'",
-                    params![project, id],
-                    |row| row.get(0),
-                )?;
-                if simulations == 0 {
-                    bail!("合并前需要该分支的仿真结果，请先关联结果");
-                }
-                let integrity: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='integrity_report' AND json_extract(data,'$.body.passed')=1)",
-                    params![project, id],
-                    |row| row.get(0),
-                )?;
-                if !integrity {
-                    bail!("合并前需要该分支通过完整性审计");
-                }
-            }
-            branch.status = target;
-            branch.updated_at = now();
-            match target {
-                BranchStatus::Merged => branch.merge_reason = reason.map(Into::into),
-                BranchStatus::Pruned => branch.prune_reason = reason.map(Into::into),
-                _ => {}
-            }
-            tx.execute(
-                "UPDATE branches SET status=?3,updated_at=?4,data=?5 WHERE project_id=?1 AND id=?2",
-                params![
-                    project,
-                    id,
-                    enum_name(branch.status)?,
-                    branch.updated_at,
-                    json(&branch)?
-                ],
-            )?;
+            let branch = apply_branch_state(tx, project, id, target, reason)?;
             if matches!(branch.status, BranchStatus::Merged | BranchStatus::Pruned) {
-                let at = now();
-                let decision = PivotDecision {
-                    id: new_id(),
-                    project_id: project.into(),
-                    kind: if branch.status == BranchStatus::Merged {
-                        "merge_branch"
-                    } else {
-                        "prune_branch"
-                    }
-                    .into(),
-                    target_id: Some(branch.id.clone()),
-                    choice: branch.status.label().into(),
-                    reason: reason.unwrap_or_default().into(),
-                    status: "approved".into(),
-                    actor: "local_user".into(),
-                    created_at: at.clone(),
-                    decided_at: Some(at),
-                };
-                tx.execute(
-                    "INSERT INTO pivot_decisions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![
-                        decision.id,
-                        decision.project_id,
-                        decision.kind,
-                        decision.target_id,
-                        decision.status,
-                        decision.created_at,
-                        decision.decided_at,
-                        json(&decision)?
-                    ],
-                )?;
-                event(
-                    tx,
-                    Some(project),
-                    "pivot_decided",
-                    &decision.id,
-                    &value!({"kind": decision.kind, "target": decision.target_id, "reason": decision.reason}),
-                )?;
+                record_branch_pivot(tx, project, &branch, reason.unwrap_or_default())?;
             }
             event(
                 tx,
@@ -568,4 +497,143 @@ impl Store {
             Ok(serde_json::to_value(branch)?)
         })
     }
+}
+
+fn apply_branch_state(
+    tx: &Connection,
+    project: &str,
+    id: &str,
+    target: &str,
+    reason: Option<&str>,
+) -> Result<ResearchBranch> {
+    let mut branch: ResearchBranch = read_one(
+        tx,
+        "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+        params![project, id],
+    )?;
+    let target = match target {
+        "active" => BranchStatus::Active,
+        "pruned" => BranchStatus::Pruned,
+        "merged" => BranchStatus::Merged,
+        _ => bail!("不支持的分支状态"),
+    };
+    match target {
+        BranchStatus::Active
+            if !matches!(
+                branch.status,
+                BranchStatus::Proposed | BranchStatus::Blocked
+            ) =>
+        {
+            bail!("只有提议或受阻的分支可以激活");
+        }
+        BranchStatus::Pruned
+            if !matches!(
+                branch.status,
+                BranchStatus::Proposed | BranchStatus::Active | BranchStatus::Blocked
+            ) =>
+        {
+            bail!("当前分支状态不能剪枝");
+        }
+        BranchStatus::Merged if branch.status != BranchStatus::Active => {
+            bail!("只有进行中的分支可以合并");
+        }
+        _ => {}
+    }
+    if target == BranchStatus::Merged && branch.parent_id.is_none() {
+        bail!("主线不能合并到自身");
+    }
+    if target == BranchStatus::Pruned && branch.parent_id.is_none() {
+        bail!("主线不能剪枝");
+    }
+    if target == BranchStatus::Merged {
+        let test = branch
+            .test_metric
+            .context("合并前需要 held-out test 指标")?;
+        let trunk = branch.trunk_metric.context("合并前需要主线对照指标")?;
+        let margin = branch.merge_margin.unwrap_or(0.0);
+        if test <= trunk + margin {
+            bail!("held-out 指标 {test:.4} 未超过主线 {trunk:.4} + margin {margin:.4}");
+        }
+        let simulations: i64 = tx.query_row(
+            "SELECT count(*) FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='simulation_result'",
+            params![project, id],
+            |row| row.get(0),
+        )?;
+        if simulations == 0 {
+            bail!("合并前需要该分支的仿真结果，请先关联结果");
+        }
+        let integrity: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND branch_id=?2 AND kind='integrity_report' AND json_extract(data,'$.body.passed')=1)",
+            params![project, id],
+            |row| row.get(0),
+        )?;
+        if !integrity {
+            bail!("合并前需要该分支通过完整性审计");
+        }
+    }
+    branch.status = target;
+    branch.updated_at = now();
+    match target {
+        BranchStatus::Merged => branch.merge_reason = reason.map(Into::into),
+        BranchStatus::Pruned => branch.prune_reason = reason.map(Into::into),
+        _ => {}
+    }
+    tx.execute(
+        "UPDATE branches SET status=?3,updated_at=?4,data=?5 WHERE project_id=?1 AND id=?2",
+        params![
+            project,
+            id,
+            enum_name(branch.status)?,
+            branch.updated_at,
+            json(&branch)?
+        ],
+    )?;
+    Ok(branch)
+}
+
+fn record_branch_pivot(
+    tx: &Connection,
+    project: &str,
+    branch: &ResearchBranch,
+    reason: &str,
+) -> Result<()> {
+    let at = now();
+    let decision = PivotDecision {
+        id: new_id(),
+        project_id: project.into(),
+        kind: if branch.status == BranchStatus::Merged {
+            "merge_branch"
+        } else {
+            "prune_branch"
+        }
+        .into(),
+        target_id: Some(branch.id.clone()),
+        choice: branch.status.label().into(),
+        reason: reason.into(),
+        status: "approved".into(),
+        actor: "local_user".into(),
+        created_at: at.clone(),
+        decided_at: Some(at),
+    };
+    tx.execute(
+        "INSERT INTO pivot_decisions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            decision.id,
+            decision.project_id,
+            decision.kind,
+            decision.target_id,
+            decision.status,
+            decision.created_at,
+            decision.decided_at,
+            json(&decision)?
+        ],
+    )?;
+    event(
+        tx,
+        Some(project),
+        "pivot_decided",
+        &decision.id,
+        &value!({"kind": decision.kind, "target": decision.target_id, "reason": decision.reason}),
+    )?;
+    Ok(())
 }

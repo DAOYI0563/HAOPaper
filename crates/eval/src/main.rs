@@ -870,12 +870,26 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
-    let pruned = dispatch(
+    let prune_request = dispatch(
         &engine,
-        Command::PruneBranch {
+        Command::RequestPivot {
             project_id: project_id.clone(),
-            branch_id: first_id,
+            kind: "prune_branch".into(),
+            target_id: Some(first_id),
             reason: "负结果：尾误差上升".into(),
+        },
+    )
+    .await?;
+    dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id: prune_request["id"]
+                .as_str()
+                .context("剪枝 pivot 缺少 id")?
+                .to_owned(),
+            approve: true,
+            reason: "确认剪枝".into(),
         },
     )
     .await?;
@@ -943,12 +957,26 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
-    let merged = dispatch(
+    let merge_request = dispatch(
         &engine,
-        Command::MergeBranch {
+        Command::RequestPivot {
             project_id: project_id.clone(),
-            branch_id: second_id,
+            kind: "merge_branch".into(),
+            target_id: Some(second_id),
             reason: "留出指标超过主线".into(),
+        },
+    )
+    .await?;
+    dispatch(
+        &engine,
+        Command::ResolvePivot {
+            project_id: project_id.clone(),
+            decision_id: merge_request["id"]
+                .as_str()
+                .context("合并 pivot 缺少 id")?
+                .to_owned(),
+            approve: true,
+            reason: "确认合并".into(),
         },
     )
     .await?;
@@ -970,6 +998,17 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
+    let branches = snapshot["branches"].as_array().cloned().unwrap_or_default();
+    let pruned = branches
+        .iter()
+        .find(|branch| branch["title"] == "Robust loss")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let merged = branches
+        .iter()
+        .find(|branch| branch["title"] == "Held-out replication")
+        .cloned()
+        .unwrap_or(Value::Null);
     Ok(vec![
         CheckResult {
             name: "root_and_children".into(),
@@ -982,12 +1021,18 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
         CheckResult {
             name: "prune_keeps_reason".into(),
-            passed: pruned["status"] == "pruned" && pruned["prune_reason"] == "负结果：尾误差上升",
+            passed: pruned["status"] == "pruned"
+                && pruned["prune_reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("负结果：尾误差上升")),
             detail: format!("{pruned}"),
         },
         CheckResult {
             name: "merge_keeps_reason".into(),
-            passed: merged["status"] == "merged" && merged["merge_reason"] == "留出指标超过主线",
+            passed: merged["status"] == "merged"
+                && merged["merge_reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("留出指标超过主线")),
             detail: format!("{merged}"),
         },
         CheckResult {
