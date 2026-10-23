@@ -653,7 +653,7 @@ CREATE TABLE pivot_decisions (
 
 #### 9.1.5 验收
 
-- [x] merge/prune/change_theory/export 四类 pivot 均被拦截；
+- [ ] merge/prune 是已批准决策直接执行；change_theory/expand_scope/export_complete/resume_unknown 已进入 pending 队列，尚未统一为“先 pending 再执行”。
 - [x] 决策可追溯、可恢复；
 - [x] 拒绝后保留原状态和理由；
 - [x] 无“超时自动通过”。
@@ -701,7 +701,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 #### 9.2.4 验收
 
 - [ ] 两个 prompt 变体在同一 eval 任务集上比较；
-- [x] 晋升后新任务使用新版本，旧任务保留原版本；
+- [ ] 晋升后新任务使用新版本，旧任务保留原版本（当前只改 policy archive，未注入任务）。
 - [x] 回滚可用；
 - [x] 评测结果可查；diff 未做。
 
