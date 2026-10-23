@@ -135,6 +135,7 @@ fn Providers() -> impl IntoView {
     let models = RwSignal::new(String::new());
     let key = RwSignal::new(String::new());
     let endpoint = RwSignal::new(String::new());
+    let context_limit = RwSignal::new(String::new());
     let streaming = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let test_result = RwSignal::new(String::new());
@@ -144,7 +145,7 @@ fn Providers() -> impl IntoView {
             let edit=provider.clone();let test=provider.clone();let provider_id=provider.id.clone();
             view!{<div class="provider-row"><div><h3>{provider.name}</h3><p class="small muted">{format!("{} · {} 个模型",provider.base_url,provider.models.len())}</p><p class="small mono muted">{format!("{:?} · 配置 {}",provider.protocol,provider.revision)}</p></div><div class="button-row"><button class="button" on:click=move |_|{
                 editing.set(Some(edit.id.clone()));name.set(edit.name.clone());base.set(edit.base_url.clone());protocol.set(serde_json::to_value(edit.protocol).unwrap().as_str().unwrap().into());
-                models.set(edit.models.iter().map(|m|m.id.clone()).collect::<Vec<_>>().join("\n"));endpoint.set(edit.endpoint.clone().unwrap_or_default());key.set(String::new());streaming.set(edit.models.iter().any(|m|m.capabilities.contains("stream")));
+                models.set(edit.models.iter().map(|m|m.id.clone()).collect::<Vec<_>>().join("\n"));endpoint.set(edit.endpoint.clone().unwrap_or_default());let limits=edit.models.iter().map(|m|m.context_limit).collect::<BTreeSet<_>>();context_limit.set(if limits.len()==1{limits.first().copied().flatten().map(|value|value.to_string()).unwrap_or_default()}else{String::new()});key.set(String::new());streaming.set(edit.models.iter().any(|m|m.capabilities.contains("stream")));
             }>"编辑"</button><button class="button" on:click=move |_|{
                 if let Some(model)=test.models.first(){let model=ModelRef{provider_id:test.id.clone(),model:model.id.clone()};test_result.set("正在检查基本文本调用…".into());spawn_local(async move{match api::rpc::<Value>(Command::TestModel{model}).await{Ok(result)=>test_result.set(format!("{} · 实际模型 {} · {} ms",result["text"].as_str().unwrap_or(""),result["actual_model"].as_str().unwrap_or("服务未披露"),result["duration_ms"])),Err(e)=>test_result.set(e)}});}
             }>"测试连接"</button><button class="button quiet" on:click=move |_|{
@@ -153,7 +154,7 @@ fn Providers() -> impl IntoView {
         }/>
     </Show><Show when=move||!test_result.get().is_empty()><div class="alert mt-16" role="status">{move||test_result.get()}</div></Show>
     </div></section>
-    <section class="panel"><div class="panel-top"><h2>{move||if editing.get().is_some(){"编辑提供商"}else{"添加提供商"}}</h2><Show when=move||editing.get().is_some()><button class="button quiet" on:click=move |_|{editing.set(None);name.set(String::new());models.set(String::new());key.set(String::new());}>"改为新增"</button></Show></div><form class="panel-body" on:submit=move|event|{
+    <section class="panel"><div class="panel-top"><h2>{move||if editing.get().is_some(){"编辑提供商"}else{"添加提供商"}}</h2><Show when=move||editing.get().is_some()><button class="button quiet" on:click=move |_|{editing.set(None);name.set(String::new());models.set(String::new());context_limit.set(String::new());key.set(String::new());}>"改为新增"</button></Show></div><form class="panel-body" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);
         spawn_local(async move{
             let result=async{
@@ -161,10 +162,12 @@ fn Providers() -> impl IntoView {
                 let existing=settings.providers.iter().find(|p|p.id==id).cloned();
                 let mut credential_ref=existing.as_ref().and_then(|p|p.credential_ref.clone());
                 if !key.get_untracked().is_empty(){let reference=format!("provider-{id}");let _:Value=api::rpc(Command::SaveSecret{reference:reference.clone(),secret:key.get_untracked()}).await?;credential_ref=Some(reference);}
+                let configured_limit=context_limit.get_untracked().trim().to_owned();
+                let configured_limit=if configured_limit.is_empty(){None}else{let value=configured_limit.parse::<u64>().map_err(|_|"上下文上限必须是正整数".to_owned())?;if value<1024{return Err("上下文上限至少为 1024 tokens".to_owned());}Some(value)};
                 let definitions=models.get_untracked().lines().map(str::trim).filter(|s|!s.is_empty()).map(|id|{
                     let old=existing.as_ref().and_then(|p|p.models.iter().find(|m|m.id==id));
                     let mut capabilities=old.map(|m|m.capabilities.clone()).unwrap_or_default();capabilities.insert("text".into());if streaming.get_untracked(){capabilities.insert("stream".into());}else{capabilities.remove("stream");}
-                    ModelDefinition{id:id.into(),identity:old.map(|m|m.identity.clone()).unwrap_or_else(||id.into()),aliases:old.map(|m|m.aliases.clone()).unwrap_or_default(),capabilities,capability_checks:old.map(|m|m.capability_checks.clone()).unwrap_or_default(),context_limit:old.and_then(|m|m.context_limit),parameters:old.map(|m|m.parameters.clone()).unwrap_or_default()}
+                    ModelDefinition{id:id.into(),identity:old.map(|m|m.identity.clone()).unwrap_or_else(||id.into()),aliases:old.map(|m|m.aliases.clone()).unwrap_or_default(),capabilities,capability_checks:old.map(|m|m.capability_checks.clone()).unwrap_or_default(),context_limit:configured_limit.or_else(||old.and_then(|m|m.context_limit)),parameters:old.map(|m|m.parameters.clone()).unwrap_or_default()}
                 }).collect::<Vec<_>>();
                 if definitions.is_empty(){return Err("请至少填写一个模型标识".to_owned());}
                 let provider=ModelProvider{id:id.clone(),name:name.get_untracked(),revision:settings.revision,enabled:true,
@@ -180,6 +183,7 @@ fn Providers() -> impl IntoView {
         <div class="field"><label for="provider-base">"API 基地址"</label><input id="provider-base" type="url" required prop:value=move||base.get() on:input=move|e|base.set(event_target_value(&e))/></div>
         <div class="form-grid"><div class="field"><label for="provider-key">"API Key"</label><input id="provider-key" type="password" autocomplete="new-password" prop:value=move||key.get() on:input=move|e|key.set(event_target_value(&e)) placeholder="留空保留已保存凭据"/></div><div class="field"><label for="provider-endpoint">"自定义端点（可选）"</label><input id="provider-endpoint" prop:value=move||endpoint.get() on:input=move|e|endpoint.set(event_target_value(&e)) placeholder="使用所选协议的标准端点"/></div></div>
         <div class="field"><label for="provider-models">"模型标识（每行一个）"</label><textarea id="provider-models" rows="4" required prop:value=move||models.get() on:input=move|e|models.set(event_target_value(&e)) placeholder="填写服务实际接受的模型名称"/></div>
+        <div class="field"><label for="provider-context-limit">"统一上下文上限（tokens，可选）"</label><input id="provider-context-limit" type="number" min="1024" step="1024" prop:value=move||context_limit.get() on:input=move|e|context_limit.set(event_target_value(&e)) placeholder="例如 128000；留空保留已有配置"/><p class="small muted">"统一应用于本页所有模型；留空保留已有配置。超过上限的请求会在发送前失败并尝试备用模型。"</p></div>
         <label class="check-field"><input type="checkbox" prop:checked=move||streaming.get() on:change=move|e|streaming.set(event_target_checked(&e))/>"此服务支持流式响应"</label>
         <button class="button primary mt-16" disabled=move||busy.get()>{move||if busy.get(){"保存中…"}else{"保存提供商"}}</button>
     </form></section></div>}

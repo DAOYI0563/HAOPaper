@@ -12,6 +12,8 @@ use std::{
 };
 use tokio::sync::{Notify, broadcast};
 pub mod browser;
+mod budget;
+mod errors;
 mod judgment;
 mod parsing;
 mod recovery;
@@ -215,7 +217,7 @@ impl Engine {
         let result = self
             .dispatch_inner(envelope)
             .await
-            .map_err(|e| AppError::new("operation_failed", e.to_string()));
+            .map_err(errors::from_anyhow);
         if mutates {
             self.notify();
         }
@@ -1108,6 +1110,10 @@ impl Engine {
                 self.cached_model_reply(task, attempt, provider, model, &request, exclude)?
             {
                 return Ok(output);
+            }
+            if let Err(reason) = budget::check_request(model, &request) {
+                failures.push(format!("{}：{reason}", model.id));
+                continue;
             }
             let trace_id = new_id();
             let started = now();

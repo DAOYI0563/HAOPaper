@@ -52,6 +52,7 @@ pub struct ModelDefinition {
     pub capabilities: BTreeSet<String>,
     #[serde(default)]
     pub capability_checks: BTreeMap<String, Value>,
+    #[serde(default)]
     pub context_limit: Option<u64>,
     #[serde(default)]
     pub parameters: BTreeMap<String, Value>,
@@ -302,6 +303,12 @@ impl Settings {
                     return Err(AppError::new(
                         "invalid_model",
                         "模型名称和标准身份必填，同一服务内模型名称不可重复",
+                    ));
+                }
+                if model.context_limit.is_some_and(|limit| limit < 1024) {
+                    return Err(AppError::new(
+                        "invalid_context_limit",
+                        format!("模型 {} 的上下文上限至少为 1024 tokens", model.id),
                     ));
                 }
             }
