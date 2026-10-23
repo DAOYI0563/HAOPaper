@@ -5,6 +5,7 @@ mod browser;
 pub mod checkpoint;
 mod credentials;
 mod migrations;
+mod policies;
 mod research;
 mod workflow;
 
@@ -413,6 +414,11 @@ impl Store {
             branches: read_many(
                 &conn,
                 "SELECT data FROM branches WHERE project_id=?1 ORDER BY created_at,id",
+                [id],
+            )?,
+            pivot_decisions: read_many(
+                &conn,
+                "SELECT data FROM pivot_decisions WHERE project_id=?1 ORDER BY created_at,id",
                 [id],
             )?,
             tasks,

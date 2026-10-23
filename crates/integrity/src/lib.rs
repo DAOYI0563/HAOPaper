@@ -718,6 +718,7 @@ mod tests {
             },
             records,
             branches: vec![],
+            pivot_decisions: vec![],
             artifacts,
             tasks: vec![],
             attempts: vec![],

@@ -73,6 +73,7 @@ fn fixture(root: &Path) -> ResearchArchive {
         },
         records: vec![record],
         branches: vec![],
+        pivot_decisions: vec![],
         artifacts: vec![artifact],
         tasks: vec![],
         attempts: vec![],

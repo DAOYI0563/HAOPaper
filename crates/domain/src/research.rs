@@ -267,6 +267,20 @@ pub struct ResearchBranch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PivotDecision {
+    pub id: String,
+    pub project_id: String,
+    pub kind: String,
+    pub target_id: Option<String>,
+    pub choice: String,
+    pub reason: String,
+    pub status: String,
+    pub actor: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub title: String,
@@ -533,6 +547,8 @@ pub struct ProjectSnapshot {
     pub stage_progress: Vec<StageProgress>,
     #[serde(default)]
     pub branches: Vec<ResearchBranch>,
+    #[serde(default)]
+    pub pivot_decisions: Vec<PivotDecision>,
     pub tasks: Vec<ResearchTask>,
     pub records: Vec<Record>,
     pub artifacts: Vec<Artifact>,
@@ -551,6 +567,8 @@ pub struct ResearchArchive {
     pub records: Vec<Record>,
     #[serde(default)]
     pub branches: Vec<ResearchBranch>,
+    #[serde(default)]
+    pub pivot_decisions: Vec<PivotDecision>,
     pub artifacts: Vec<Artifact>,
     pub tasks: Vec<ResearchTask>,
     pub attempts: Vec<TaskAttempt>,

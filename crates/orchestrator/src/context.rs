@@ -323,6 +323,7 @@ mod tests {
             },
             stage_progress: vec![],
             branches: vec![],
+            pivot_decisions: vec![],
             tasks: vec![],
             records,
             artifacts: vec![],

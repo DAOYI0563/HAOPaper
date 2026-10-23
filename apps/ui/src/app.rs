@@ -4,7 +4,7 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, closure::Closure};
 
-pub const PAGES: [(&str, &str, &str); 10] = [
+pub const PAGES: [(&str, &str, &str); 11] = [
     ("overview", "研究总览", "grid"),
     ("papers", "文献与证据", "book"),
     ("ideas", "选题与辩论", "idea"),
@@ -12,6 +12,7 @@ pub const PAGES: [(&str, &str, &str); 10] = [
     ("simulation", "仿真中心", "chart"),
     ("reports", "成果资料", "folder"),
     ("branches", "研究分支", "tree"),
+    ("policies", "策略归档", "policy"),
     ("settings", "模型与服务", "settings"),
     ("backups", "备份与历史", "clock"),
     ("projects", "项目管理", "folder"),
@@ -300,6 +301,7 @@ pub fn App() -> impl IntoView {
                     "simulation"=>view!{<Simulation/>}.into_any(),
                     "reports"=>view!{<Reports/>}.into_any(),
                     "branches"=>view!{<Branches/>}.into_any(),
+                    "policies"=>view!{<Policies/>}.into_any(),
                     _=>view!{<Overview/>}.into_any(),
                 }}
             </main><Chat/></div></div>
@@ -775,6 +777,83 @@ fn Branches() -> impl IntoView {
                 let prune={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("剪枝理由（会保留全部证据）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::PruneBranch{project_id,branch_id,reason}).await{Ok(_)=>{ui.notice.set("分支已剪枝，记录保留".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
                 let merge={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("合并理由（需人类确认）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::MergeBranch{project_id,branch_id,reason}).await{Ok(_)=>{ui.notice.set("分支已合并".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
                 view!{<div class="file-row" style=format!("padding-left:{}px",12+depth*24)><div class="branch-main"><div class="button-row"><strong>{branch.title.clone()}</strong><span class=status_class>{branch.status.label()}</span>{branch.metric.clone().map(|m|view!{<span class="tag neutral">{format!("{} {}",m,branch.score.map(|s|format!("{s:.3}")).unwrap_or_default())}</span>})}</div><p class="small muted preserve-lines">{branch.hypothesis.clone()}</p><p class="small muted preserve-lines">{format!("反驳条件：{}",branch.falsifier)}</p><p class="small muted">{format!("证据 {} 条 · 修订 {}",branch.evidence_refs.len(),branch.research_revision)}{branch.prune_reason.clone().map(|r|format!(" · 剪枝：{r}")).unwrap_or_default()}{branch.merge_reason.clone().map(|r|format!(" · 合并：{r}")).unwrap_or_default()}</p></div><div class="button-row">{if can_activate{view!{<button class="button quiet" on:click=activate>"激活"</button>}.into_any()}else{view!{}.into_any()}}{if can_close{view!{<button class="button quiet" on:click=merge>"合并"</button><button class="button quiet" on:click=prune>"剪枝"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
+            }/>
+        </div></section>
+        <section class="panel"><div class="panel-top"><h2>"决策记录"</h2><span class="small muted">"合并、剪枝的人类决定"</span></div><div class="panel-body">
+            <Show when=move||ui.project.get().is_some_and(|p|p.pivot_decisions.is_empty()) fallback=||view!{}><p class="muted">"还没有分支决策。"</p></Show>
+            <For each=move||ui.project.get().map(|p|p.pivot_decisions).unwrap_or_default() key=|d|(d.id.clone(),d.decided_at.clone()) children=move|decision|{
+                let target=decision.target_id.clone().unwrap_or_default();
+                view!{<div class="file-row"><Icon name="tree"/><div><strong>{format!("{} · {}",decision.kind,decision.choice)}</strong><small>{format!("目标 {} · {} · {}",target,decision.actor,decision.decided_at.clone().unwrap_or_default())}</small><p class="small muted preserve-lines">{decision.reason.clone()}</p></div><span class="tag">{decision.status.clone()}</span></div>}
+            }/>
+        </div></section>
+    </div>}
+}
+
+#[component]
+fn Policies() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let policies = RwSignal::new(Vec::<PolicyVariant>::new());
+    let kind = RwSignal::new("theory_prompt".to_owned());
+    let name = RwSignal::new(String::new());
+    let content = RwSignal::new(String::new());
+    let baseline = RwSignal::new(String::new());
+    let load = move || {
+        spawn_local(async move {
+            match api::rpc::<Vec<PolicyVariant>>(Command::Policies).await {
+                Ok(items) => policies.set(items),
+                Err(error) => ui.error.set(error),
+            }
+        });
+    };
+    load();
+    let create = move |_| {
+        let kind = kind.get_untracked();
+        let name = name.get_untracked().trim().to_owned();
+        let content = content.get_untracked().trim().to_owned();
+        let baseline = baseline.get_untracked().trim().to_owned();
+        if name.is_empty() || content.is_empty() {
+            ui.error.set("政策名称和内容不能为空".into());
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<PolicyVariant>(Command::CreatePolicyDraft {
+                kind,
+                name,
+                content,
+                baseline: if baseline.is_empty() {
+                    None
+                } else {
+                    Some(baseline)
+                },
+            })
+            .await
+            {
+                Ok(_) => {
+                    ui.notice.set("政策草稿已保存".into());
+                    load();
+                }
+                Err(error) => ui.error.set(error),
+            }
+        });
+    };
+    view! {<div class="view">
+        <section class="panel"><div class="panel-top"><div><h2>"策略归档"</h2><span class="small muted">"prompt / context / simulation / route / tool 策略的版本、评测与回滚"</span></div><button class="button quiet" on:click=move |_|load()>"刷新"</button></div><div class="panel-body">
+            <div class="form-grid"><div class="field"><label for="policy-kind">"策略类型"</label><select id="policy-kind" prop:value=move||kind.get() on:change=move|e|kind.set(event_target_value(&e))>{haopaper_domain::POLICY_KINDS.into_iter().map(|kind|view!{<option value=kind>{kind}</option>}).collect_view()}</select></div><div class="field"><label for="policy-name">"变体名称"</label><input id="policy-name" prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e)) placeholder="例如：theory prompt v2"/></div></div>
+            <div class="field"><label for="policy-content">"内容"</label><textarea id="policy-content" rows="6" prop:value=move||content.get() on:input=move|e|content.set(event_target_value(&e)) placeholder="完整 prompt / 配置 / 代码片段"/></div>
+            <div class="field"><label for="policy-baseline">"对照基线（可选）"</label><input id="policy-baseline" prop:value=move||baseline.get() on:input=move|e|baseline.set(event_target_value(&e)) placeholder="v0.1.0 或 baseline run id"/></div>
+            <button class="button primary mt-16" on:click=create><Icon name="plus"/>"保存草稿"</button>
+        </div></section>
+        <section class="panel"><div class="panel-top"><h2>"变体"</h2><span class="small muted">{move||format!("{} 个",policies.get().len())}</span></div><div class="panel-body">
+            <Show when=move||policies.get().is_empty() fallback=||view!{}><p class="muted">"还没有策略变体。先保存草稿，再用 eval 结果评估。"</p></Show>
+            <For each=move || policies.get() key=|policy| policy.id.clone() children=move |policy| {
+                let policy_id=policy.id.clone();
+                let evaluate={let policy_id=policy_id.clone();move |_|{let Some(raw)=web_sys::window().and_then(|w|w.prompt_with_message("评测结果 JSON，例如 {\"passed\":true,\"task_success\":0.8}").ok().flatten())else{return;};let Ok(metrics)=serde_json::from_str::<Value>(&raw)else{ui.error.set("评测结果不是有效 JSON".into());return;};let policy_id=policy_id.clone();spawn_local(async move{match api::rpc::<PolicyVariant>(Command::EvaluatePolicy{policy_id,metrics}).await{Ok(_)=>{ui.notice.set("评测结果已保存".into());load();},Err(e)=>ui.error.set(e)}});}};
+                let promote={let policy_id=policy_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("晋升理由").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let policy_id=policy_id.clone();spawn_local(async move{match api::rpc::<PolicyVariant>(Command::PromotePolicy{policy_id,reason}).await{Ok(_)=>{ui.notice.set("策略已晋升".into());load();},Err(e)=>ui.error.set(e)}});}};
+                let rollback={let policy_id=policy_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("回滚理由").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let policy_id=policy_id.clone();spawn_local(async move{match api::rpc::<PolicyVariant>(Command::RollbackPolicy{policy_id,reason}).await{Ok(_)=>{ui.notice.set("策略已回滚".into());load();},Err(e)=>ui.error.set(e)}});}};
+                let status_class=if matches!(policy.status,PolicyStatus::Promoted){"tag"}else if matches!(policy.status,PolicyStatus::RolledBack){"tag red"}else{"tag neutral"};
+                let can_promote=matches!(policy.status,PolicyStatus::Evaluated);
+                let can_rollback=matches!(policy.status,PolicyStatus::Promoted);
+                view!{<div class="file-row"><Icon name="policy"/><div><div class="button-row"><strong>{policy.name.clone()}</strong><span class=status_class>{policy.status.label()}</span><span class="tag neutral">{policy.kind.clone()}</span>{policy.baseline.clone().map(|b|view!{<span class="small muted">{format!("基线 {b}")}</span>})}</div><p class="small muted preserve-lines">{policy.content.chars().take(240).collect::<String>()}</p><p class="small muted">{format!("评测：{} · 更新 {}",serde_json::to_string(&policy.metrics).unwrap_or_default(),policy.updated_at)}</p><p class="small muted preserve-lines">{policy.notes.clone()}</p></div><div class="button-row"><button class="button quiet" on:click=evaluate>"记录评测"</button>{if can_promote{view!{<button class="button quiet" on:click=promote>"晋升"</button>}.into_any()}else{view!{}.into_any()}}{if can_rollback{view!{<button class="button quiet" on:click=rollback>"回滚"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
             }/>
         </div></section>
     </div>}

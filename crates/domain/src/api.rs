@@ -1,5 +1,6 @@
 use crate::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandEnvelope {
@@ -16,6 +17,9 @@ pub enum Command {
         project_id: String,
     },
     BranchTree {
+        project_id: String,
+    },
+    PivotRequests {
         project_id: String,
     },
     CreateBranch {
@@ -156,6 +160,25 @@ pub enum Command {
         artifact_id: String,
         model: String,
         language: String,
+    },
+    Policies,
+    CreatePolicyDraft {
+        kind: String,
+        name: String,
+        content: String,
+        baseline: Option<String>,
+    },
+    EvaluatePolicy {
+        policy_id: String,
+        metrics: Value,
+    },
+    PromotePolicy {
+        policy_id: String,
+        reason: String,
+    },
+    RollbackPolicy {
+        policy_id: String,
+        reason: String,
     },
     SaveSettings {
         settings: Settings,

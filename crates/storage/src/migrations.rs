@@ -18,6 +18,12 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
     if version < 4 {
         tx.execute_batch(include_str!("../migrations/004.sql"))?;
     }
+    if version < 5 {
+        tx.execute_batch(include_str!("../migrations/005.sql"))?;
+    }
+    if version < 6 {
+        tx.execute_batch(include_str!("../migrations/006.sql"))?;
+    }
     tx.commit()?;
     let integrity: String = connection.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if integrity != "ok" || connection.prepare("PRAGMA foreign_key_check")?.exists([])? {

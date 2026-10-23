@@ -640,6 +640,7 @@ mod tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
             }],
             branches: vec![],
+            pivot_decisions: vec![],
             artifacts: vec![],
             tasks: vec![],
             attempts: vec![],

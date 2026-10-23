@@ -197,6 +197,8 @@ impl Engine {
             Command::Workspace
                 | Command::Project { .. }
                 | Command::BranchTree { .. }
+                | Command::PivotRequests { .. }
+                | Command::Policies
                 | Command::Records { .. }
                 | Command::Record { .. }
                 | Command::Messages { .. }
@@ -235,6 +237,27 @@ impl Engine {
             }
             Command::BranchTree { project_id } => {
                 Ok(serde_json::to_value(self.store.branches(&project_id)?)?)
+            }
+            Command::PivotRequests { project_id } => Ok(serde_json::to_value(
+                self.store.pivot_decisions(&project_id)?,
+            )?),
+            Command::Policies => Ok(serde_json::to_value(self.store.policies()?)?),
+            Command::CreatePolicyDraft {
+                kind,
+                name,
+                content,
+                baseline,
+            } => self
+                .store
+                .create_policy_draft(id, &kind, &name, &content, baseline),
+            Command::EvaluatePolicy { policy_id, metrics } => {
+                self.store.evaluate_policy(id, &policy_id, metrics)
+            }
+            Command::PromotePolicy { policy_id, reason } => {
+                self.store.promote_policy(id, &policy_id, &reason)
+            }
+            Command::RollbackPolicy { policy_id, reason } => {
+                self.store.rollback_policy(id, &policy_id, &reason)
             }
             Command::CreateBranch {
                 project_id,

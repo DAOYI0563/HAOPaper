@@ -3,6 +3,7 @@ mod backup;
 mod browser;
 mod config;
 mod integrity;
+mod policy;
 mod research;
 mod science;
 mod simulation;
@@ -12,12 +13,13 @@ pub use backup::*;
 pub use browser::*;
 pub use config::*;
 pub use integrity::*;
+pub use policy::*;
 pub use research::*;
 pub use science::*;
 pub use simulation::*;
 
 pub const CONTRACT_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 6;
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

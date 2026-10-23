@@ -20,6 +20,15 @@ impl Store {
         )
     }
 
+    pub fn pivot_decisions(&self, project: &str) -> Result<Vec<PivotDecision>> {
+        let conn = self.lock()?;
+        read_many(
+            &conn,
+            "SELECT data FROM pivot_decisions WHERE project_id=?1 ORDER BY created_at,id",
+            [project],
+        )
+    }
+
     pub fn create_branch(
         &self,
         request: &str,
@@ -219,6 +228,46 @@ impl Store {
                     json(&branch)?
                 ],
             )?;
+            if matches!(branch.status, BranchStatus::Merged | BranchStatus::Pruned) {
+                let at = now();
+                let decision = PivotDecision {
+                    id: new_id(),
+                    project_id: project.into(),
+                    kind: if branch.status == BranchStatus::Merged {
+                        "merge_branch"
+                    } else {
+                        "prune_branch"
+                    }
+                    .into(),
+                    target_id: Some(branch.id.clone()),
+                    choice: branch.status.label().into(),
+                    reason: reason.unwrap_or_default().into(),
+                    status: "approved".into(),
+                    actor: "local_user".into(),
+                    created_at: at.clone(),
+                    decided_at: Some(at),
+                };
+                tx.execute(
+                    "INSERT INTO pivot_decisions VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        decision.id,
+                        decision.project_id,
+                        decision.kind,
+                        decision.target_id,
+                        decision.status,
+                        decision.created_at,
+                        decision.decided_at,
+                        json(&decision)?
+                    ],
+                )?;
+                event(
+                    tx,
+                    Some(project),
+                    "pivot_decided",
+                    &decision.id,
+                    &value!({"kind": decision.kind, "target": decision.target_id, "reason": decision.reason}),
+                )?;
+            }
             event(
                 tx,
                 Some(project),

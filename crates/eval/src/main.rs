@@ -240,6 +240,7 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "artifact-reproducibility" => artifact_reproducibility(),
         "run-control" => run_control().await,
         "branch-decisions" => branch_decisions().await,
+        "policy-lifecycle" => policy_lifecycle().await,
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -650,6 +651,98 @@ fn artifact_export() -> Result<Vec<CheckResult>> {
     ])
 }
 
+async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
+    let (engine, _directory) = new_engine().await?;
+    let first = dispatch(
+        &engine,
+        Command::CreatePolicyDraft {
+            kind: "theory_prompt".into(),
+            name: "v1".into(),
+            content: "prompt v1".into(),
+            baseline: Some("v0.1.0".into()),
+        },
+    )
+    .await?;
+    let first_id = first["id"].as_str().context("策略缺少 id")?.to_owned();
+    let evaluated = dispatch(
+        &engine,
+        Command::EvaluatePolicy {
+            policy_id: first_id.clone(),
+            metrics: json!({"passed": true, "task_success": 0.8}),
+        },
+    )
+    .await?;
+    let promoted = dispatch(
+        &engine,
+        Command::PromotePolicy {
+            policy_id: first_id.clone(),
+            reason: "baseline improvement".into(),
+        },
+    )
+    .await?;
+    let second = dispatch(
+        &engine,
+        Command::CreatePolicyDraft {
+            kind: "theory_prompt".into(),
+            name: "v2".into(),
+            content: "prompt v2".into(),
+            baseline: Some("v1".into()),
+        },
+    )
+    .await?;
+    let second_id = second["id"].as_str().context("策略缺少 id")?.to_owned();
+    dispatch(
+        &engine,
+        Command::EvaluatePolicy {
+            policy_id: second_id.clone(),
+            metrics: json!({"passed": true, "task_success": 0.9}),
+        },
+    )
+    .await?;
+    let second_promoted = dispatch(
+        &engine,
+        Command::PromotePolicy {
+            policy_id: second_id.clone(),
+            reason: "higher task success".into(),
+        },
+    )
+    .await?;
+    let rolled_back = dispatch(
+        &engine,
+        Command::RollbackPolicy {
+            policy_id: second_id,
+            reason: "regression on citation validity".into(),
+        },
+    )
+    .await?;
+    let policies = dispatch(&engine, Command::Policies).await?;
+    let first_after = policies
+        .as_array()
+        .and_then(|items| items.iter().find(|policy| policy["id"] == first_id))
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(vec![
+        CheckResult {
+            name: "draft_evaluated".into(),
+            passed: first["status"] == "draft" && evaluated["status"] == "evaluated",
+            detail: format!("first={first} evaluated={evaluated}"),
+        },
+        CheckResult {
+            name: "promotion_supersedes".into(),
+            passed: promoted["status"] == "promoted"
+                && second_promoted["status"] == "promoted"
+                && first_after["status"] == "superseded",
+            detail: format!("first_after={first_after} second={second_promoted}"),
+        },
+        CheckResult {
+            name: "rollback_persisted".into(),
+            passed: rolled_back["status"] == "rolled_back"
+                && rolled_back["notes"] == "regression on citation validity",
+            detail: format!("{rolled_back}"),
+        },
+    ])
+}
+
 async fn branch_decisions() -> Result<Vec<CheckResult>> {
     let (engine, _directory) = new_engine().await?;
     let project_id = create_project(&engine, "评测项目 · 分支决策", "验证分支状态机。").await?;
@@ -730,6 +823,16 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
     )
     .await?;
     let snapshot = dispatch(&engine, Command::Project { project_id }).await?;
+    let decisions = dispatch(
+        &engine,
+        Command::PivotRequests {
+            project_id: snapshot["project"]["id"]
+                .as_str()
+                .context("项目缺少 id")?
+                .to_owned(),
+        },
+    )
+    .await?;
     Ok(vec![
         CheckResult {
             name: "root_and_children".into(),
@@ -749,6 +852,21 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
             name: "merge_keeps_reason".into(),
             passed: merged["status"] == "merged" && merged["merge_reason"] == "留出指标超过主线",
             detail: format!("{merged}"),
+        },
+        CheckResult {
+            name: "decisions_persisted".into(),
+            passed: snapshot["pivot_decisions"]
+                .as_array()
+                .is_some_and(|items| items.len() == 2)
+                && decisions.as_array().is_some_and(|items| {
+                    items.len() == 2
+                        && items.iter().any(|item| item["kind"] == "merge_branch")
+                        && items.iter().any(|item| item["kind"] == "prune_branch")
+                }),
+            detail: format!(
+                "snapshot={} decisions={decisions}",
+                snapshot["pivot_decisions"]
+            ),
         },
     ])
 }
@@ -953,6 +1071,7 @@ fn fixture_archive(records: Vec<Record>) -> ResearchArchive {
         },
         records,
         branches: vec![],
+        pivot_decisions: vec![],
         artifacts: vec![],
         tasks: vec![],
         attempts: vec![],

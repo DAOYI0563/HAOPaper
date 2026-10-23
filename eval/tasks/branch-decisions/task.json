@@ -6,6 +6,6 @@
   "goal": "创建两个假设分支，一个剪枝、一个合并，确认状态、理由和树快照完整保留。",
   "mode": "mock",
   "time_limit_seconds": 30,
-  "checks": ["root_and_children", "prune_keeps_reason", "merge_keeps_reason"],
+  "checks": ["root_and_children", "prune_keeps_reason", "merge_keeps_reason", "decisions_persisted"],
   "rubric": "rubric.md"
 }
