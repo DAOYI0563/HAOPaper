@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: Format, lint and test (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness
+      - name: Test
+        run: |
+          cargo test --locked --no-fail-fast \
+            -p haopaper-domain \
+            -p haopaper-storage \
+            -p haopaper-model-gateway \
+            -p haopaper-judgment \
+            -p haopaper-orchestrator \
+            -p haopaper-literature \
+            -p haopaper-compute \
+            -p haopaper-report \
+            -p haopaper-browser-host
+
+  windows:
+    name: Compile platform crates (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Cargo check
+        run: |
+          cargo check --locked `
+            -p haopaper-domain `
+            -p haopaper-storage `
+            -p haopaper-model-gateway `
+            -p haopaper-judgment `
+            -p haopaper-orchestrator `
+            -p haopaper-literature `
+            -p haopaper-compute `
+            -p haopaper-report `
+            -p haopaper-browser-host

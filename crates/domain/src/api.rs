@@ -1,0 +1,190 @@
+use crate::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandEnvelope {
+    pub version: u32,
+    pub request_id: String,
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+pub enum Command {
+    Workspace,
+    Project {
+        project_id: String,
+    },
+    CreateProject {
+        title: String,
+        brief: String,
+    },
+    ArchiveProject {
+        project_id: String,
+        archived: bool,
+    },
+    ControlRun {
+        project_id: String,
+        action: RunControl,
+    },
+    AcknowledgeResearchUnknown {
+        project_id: String,
+    },
+    SendMessage {
+        project_id: String,
+        content: String,
+        stage: Option<Stage>,
+        attachments: Vec<ObjectRef>,
+    },
+    ReviseBrief {
+        project_id: String,
+        brief: String,
+        reason: String,
+    },
+    RecheckStage {
+        project_id: String,
+        stage: Stage,
+        reason: String,
+    },
+    ResolveScopeChange {
+        project_id: String,
+        proposal: ObjectRef,
+        accept: bool,
+        reason: String,
+    },
+    Records {
+        project_id: String,
+        kind: Option<String>,
+        query: String,
+        offset: u32,
+        limit: u32,
+    },
+    Record {
+        project_id: String,
+        reference: ObjectRef,
+    },
+    Messages {
+        project_id: String,
+        offset: u32,
+        limit: u32,
+    },
+    ReadSettings,
+    BrowserStatus,
+    SetupBrowser,
+    BrowserAction {
+        project_id: String,
+        scope_id: Option<String>,
+        action: BrowserAction,
+    },
+    BrowserActions {
+        project_id: String,
+    },
+    BrowserActionDetail {
+        project_id: String,
+        action_id: String,
+    },
+    Backups {
+        project_id: String,
+    },
+    BackupProject {
+        project_id: String,
+        destination: Option<String>,
+        handoff: bool,
+    },
+    ControlBackup {
+        backup_id: String,
+        action: String,
+    },
+    ExportBackup {
+        backup_id: String,
+        destination: String,
+    },
+    RestoreProject {
+        path: String,
+    },
+    RecoveryState {
+        project_id: String,
+    },
+    ImportRecoverySettings {
+        project_id: String,
+    },
+    ActivateRecovery {
+        project_id: String,
+        source_stopped: bool,
+    },
+    ExportProject {
+        project_id: String,
+        destination: Option<String>,
+    },
+    TestCompute {
+        target_id: String,
+    },
+    ProbeHostKey {
+        target_id: String,
+    },
+    SearchPapers {
+        project_id: String,
+        query: String,
+        sources: Vec<String>,
+    },
+    ParsePaper {
+        project_id: String,
+        artifact_id: String,
+        model: String,
+        language: String,
+    },
+    SaveSettings {
+        settings: Settings,
+    },
+    SaveSecret {
+        reference: String,
+        secret: String,
+    },
+    SecretStatus {
+        reference: String,
+    },
+    TestModel {
+        model: ModelRef,
+    },
+    TestJudgment {
+        provider_id: String,
+    },
+    DiscoverJudgmentModels {
+        provider_id: String,
+    },
+    RankLiterature {
+        project_id: String,
+        references: Vec<ObjectRef>,
+    },
+    ProbeModel {
+        model: ModelRef,
+        capability: String,
+    },
+    DiscoverModels {
+        provider_id: String,
+    },
+    ImportPapers {
+        project_id: String,
+        paths: Vec<String>,
+    },
+    AcquirePaper {
+        project_id: String,
+        reference: ObjectRef,
+    },
+    ReadArtifact {
+        project_id: String,
+        artifact_id: String,
+    },
+    Events {
+        after: i64,
+        project_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandReceipt {
+    pub request_id: String,
+    pub state: String,
+    pub message: String,
+    pub object_id: Option<String>,
+}

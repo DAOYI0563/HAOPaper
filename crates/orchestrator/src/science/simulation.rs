@@ -1,0 +1,817 @@
+use super::*;
+use crate::parsing::UnknownExternalOutcome;
+use haopaper_compute::environment::PreparedEnvironment;
+use serde::{Deserialize, Serialize};
+use std::{path::Path, sync::Arc};
+
+#[derive(Serialize, Deserialize)]
+struct ComputeReceipt {
+    service: String,
+    manifest: SimulationManifest,
+    target: ComputeTarget,
+    code_directory: String,
+}
+
+impl Engine {
+    pub(super) async fn simulation_design_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let settings = self.execution_settings(task, attempt)?;
+        let target = settings
+            .compute_targets
+            .iter()
+            .find(|t| Some(&t.id) == settings.default_compute_target.as_ref())
+            .context("请设置固定 Linux 计算目标")?;
+        let profile = target
+            .runtime_profiles
+            .iter()
+            .find(|r| r.language == settings.default_language)
+            .context("计算目标尚未配置所选语言的运行环境")?;
+        let ssh = self.connect_compute(target, &settings).await?;
+        let health = ssh.health().await?;
+        let detected = ssh.inspect_runtime(profile).await?;
+        ssh.close().await?;
+        let theory = self.stage_one(task, "theory_package")?;
+        let experiment = self.stage_one(task, "experiment_claim_map")?;
+        let reply:ScienceReply<SimulationPlan>=self.science_json(task,attempt,Some("experiment"),
+            "将主张—实验合同组织成可执行仿真设计。输出 {\"theory_ref\":{id,revision},\"experiment_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"language\":所选语言,\"target_id\":所选目标,\"runtime_profile_id\":所选运行环境,\"parameter_space\":对象,\"seeds\":[非负整数],\"experiments\":[实验合同中的实验 id],\"metrics\":[{\"name\":字符串,\"unit\":字符串,\"definition\":字符串,\"direction\":\"minimize|maximize|none\"}],\"expected_outputs\":[\"result.json\",其他必要输出相对路径],\"dependencies\":[Python 包规格字符串],\"required_toolboxes\":[MATLAB 工具箱名称]}。保留原有指标、强基线及随机性检查，不引入凭据或绝对数据路径。探索所得主张保留后续验证需求。",
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"target_id":target.id,"runtime":detected,"resource_status":health}),&BTreeSet::new(),usage).await?;
+        let plan = reply.value;
+        if plan.theory_ref != reference(&theory)
+            || plan.experiment_ref != reference(&experiment)
+            || plan.target_id != target.id
+            || plan.runtime_profile_id != profile.id
+            || plan.language != profile.language
+        {
+            bail!("仿真设计未遵守所选理论、实验或计算环境");
+        }
+        let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
+        if plan.purpose != design.purpose
+            || plan.seeds.is_empty()
+            || plan.metrics.is_empty()
+            || plan
+                .experiments
+                .iter()
+                .any(|id| !design.experiments.iter().any(|e| e.id == *id))
+        {
+            bail!("仿真设计修改了实验目的或引用了不存在的实验");
+        }
+        for file in &plan.expected_outputs {
+            relative_path(file)?;
+        }
+        let record = self.science_record(
+            task,
+            attempt,
+            "simulation_plan",
+            "仿真设计与目标环境",
+            json!({"plan":plan,"runtime":detected,"health":health}),
+            EvidenceKind::Hypothesis,
+            vec![reference(&theory), reference(&experiment), reply.trace],
+        )?;
+        let refs = vec![reference(&record)];
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![record],
+            Stage::SimulationImplementation,
+            "仿真目的、指标、随机数与执行目标已明确，正式环境将在代码依赖确定后冻结",
+            refs,
+            &reply.identity,
+            usage,
+        )
+    }
+
+    pub(super) async fn simulation_code_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let plan_record = self.stage_one(task, "simulation_plan")?;
+        let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
+        let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
+        let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
+        let reply:ScienceReply<SimulationCode>=self.science_json(task,attempt,None,include_str!("../../../../resources/prompts/simulation.txt"),
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"simulation_plan":plan,"revision_reason":self.store.run(&task.run_id)?.reason}),&BTreeSet::new(),usage).await?;
+        let mut code = reply.value;
+        code.validate()?;
+        if code.language != plan.language {
+            bail!("生成代码与项目指定语言不一致");
+        }
+        let mut refs = self.validate_model_refs(task, &code)?;
+        for baseline in &mut code.baseline_implementations {
+            baseline.execution_state = "not_run".into();
+            baseline.reproduction_state = "not_checked".into();
+            if baseline.source_kind != "paper_reimplementation" {
+                bail!(
+                    "作者或第三方代码必须先核对来源并获取原始版本，不能只凭生成模型声称已采用作者实现"
+                );
+            }
+        }
+        let directory = self
+            .store
+            .project_directory(&task.project_id)?
+            .join("runs")
+            .join(&task.run_id)
+            .join("simulation")
+            .join(&attempt.id)
+            .join("code");
+        tokio::fs::create_dir_all(&directory).await?;
+        for file in &code.files {
+            relative_path(&file.path)?;
+            let path = directory.join(&file.path);
+            tokio::fs::create_dir_all(path.parent().context("代码目录无效")?).await?;
+            tokio::fs::write(path, &file.content).await?;
+        }
+        let store = Arc::clone(&self.store);
+        let task_owned = task.clone();
+        let attempt_id = attempt.id.clone();
+        let artifacts = tokio::task::spawn_blocking(move || {
+            store.register_bundle(
+                &task_owned.project_id,
+                &task_owned.run_id,
+                task_owned.research_revision,
+                &attempt_id,
+                "simulation_code",
+                &directory,
+            )
+        })
+        .await??;
+        refs.extend(artifacts.iter().map(|a| ObjectRef {
+            id: a.id.clone(),
+            revision: a.revision,
+        }));
+        refs.extend([reference(&plan_record), reply.trace.clone()]);
+        let record=self.science_record(task,attempt,"simulation_code","仿真源码、基线与自检入口",json!({"code":code,"artifacts":artifacts,"plan_ref":reference(&plan_record),"generator_model":reply.identity,"execution_state":"not_run"}),EvidenceKind::Hypothesis,refs)?;
+        let mut records = vec![];
+        for baseline in &code.baseline_implementations {
+            records.push(self.science_record(
+                task,
+                attempt,
+                "baseline_implementation",
+                &baseline.id,
+                baseline,
+                EvidenceKind::Inference,
+                vec![baseline.paper_ref.clone(), reply.trace.clone()],
+            )?);
+        }
+        let gate = vec![reference(&record)];
+        records.push(record);
+        self.finish_science_stage(
+            task,
+            attempt,
+            records,
+            Stage::SimulationExecution,
+            "代码与配置已保存；可执行性、smoke 和结果复现分别等待真实运行",
+            gate,
+            &reply.identity,
+            usage,
+        )
+    }
+
+    pub(super) async fn simulation_execute_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let settings = self.execution_settings(task, attempt)?;
+        let original = self.store.attempt(&attempt.id)?;
+        let mut receipt = if let Some(external) = original.external_id {
+            serde_json::from_str::<ComputeReceipt>(&external)?
+        } else {
+            self.prepare_simulation(task, attempt, &settings).await?
+        };
+        if self.store.recovery_state(&task.project_id)?.is_some() {
+            receipt.target =
+                crate::recovery::bind_target(&receipt.target, &self.store.settings()?)?;
+            let code_record = self
+                .store
+                .record(&task.project_id, &receipt.manifest.code_ref)?;
+            let artifacts: Vec<Artifact> =
+                serde_json::from_value(code_record.body["artifacts"].clone())?;
+            let entry = artifacts
+                .iter()
+                .find(|a| a.original_name == receipt.manifest.entrypoint)
+                .context("恢复后的代码入口材料缺失")?;
+            let mut directory = self.store.artifact_path(&task.project_id, &entry.id)?;
+            for _ in Path::new(&receipt.manifest.entrypoint).components() {
+                directory.pop();
+            }
+            receipt.code_directory = directory.to_string_lossy().into();
+        }
+        let manifest = &receipt.manifest;
+        let run = self.store.run(&task.run_id)?;
+        let owner = JobOwner {
+            run_id: run.id,
+            instance_id: run.owner_id,
+            generation: run.owner_generation,
+        };
+        let mut ssh = self
+            .connect_compute(&receipt.target, &settings)
+            .await
+            .map_err(|e| UnknownExternalOutcome(format!("远程运行连接待恢复：{e}")))?;
+        // A previous exit may have happened between receipt publication and input upload.
+        // Immutable uploads reconcile the same files and never dispatch a second job.
+        ssh.freeze_simulation_with_owner(manifest, &Path::new(&receipt.code_directory), &owner)
+            .await?;
+        // Existing remote job identities are always queried before any possible submission.
+        let mut receipts = BTreeMap::<String, JobReceipt>::new();
+        let mut collected = BTreeSet::new();
+        let existing =
+            self.store
+                .latest_attempt_records(&task.project_id, &attempt.id, "simulation_shard")?;
+        for r in existing {
+            if let Ok(job) = serde_json::from_value::<JobReceipt>(r.body["receipt"].clone()) {
+                collected.insert(job.shard_id.clone());
+                receipts.insert(job.shard_id.clone(), job);
+            }
+        }
+        loop {
+            if self.is_stopping() {
+                return Err(
+                    UnknownExternalOutcome("客户端退出，远程分片按原配置继续运行".into()).into(),
+                );
+            }
+            let run = self.store.run(&task.run_id)?;
+            let cancelled = matches!(
+                run.status,
+                RunStatus::CancelRequested | RunStatus::Cancelled
+            );
+            let stale = run.research_revision != task.research_revision;
+            let unit_passed = manifest
+                .shards
+                .iter()
+                .filter(|s| s.experiment_id == "unit_tests")
+                .all(|s| {
+                    receipts
+                        .get(&s.id)
+                        .is_some_and(|r| r.state == JobStatus::Succeeded)
+                });
+            let smoke_passed = manifest
+                .shards
+                .iter()
+                .filter(|s| s.experiment_id == "smoke")
+                .all(|s| {
+                    receipts
+                        .get(&s.id)
+                        .is_some_and(|r| r.state == JobStatus::Succeeded)
+                });
+            for shard in &manifest.shards {
+                if receipts.get(&shard.id).is_some_and(|r| {
+                    matches!(
+                        r.state,
+                        JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+                    )
+                }) {
+                    continue;
+                }
+                let state = self.store.remote_job_state(&shard.id)?;
+                if state.is_none() {
+                    if cancelled || stale || run.status != RunStatus::Running {
+                        continue;
+                    }
+                    if shard.experiment_id == "smoke" && !unit_passed {
+                        continue;
+                    }
+                    if !["unit_tests", "smoke"].contains(&shard.experiment_id.as_str())
+                        && (!unit_passed || !smoke_passed)
+                    {
+                        continue;
+                    }
+                    let health = ssh.health().await?;
+                    if health
+                        .memory_available_mb
+                        .is_some_and(|mb| mb < manifest.memory_mb * 2)
+                        || health.cpu_count < manifest.cpu
+                    {
+                        continue;
+                    }
+                    if !self.store.reserve_remote_job(
+                        manifest,
+                        shard,
+                        &receipt.target,
+                        self.store.settings()?.max_remote_jobs,
+                    )? {
+                        continue;
+                    }
+                    match ssh.submit_shard_with_owner(manifest, shard, &owner).await {
+                        Ok(job) => {
+                            self.store.save_remote_receipt(&job)?;
+                            receipts.insert(shard.id.clone(), job);
+                        }
+                        Err(_) => { /* A missing submit response is reconciled under the same identity below. */
+                        }
+                    }
+                }
+                let job = match ssh.query_shard(manifest, shard).await {
+                    Ok(job) => job,
+                    Err(error) => {
+                        let _=self.updates.send(json!({"type":"service_wait","project_id":task.project_id,"message":format!("远程作业暂时无法核对，保留原任务：{error}")}));
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        ssh = self
+                            .connect_compute(&receipt.target, &settings)
+                            .await
+                            .map_err(|e| {
+                                UnknownExternalOutcome(format!("远程连接仍不可用：{e}"))
+                            })?;
+                        continue;
+                    }
+                };
+                if job.state == JobStatus::Unknown {
+                    self.store.save_remote_receipt(&job)?;
+                    return Err(UnknownExternalOutcome(
+                        job.error
+                            .clone()
+                            .unwrap_or_else(|| "远程分片状态未知".into()),
+                    )
+                    .into());
+                }
+                if cancelled
+                    && matches!(
+                        job.state,
+                        JobStatus::Running | JobStatus::Queued | JobStatus::Submitted
+                    )
+                {
+                    ssh.cancel_shard(
+                        manifest,
+                        shard,
+                        &JobOwner {
+                            run_id: run.id.clone(),
+                            instance_id: run.owner_id.clone(),
+                            generation: run.owner_generation,
+                        },
+                    )
+                    .await?;
+                }
+                if receipts.get(&shard.id).is_none_or(|old| {
+                    old.state != job.state || job.elapsed_seconds - old.elapsed_seconds >= 10.0
+                }) {
+                    self.store.save_remote_receipt(&job)?;
+                }
+                receipts.insert(shard.id.clone(), job.clone());
+                if matches!(
+                    job.state,
+                    JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+                ) && !collected.contains(&shard.id)
+                {
+                    let destination = self
+                        .store
+                        .project_directory(&task.project_id)?
+                        .join("runs")
+                        .join(&task.run_id)
+                        .join("results")
+                        .join(&attempt.id)
+                        .join(&shard.id);
+                    let result = ssh
+                        .collect_shard(manifest, shard, &job, &destination)
+                        .await?;
+                    let store = Arc::clone(&self.store);
+                    let project = task.project_id.clone();
+                    let run_id = task.run_id.clone();
+                    let revision = task.research_revision;
+                    let attempt_id = attempt.id.clone();
+                    let artifacts = tokio::task::spawn_blocking(move || {
+                        store.register_bundle(
+                            &project,
+                            &run_id,
+                            revision,
+                            &attempt_id,
+                            "simulation_result",
+                            &destination,
+                        )
+                    })
+                    .await??;
+                    let record=self.science_record(task,attempt,"simulation_shard",&format!("{} · 分片 {}",shard.experiment_id,shard.id),json!({"manifest_id":manifest.id,"receipt":job,"result":result,"artifacts":artifacts,"experiment_purpose":manifest.purpose,"theory_ref":manifest.theory_ref}),EvidenceKind::Simulation,artifacts.iter().map(|a|ObjectRef{id:a.id.clone(),revision:a.revision}).chain([manifest.theory_ref.clone(),manifest.code_ref.clone()]).collect())?;
+                    self.store.insert_record(&record)?;
+                    collected.insert(shard.id.clone());
+                    usage.remote_jobs += 1;
+                    usage.compute_seconds += job.elapsed_seconds;
+                }
+            }
+            self.store
+                .resume_after_compute_reconciliation(&task.run_id)?;
+            let active = receipts.values().any(|r| {
+                matches!(
+                    r.state,
+                    JobStatus::Running
+                        | JobStatus::Queued
+                        | JobStatus::Submitted
+                        | JobStatus::Unknown
+                )
+            });
+            if cancelled && !active {
+                bail!("用户已取消，已取得的原始结果与作业回执继续保留");
+            }
+            if stale && !active {
+                bail!("研究条件已更新，旧 Manifest 的已执行结果已归档，未派发分片不再执行");
+            }
+            if receipts
+                .values()
+                .any(|r| matches!(r.state, JobStatus::Failed | JobStatus::Cancelled))
+                && !active
+            {
+                let reason = receipts
+                    .values()
+                    .filter(|r| r.state != JobStatus::Succeeded)
+                    .map(|r| {
+                        format!(
+                            "{}: {}",
+                            r.shard_id,
+                            r.error.as_deref().unwrap_or("执行失败")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("；");
+                let failure=self.science_record(task,attempt,"failure_report","仿真执行失败及原始记录",json!({"manifest_id":manifest.id,"reason":reason,"receipts":receipts,"scientific_rejection":false}),EvidenceKind::Simulation,vec![manifest.code_ref.clone()])?;
+                self.store.insert_record(&failure)?;
+                let mut reuse = simulation_reuse(true);
+                reuse.extend(["experiment_claim_map", "simulation_plan"].map(Into::into));
+                self.store.revise_route(
+                    task,
+                    attempt,
+                    Stage::SimulationImplementation,
+                    &format!("仿真实现需修复，失败不构成科研结论：{reason}"),
+                    &[reference(&failure)],
+                    &reuse,
+                    usage.clone(),
+                )?;
+                return Ok(());
+            }
+            if collected.len() == manifest.shards.len() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        ssh.close().await?;
+        let shards =
+            self.store
+                .latest_attempt_records(&task.project_id, &attempt.id, "simulation_shard")?;
+        let summary=self.science_record(task,attempt,"simulation_result","完整仿真分片与结果索引",json!({"manifest":manifest,"shards":shards.iter().map(reference).collect::<Vec<_>>(),"smoke_passed":true,"unit_tests_passed":true,"review_state":"unreviewed","raw_results_preserved":true}),EvidenceKind::Simulation,shards.iter().map(reference).collect())?;
+        let refs = vec![reference(&summary)];
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![summary],
+            Stage::SimulationReview,
+            "单元入口、smoke 与完整分片均有实际回执，原始数据已取回且版本归属核对通过",
+            refs,
+            "job runner + result schema",
+            usage,
+        )
+    }
+
+    async fn prepare_simulation(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        settings: &Settings,
+    ) -> Result<ComputeReceipt> {
+        let code_record = self.stage_one(task, "simulation_code")?;
+        let code: SimulationCode = serde_json::from_value(code_record.body["code"].clone())?;
+        code.validate()?;
+        let plan_record = self.stage_one(task, "simulation_plan")?;
+        let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
+        let target = settings
+            .compute_targets
+            .iter()
+            .find(|t| t.id == plan.target_id)
+            .context("Manifest 目标配置不存在")?
+            .clone();
+        let profile = target
+            .runtime_profiles
+            .iter()
+            .find(|r| r.id == plan.runtime_profile_id)
+            .context("Manifest 运行环境不存在")?;
+        let ssh = self.connect_compute(&target, settings).await?;
+        let health = ssh.health().await?;
+        if health.architecture != "x86_64" {
+            bail!("当前附带的 Linux JobRunner 适配 x86_64，请配置受支持目标");
+        }
+        let runner = self
+            .runner_binary
+            .lock()
+            .map_err(|_| anyhow::anyhow!("JobRunner 路径状态异常"))?
+            .clone()
+            .context("安装资源中缺少 Linux JobRunner")?;
+        ssh.deploy_runner(&runner).await?;
+        let environment_id = new_id();
+        let prepared: PreparedEnvironment = ssh
+            .prepare_environment(&task.run_id, &environment_id, profile, &code.dependencies)
+            .await?;
+        let environment = self.science_record(
+            task,
+            attempt,
+            "environment_setup",
+            "用户级仿真环境准备",
+            &prepared,
+            EvidenceKind::Inference,
+            vec![reference(&code_record)],
+        )?;
+        self.store.insert_record(&environment)?;
+        let code_artifacts: Vec<Artifact> =
+            serde_json::from_value(code_record.body["artifacts"].clone())?;
+        let entry = code_artifacts
+            .iter()
+            .find(|a| a.original_name == code.entrypoint)
+            .context("冻结代码缺少入口文件")?;
+        let path = self.store.artifact_path(&task.project_id, &entry.id)?;
+        let mut code_directory = path.clone();
+        for _ in Path::new(&code.entrypoint).components() {
+            code_directory.pop();
+        }
+        let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
+        let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
+        let mut shards = vec![
+            SimulationShard {
+                id: new_id(),
+                seed: plan.seeds[0],
+                parameters: json!({}),
+                experiment_id: "unit_tests".into(),
+                baseline: None,
+            },
+            SimulationShard {
+                id: new_id(),
+                seed: plan.seeds[0],
+                parameters: design.experiments[0].parameters.clone(),
+                experiment_id: "smoke".into(),
+                baseline: None,
+            },
+        ];
+        for experiment in &design.experiments {
+            for seed in &experiment.seeds {
+                shards.push(SimulationShard {
+                    id: new_id(),
+                    seed: *seed,
+                    parameters: experiment.parameters.clone(),
+                    experiment_id: experiment.id.clone(),
+                    baseline: None,
+                });
+            }
+        }
+        let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
+        let theory_data: TheoryPackage = serde_json::from_value(theory.body.clone())?;
+        let run = self.store.run(&task.run_id)?;
+        if settings.git_mode == "auto_checkpoint" {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || {
+                while store.process_checkpoint()? {}
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+        }
+        let git_commit = self
+            .store
+            .checkpoint_for_stage(
+                &task.run_id,
+                task.research_revision,
+                Stage::SimulationImplementation,
+            )?
+            .context("正式仿真前需要保存代码阶段的 Git 快照")?;
+        let manifest = SimulationManifest {
+            contract_version: CONTRACT_VERSION,
+            id: new_id(),
+            project_id: task.project_id.clone(),
+            run_id: task.run_id.clone(),
+            attempt_id: attempt.id.clone(),
+            research_revision: task.research_revision,
+            theory_ref: plan.theory_ref,
+            experiment_ref: plan.experiment_ref,
+            code_ref: reference(&code_record),
+            git_commit: Some(git_commit),
+            purpose: plan.purpose,
+            proof_obligation_refs: theory_data
+                .claims
+                .iter()
+                .flat_map(|c| c.proof_obligations.iter().map(|p| format!("{}: {p}", c.id)))
+                .collect(),
+            language: code.language,
+            target_id: target.id.clone(),
+            runtime_profile_id: profile.id.clone(),
+            runtime_version: prepared.profile.version.clone().context("运行时版本缺失")?,
+            executable: prepared.profile.executable,
+            uv_executable: profile.uv_executable.clone(),
+            environment_directory: prepared.setup_directory,
+            environment_setup_revision: profile.revision,
+            dependencies: code.dependencies,
+            dependency_snapshot: prepared.dependency_snapshot,
+            required_toolboxes: code.required_toolboxes,
+            entrypoint: code.entrypoint,
+            test_entrypoint: code.test_entrypoint,
+            parameter_space: plan.parameter_space,
+            seeds: plan.seeds,
+            baseline_implementations: code.baseline_implementations,
+            shards,
+            metrics: plan.metrics,
+            cpu: target.cpus_per_job as u32,
+            memory_mb: target.memory_mb,
+            gpu_devices: vec![],
+            expected_outputs: plan.expected_outputs,
+            operation_timeout_seconds: 45,
+            heartbeat_seconds: 3,
+            result_schema: 1,
+            owner: JobOwner {
+                run_id: run.id,
+                instance_id: run.owner_id,
+                generation: run.owner_generation,
+            },
+        };
+        manifest.validate()?;
+        let receipt = ComputeReceipt {
+            service: "compute".into(),
+            manifest: manifest.clone(),
+            target,
+            code_directory: code_directory.to_string_lossy().into(),
+        };
+        let artifact = self.store.write_artifact(
+            &task.project_id,
+            Some(&task.run_id),
+            task.research_revision,
+            "simulation_manifest",
+            "manifest.json",
+            "application/json",
+            &serde_json::to_vec_pretty(&manifest)?,
+            Some(&attempt.id),
+        )?;
+        let record = self.science_record(
+            task,
+            attempt,
+            "simulation_manifest",
+            "冻结仿真合同",
+            &manifest,
+            EvidenceKind::Hypothesis,
+            vec![
+                reference(&environment),
+                reference(&plan_record),
+                reference(&code_record),
+                ObjectRef {
+                    id: artifact.id,
+                    revision: artifact.revision,
+                },
+            ],
+        )?;
+        self.store.insert_record(&record)?;
+        self.store
+            .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+        ssh.freeze_simulation(&manifest, &code_directory).await?;
+        ssh.close().await?;
+        Ok(receipt)
+    }
+
+    pub(super) async fn simulation_review_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        #[derive(Serialize, Deserialize)]
+        struct Review {
+            theory_ref: ObjectRef,
+            conclusion: String,
+            contradiction: bool,
+            implementation_checked: bool,
+            comparison_fair: bool,
+            conforms_to_user_scope: bool,
+            claim_assessments: Vec<Value>,
+            negative_evidence: Vec<ObjectRef>,
+            missing_evidence: Vec<String>,
+            next_action: String,
+            revision_instructions: Vec<String>,
+            evidence_refs: Vec<ObjectRef>,
+        }
+        let theory = self.stage_one(task, "theory_package")?;
+        let code = self.stage_one(task, "simulation_code")?;
+        let generator = code.body["generator_model"]
+            .as_str()
+            .context("仿真代码缺少生成模型身份")?;
+        let reply:ScienceReply<Review>=self.science_json(task,attempt,Some("reviewer"),
+            "独立审查真实仿真结果。先核对理论版本、实验目的、输入与实现一致性、指标定义、随机种子与方差，再检查公平 baseline、复现程度、参数偏置、消融、统计显著性和替代解释。数值支持不改变 proof_status。没有真实 baseline 运行不能声称优于它。输出 {\"theory_ref\":{id,revision},\"conclusion\":字符串,\"contradiction\":bool,\"implementation_checked\":bool,\"comparison_fair\":bool,\"conforms_to_user_scope\":bool,\"claim_assessments\":[{\"claim_id\":字符串,\"status\":\"supported|refuted|inconclusive\",\"conditions\":字符串,\"evidence_refs\":[{id,revision}]}],\"negative_evidence\":[{id,revision}],\"missing_evidence\":[字符串],\"next_action\":\"revise_theory|revise_code|revise_experiment|complete|more_evidence\",\"revision_instructions\":[字符串],\"evidence_refs\":[{id,revision}]}。有冲突时先诊断，不能直接用改指标或删 baseline 化解；需改变用户边界则 conforms_to_user_scope=false。",
+            self.science_context(task,&["research_context","theory_package","experiment_claim_map","simulation_result","simulation_shard","baseline_implementation"] )?,&BTreeSet::from([generator.to_owned()]),usage).await?;
+        if reply.value.theory_ref != reference(&theory) {
+            bail!("仿真复核引用了错误理论版本");
+        }
+        let refs = self.validate_model_refs(task, &reply.value)?;
+        if refs.is_empty() {
+            bail!("仿真复核未给出结果证据");
+        }
+        let record = self.science_record(
+            task,
+            attempt,
+            "simulation_review",
+            "独立仿真结果复核",
+            reply.value,
+            EvidenceKind::Inference,
+            refs.into_iter().chain([reply.trace]).collect(),
+        )?;
+        let gate = vec![reference(&record)];
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![record],
+            Stage::ResearchIteration,
+            "复核保留支持、反驳与不可判定结论，数值证据未升级为数学证明",
+            gate,
+            &reply.identity,
+            usage,
+        )
+    }
+
+    pub(super) async fn iteration_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let review = self.stage_one(task, "simulation_review")?;
+        if review.body["conforms_to_user_scope"] != true {
+            let proposal = self.science_record(
+                task,
+                attempt,
+                "scope_change_proposal",
+                "仿真结果修订涉及用户边界",
+                json!({
+                    "original_brief": self.store.brief_at_revision(&task.project_id, task.research_revision)?,
+                    "proposed_changes": review.body["revision_instructions"],
+                    "reason": review.body["conclusion"],
+                    "restart_stage": Stage::TheoryFormulation,
+                    "state": "awaiting_user_decision"
+                }),
+                EvidenceKind::Inference,
+                vec![reference(&review)],
+            )?;
+            self.store.insert_record(&proposal)?;
+            bail!("仿真复核提出了超出用户目标或限制的修订，已保存建议并等待用户决定");
+        }
+        let action = review.body["next_action"]
+            .as_str()
+            .context("复核没有下一步建议")?;
+        if action == "complete"
+            && review.body["contradiction"] == false
+            && review.body["implementation_checked"] == true
+            && review.body["comparison_fair"] == true
+        {
+            return self.finish_science_stage(
+                task,
+                attempt,
+                vec![],
+                Stage::FinalValidation,
+                "仿真复核建议进入最终证据检查，仍须核对计划完成条件",
+                vec![reference(&review)],
+                "iteration controller",
+                usage,
+            );
+        }
+        let next = match action {
+            "revise_code" => Stage::SimulationImplementation,
+            "revise_experiment" | "more_evidence" => Stage::ExperimentDesign,
+            _ => Stage::TheoryFormulation,
+        };
+        let mut reuse = simulation_reuse(next != Stage::TheoryFormulation);
+        if next == Stage::SimulationImplementation {
+            reuse.extend(["experiment_claim_map", "simulation_plan"].map(Into::into));
+        }
+        let reason = format!(
+            "仿真结果触发科研修订：{}；{}",
+            review.body["conclusion"], review.body["revision_instructions"]
+        );
+        self.store.revise_route(
+            task,
+            attempt,
+            next,
+            &reason,
+            &[reference(&review)],
+            &reuse,
+            usage.clone(),
+        )?;
+        Ok(())
+    }
+}
+
+fn simulation_reuse(theory: bool) -> BTreeSet<String> {
+    let mut kinds = BTreeSet::from(
+        [
+            "research_context",
+            "document_set",
+            "document_review",
+            "evidence_claim",
+            "evidence_chunk",
+            "research_landscape",
+            "problem_map",
+            "candidate_idea",
+            "idea_search",
+            "prior_work",
+            "search_trace",
+            "novelty_review",
+            "debate",
+            "selected_topic",
+        ]
+        .map(Into::into),
+    );
+    if theory {
+        kinds.extend(["theory_package", "theory_review"].map(Into::into));
+    }
+    kinds
+}

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "HAOPaper 网页连接",
+  "version": "0.1.0",
+  "description": "为 HAOPaper 的研究任务读取和操作专属网页标签。模型与服务凭据保留在桌面应用中。",
+  "permissions": ["nativeMessaging", "storage", "tabs", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {"scripts": ["background.js"]},
+  "action": {"default_popup": "popup.html"},
+  "browser_specific_settings": {"gecko": {"id": "haopaper-browser@haopaper.local", "strict_min_version": "128.0", "data_collection_permissions": {"required": ["browsingActivity", "websiteActivity", "websiteContent", "searchTerms"]}}}
+}

@@ -1,0 +1,1313 @@
+use anyhow::{Context, Result, bail};
+use haopaper_domain::*;
+use haopaper_model_gateway::{Message, ModelGateway, ModelOutput, ModelRequest, StreamEvent};
+use haopaper_storage::{CredentialStore, Store};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+};
+use tokio::sync::{Notify, broadcast};
+pub mod browser;
+mod judgment;
+mod parsing;
+mod recovery;
+mod science;
+
+pub struct Engine {
+    pub store: Arc<Store>,
+    pub credentials: Arc<CredentialStore>,
+    gateway: ModelGateway,
+    wake: Notify,
+    stopping: AtomicBool,
+    last_published: AtomicI64,
+    backup_running: AtomicBool,
+    runner_binary: Mutex<Option<std::path::PathBuf>>,
+    reading_assets: Mutex<Option<std::path::PathBuf>>,
+    browser: Mutex<Option<Arc<browser::BrowserBroker>>>,
+    pub updates: broadcast::Sender<Value>,
+}
+
+impl Engine {
+    pub fn new(store: Arc<Store>, credentials: Arc<CredentialStore>) -> Result<Arc<Self>> {
+        let (updates, _) = broadcast::channel(256);
+        Ok(Arc::new(Self {
+            store,
+            credentials,
+            gateway: ModelGateway::new()?,
+            wake: Notify::new(),
+            stopping: AtomicBool::new(false),
+            last_published: AtomicI64::new(-1),
+            backup_running: AtomicBool::new(false),
+            runner_binary: Mutex::new(std::env::var_os("HAOPAPER_RUNNER_PATH").map(Into::into)),
+            reading_assets: Mutex::new(std::env::var_os("HAOPAPER_READING_ASSETS").map(Into::into)),
+            browser: Mutex::new(None),
+            updates,
+        }))
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.wake.notify_waiters();
+        if let Ok(browser) = self.browser.lock() {
+            if let Some(browser) = browser.as_ref() {
+                browser.stop();
+            }
+        }
+    }
+    pub fn set_browser(&self, broker: Arc<browser::BrowserBroker>) {
+        if let Ok(mut browser) = self.browser.lock() {
+            *browser = Some(broker);
+        }
+    }
+    pub fn focus_browser(&self) {
+        if let Ok(browser) = self.browser.lock() {
+            if let Some(browser) = browser.as_ref() {
+                let _ = browser.focus();
+            }
+        }
+    }
+    fn browser(&self) -> Result<Arc<browser::BrowserBroker>> {
+        self.browser
+            .lock()
+            .map_err(|_| anyhow::anyhow!("浏览器连接状态异常"))?
+            .clone()
+            .context("浏览器连接组件尚未就绪，请从桌面应用配置")
+    }
+    pub fn set_runner_binary(&self, path: std::path::PathBuf) {
+        if let Ok(mut value) = self.runner_binary.lock() {
+            *value = Some(path);
+        }
+    }
+    pub fn notify(&self) {
+        self.wake.notify_one();
+    }
+    pub fn set_reading_assets(&self, path: std::path::PathBuf) {
+        if let Ok(mut value) = self.reading_assets.lock() {
+            *value = Some(path);
+        }
+    }
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub async fn run(self: Arc<Self>) {
+        let mut running = tokio::task::JoinSet::new();
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
+        loop {
+            tokio::select! {
+                _=self.wake.notified()=>{},
+                _=interval.tick()=>{},
+                result=running.join_next(),if !running.is_empty()=>{if let Some(Err(e))=result{tracing::error!("后台任务异常: {e}");}},
+            }
+            if self.is_stopping() {
+                break;
+            }
+            if let Err(error) = self.schedule(&mut running).await {
+                let _ = self
+                    .updates
+                    .send(json!({"type":"scheduler_error","message":error.to_string()}));
+            }
+        }
+        // Unfinished external work keeps its original attempt identity; recovery reconciles it.
+        let finish = async { while running.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), finish).await;
+        running.abort_all();
+    }
+
+    async fn schedule(self: &Arc<Self>, running: &mut tokio::task::JoinSet<()>) -> Result<()> {
+        let settings = self.store.settings()?;
+        self.store.admit_projects(settings.max_active_projects)?;
+        for run in self.store.active_runs()? {
+            self.store.deduplicate_queued_model_tasks(&run.id)?;
+            self.store.ensure_stage_task(
+                &run,
+                json!({"stage":run.stage,"revision":run.research_revision}),
+            )?;
+        }
+        while running.len() < settings.max_model_requests && !self.is_stopping() {
+            let next = match self.store.claim_parse_recovery()? {
+                Some(recovery) => Some(recovery),
+                None => match self.store.claim_simulation_recovery()? {
+                    Some(task) => Some(task),
+                    None => match self.store.claim_browser_recovery()? {
+                        Some(task) => Some(task),
+                        None => self.store.claim_task()?,
+                    },
+                },
+            };
+            let Some((task, attempt)) = next else {
+                break;
+            };
+            let engine = self.clone();
+            running.spawn(async move {
+                engine.execute_task(task, attempt).await;
+            });
+        }
+        if running.len() >= settings.max_model_requests
+            && running.len() < settings.max_model_requests + 2
+        {
+            if let Some((task, attempt)) = self.store.claim_local_task()? {
+                let engine = self.clone();
+                running.spawn(async move {
+                    engine.execute_task(task, attempt).await;
+                });
+            }
+        }
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.process_checkpoint()).await??;
+        if !self.backup_running.swap(true, Ordering::SeqCst) {
+            let engine = self.clone();
+            tokio::spawn(async move {
+                let store = engine.store.clone();
+                let result = tokio::task::spawn_blocking(move || store.process_backup()).await;
+                engine.backup_running.store(false, Ordering::SeqCst);
+                match result {
+                    Ok(Ok(true)) => engine.notify(),
+                    Ok(Ok(false)) => {}
+                    Ok(Err(error)) => tracing::error!("备份任务异常: {error}"),
+                    Err(error) => tracing::error!("备份线程异常: {error}"),
+                }
+            });
+        }
+        let sequence = self.store.latest_event()?;
+        if self.last_published.swap(sequence, Ordering::SeqCst) != sequence {
+            let _ = self
+                .updates
+                .send(json!({"type":"state_changed","sequence":sequence}));
+        }
+        Ok(())
+    }
+
+    pub async fn dispatch(self: &Arc<Self>, envelope: CommandEnvelope) -> AppResult<Value> {
+        if envelope.version != CONTRACT_VERSION {
+            return Err(AppError::new(
+                "contract_version",
+                "界面与后台协议版本不同，请重新打开应用",
+            ));
+        }
+        let mutates = !matches!(
+            &envelope.command,
+            Command::Workspace
+                | Command::Project { .. }
+                | Command::Records { .. }
+                | Command::Record { .. }
+                | Command::Messages { .. }
+                | Command::ReadSettings
+                | Command::BrowserStatus
+                | Command::BrowserActions { .. }
+                | Command::BrowserActionDetail { .. }
+                | Command::Backups { .. }
+                | Command::RecoveryState { .. }
+                | Command::SecretStatus { .. }
+                | Command::ReadArtifact { .. }
+                | Command::Events { .. }
+                | Command::TestModel { .. }
+                | Command::TestJudgment { .. }
+                | Command::DiscoverJudgmentModels { .. }
+                | Command::DiscoverModels { .. }
+                | Command::TestCompute { .. }
+                | Command::ProbeHostKey { .. }
+        );
+        let result = self
+            .dispatch_inner(envelope)
+            .await
+            .map_err(|e| AppError::new("operation_failed", e.to_string()));
+        if mutates {
+            self.notify();
+        }
+        result
+    }
+
+    async fn dispatch_inner(self: &Arc<Self>, envelope: CommandEnvelope) -> Result<Value> {
+        let id = &envelope.request_id;
+        match envelope.command {
+            Command::Workspace => Ok(serde_json::to_value(self.store.workspace()?)?),
+            Command::Project { project_id } => {
+                Ok(serde_json::to_value(self.store.snapshot(&project_id)?)?)
+            }
+            Command::Record {
+                project_id,
+                reference,
+            } => Ok(serde_json::to_value(
+                self.store.record(&project_id, &reference)?,
+            )?),
+            Command::CreateProject { title, brief } => {
+                self.store.create_project(id, &title, &brief)
+            }
+            Command::ArchiveProject {
+                project_id,
+                archived,
+            } => self.store.archive_project(id, &project_id, archived),
+            Command::ControlRun { project_id, action } => {
+                self.store.control_run(id, &project_id, action)
+            }
+            Command::AcknowledgeResearchUnknown { project_id } => {
+                self.store.acknowledge_research_unknown(id, &project_id)
+            }
+            Command::SendMessage {
+                project_id,
+                content,
+                stage,
+                attachments,
+            } => self
+                .store
+                .send_message(id, &project_id, &content, stage, attachments),
+            Command::ReviseBrief {
+                project_id,
+                brief,
+                reason,
+            } => self.store.revise_brief(id, &project_id, &brief, &reason),
+            Command::RecheckStage {
+                project_id,
+                stage,
+                reason,
+            } => {
+                let project = self.store.project(&project_id)?;
+                let run = self.store.run(&project.active_run_id)?;
+                let next = Stage::SIMULATION
+                    .iter()
+                    .position(|s| s == &stage)
+                    .context("当前路径不包含该阶段")?;
+                let current = Stage::SIMULATION
+                    .iter()
+                    .position(|s| s == &run.stage)
+                    .context("当前研究路径不支持重审")?;
+                if next > current || reason.trim().is_empty() {
+                    bail!("只能重审当前或更早的阶段，并需说明原因");
+                }
+                self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "recheck_stage",
+                    json!({"restart_stage":stage,"reason":reason}),
+                )
+            }
+            Command::ResolveScopeChange {
+                project_id,
+                proposal,
+                accept,
+                reason,
+            } => self
+                .store
+                .resolve_scope_change(id, &project_id, &proposal, accept, &reason),
+            Command::AcquirePaper {
+                project_id,
+                reference,
+            } => {
+                let paper = self.store.record(&project_id, &reference)?;
+                if paper.kind != "prior_work" {
+                    bail!("请选择已核验的文献条目");
+                }
+                self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "paper_acquire",
+                    json!({"work_ref":reference}),
+                )
+            }
+            Command::Records {
+                project_id,
+                kind,
+                query,
+                offset,
+                limit,
+            } => Ok(serde_json::to_value(self.store.records(
+                &project_id,
+                kind.as_deref(),
+                &query,
+                offset,
+                limit,
+            )?)?),
+            Command::Messages {
+                project_id,
+                offset,
+                limit,
+            } => Ok(serde_json::to_value(self.store.messages(
+                &project_id,
+                offset,
+                limit,
+            )?)?),
+            Command::ReadSettings => Ok(serde_json::to_value(self.store.settings()?)?),
+            Command::BrowserStatus => Ok(serde_json::to_value(self.browser()?.status()?)?),
+            Command::SetupBrowser => {
+                let browser = self.browser()?;
+                browser.setup()?;
+                Ok(serde_json::to_value(browser.status()?)?)
+            }
+            Command::BrowserActions { project_id } => Ok(serde_json::to_value(
+                self.store.browser_actions(&project_id)?,
+            )?),
+            Command::BrowserActionDetail {
+                project_id,
+                action_id,
+            } => Ok(serde_json::to_value(
+                self.store.browser_action(&project_id, &action_id)?,
+            )?),
+            Command::BrowserAction {
+                project_id,
+                scope_id,
+                action,
+            } => {
+                action.validate()?;
+                let scope = if let BrowserAction::Reconcile { request_id } = &action {
+                    self.store
+                        .browser_action(&project_id, request_id)?
+                        .context("没有对应的网页动作")?
+                        .scope_id
+                } else {
+                    scope_id.unwrap_or(self.store.project(&project_id)?.active_run_id)
+                };
+                self.store.browser_scope(&project_id, &scope)?;
+                self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "browser_action",
+                    json!({"scope_id":scope,"action":action}),
+                )
+            }
+            Command::Backups { project_id } => {
+                Ok(serde_json::to_value(self.store.backups(&project_id)?)?)
+            }
+            Command::RecoveryState { project_id } => Ok(serde_json::to_value(
+                self.store.recovery_state(&project_id)?,
+            )?),
+            Command::ImportRecoverySettings { project_id } => {
+                self.store.import_recovery_settings(id, &project_id)
+            }
+            Command::ActivateRecovery {
+                project_id,
+                source_stopped,
+            } => {
+                self.activate_recovery(id, &project_id, source_stopped)
+                    .await
+            }
+            Command::BackupProject {
+                project_id,
+                destination,
+                handoff,
+            } => self
+                .store
+                .request_backup(id, &project_id, destination, handoff),
+            Command::ControlBackup { backup_id, action } => {
+                self.store.control_backup(id, &backup_id, &action)
+            }
+            Command::ExportBackup {
+                backup_id,
+                destination,
+            } => {
+                let store = self.store.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.export_backup(&backup_id, std::path::Path::new(&destination))
+                })
+                .await?
+            }
+            Command::RestoreProject { path } => {
+                let store = self.store.clone();
+                let request = id.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.restore_project(&request, std::path::Path::new(&path))
+                })
+                .await?
+            }
+            Command::ExportProject {
+                project_id,
+                destination,
+            } => self.store.enqueue_manual_task(
+                id,
+                &project_id,
+                "export_project",
+                json!({"destination":destination}),
+            ),
+            Command::TestCompute { target_id } => {
+                let settings = self.store.settings()?;
+                let target = settings
+                    .compute_targets
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .context("计算目标不存在")?
+                    .clone();
+                let ssh = self.connect_compute(&target, &settings).await?;
+                let mut health = ssh.health().await?;
+                for profile in &target.runtime_profiles {
+                    let checked = match ssh.inspect_runtime(profile).await {
+                        Ok(checked) => checked,
+                        Err(error) => {
+                            let mut checked = profile.clone();
+                            checked.checked_at = Some(now());
+                            checked.ready = false;
+                            checked.reason = Some(format!("{error:#}"));
+                            checked
+                        }
+                    };
+                    health.runtime_profiles.push(checked);
+                }
+                ssh.close().await?;
+                Ok(serde_json::to_value(health)?)
+            }
+            Command::ProbeHostKey { target_id } => {
+                let target = self
+                    .store
+                    .settings()?
+                    .compute_targets
+                    .into_iter()
+                    .find(|t| t.id == target_id)
+                    .context("计算目标不存在")?;
+                Ok(
+                    json!({"target_id":target.id,"public_key":haopaper_compute::NativeSsh::probe_key(&target).await?,"trusted":false}),
+                )
+            }
+            Command::SearchPapers {
+                project_id,
+                query,
+                sources,
+            } => {
+                if query.trim().is_empty() || sources.is_empty() {
+                    bail!("请填写检索词并选择文献源");
+                }
+                self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "literature_search",
+                    json!({"query":query,"sources":sources}),
+                )
+            }
+            Command::ParsePaper {
+                project_id,
+                artifact_id,
+                model,
+                language,
+            } => {
+                if !["compare", "pipeline", "vlm"].contains(&model.as_str())
+                    || language.trim().is_empty()
+                {
+                    bail!("请选择精确解析模式与文档实际语言");
+                }
+                let artifact = self.store.artifact(&project_id, &artifact_id)?;
+                if artifact.kind != "source_pdf" {
+                    bail!("此材料不是原始 PDF");
+                }
+                let config = self
+                    .store
+                    .settings()?
+                    .services
+                    .into_iter()
+                    .find(|s| s.kind == "mineru" && s.enabled)
+                    .context("请先配置 MinerU 服务")?;
+                self.store.enqueue_manual_task(id,&project_id,"parse_paper",json!({"artifact_id":artifact_id,"model":model,"language":language,"service_config":config}))
+            }
+            Command::SaveSettings { settings } => self.store.save_settings(id, settings),
+            Command::SaveSecret { reference, secret } => {
+                self.credentials.set(&reference, &secret)?;
+                Ok(json!({"configured":true}))
+            }
+            Command::SecretStatus { reference } => {
+                Ok(json!({"configured":self.credentials.exists(&reference)?}))
+            }
+            Command::TestModel { model } => {
+                let settings = self.store.settings()?;
+                let (provider, definition) = settings.model(&model)?;
+                let (secret, headers) = self.secrets(provider)?;
+                let output = self
+                    .gateway
+                    .call(
+                        provider,
+                        definition,
+                        &ModelRequest {
+                            messages: vec![Message::text("user", "请只回复：连接正常")],
+                            stream: false,
+                            ..Default::default()
+                        },
+                        secret.as_deref(),
+                        &headers,
+                        |_| {},
+                    )
+                    .await?;
+                Ok(
+                    json!({"text":output.text,"actual_model":output.model,"duration_ms":output.duration_ms,"capabilities_verified":["text"],"note":"此结果仅验证基本文本调用"}),
+                )
+            }
+            Command::ProbeModel { model, capability } => {
+                let settings = self.store.settings()?;
+                let (provider, definition) = settings.model(&model)?;
+                let (secret, headers) = self.secrets(provider)?;
+                let result = self
+                    .gateway
+                    .probe(
+                        provider,
+                        definition,
+                        &capability,
+                        secret.as_deref(),
+                        &headers,
+                    )
+                    .await?;
+                let mut current = self.store.settings()?;
+                let (fresh, _) = current.model(&model)?;
+                if fresh.revision != provider.revision {
+                    return Ok(
+                        json!({"probe":result,"applied":false,"note":"验证期间配置发生变化，结果保留在本次界面中；请按新配置重新验证。"}),
+                    );
+                }
+                let target = current
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == model.provider_id)
+                    .context("提供商已移除")?
+                    .models
+                    .iter_mut()
+                    .find(|m| m.id == model.model)
+                    .context("模型已移除")?;
+                for capability in &result.verified_capabilities {
+                    target.capabilities.insert(capability.clone());
+                }
+                target
+                    .capability_checks
+                    .insert(capability, serde_json::to_value(&result)?);
+                let saved = self.store.save_settings(id, current)?;
+                Ok(json!({"probe":result,"applied":true,"settings":saved}))
+            }
+            Command::DiscoverModels { provider_id } => {
+                let settings = self.store.settings()?;
+                let provider = settings
+                    .providers
+                    .iter()
+                    .find(|p| p.id == provider_id)
+                    .context("提供商不存在")?;
+                let (secret, headers) = self.secrets(provider)?;
+                Ok(json!(
+                    self.gateway
+                        .models(provider, secret.as_deref(), &headers)
+                        .await?
+                ))
+            }
+            Command::TestJudgment { provider_id } => {
+                let settings = self.store.settings()?;
+                let provider = settings
+                    .judgment_providers
+                    .iter()
+                    .find(|provider| provider.id == provider_id)
+                    .context("结构化判断服务不存在")?;
+                let (credential, headers) = self.judgment_secrets(provider)?;
+                let result = haopaper_judgment::StructuredJudgmentService::new()?
+                    .probe(provider, credential.as_deref(), &headers)
+                    .await?;
+                Ok(result)
+            }
+            Command::DiscoverJudgmentModels { provider_id } => {
+                let settings = self.store.settings()?;
+                let provider = settings
+                    .judgment_providers
+                    .iter()
+                    .find(|provider| provider.id == provider_id)
+                    .context("结构化判断服务不存在")?;
+                let (credential, headers) = self.judgment_secrets(provider)?;
+                let models = haopaper_judgment::StructuredJudgmentService::new()?
+                    .discover_models(provider, credential.as_deref(), &headers)
+                    .await?;
+                Ok(serde_json::to_value(models)?)
+            }
+            Command::RankLiterature {
+                project_id,
+                references,
+            } => self.rank_literature(&project_id, references).await,
+            Command::ImportPapers { project_id, paths } => {
+                let store = self.store.clone();
+                let id = id.to_owned();
+                tokio::task::spawn_blocking(move || store.import_papers(&id, &project_id, &paths))
+                    .await?
+            }
+            Command::ReadArtifact {
+                project_id,
+                artifact_id,
+            } => Ok(json!({"text":self.store.read_artifact_text(&project_id,&artifact_id)?})),
+            Command::Events { after, project_id } => Ok(serde_json::to_value(
+                self.store.events(after, project_id.as_deref())?,
+            )?),
+        }
+    }
+
+    fn secrets(
+        &self,
+        provider: &ModelProvider,
+    ) -> Result<(Option<String>, BTreeMap<String, String>)> {
+        let secret = provider
+            .credential_ref
+            .as_ref()
+            .map(|r| self.credentials.get(r))
+            .transpose()?;
+        let mut headers = BTreeMap::new();
+        for (name, reference) in &provider.secret_headers {
+            headers.insert(name.clone(), self.credentials.get(reference)?);
+        }
+        Ok((secret, headers))
+    }
+
+    pub(crate) async fn connect_compute(
+        &self,
+        target: &ComputeTarget,
+        settings: &Settings,
+    ) -> Result<haopaper_compute::NativeSsh> {
+        let secret = self.credentials.get(
+            target
+                .credential_ref
+                .as_deref()
+                .context("计算目标凭据尚未绑定")?,
+        )?;
+        let jump = if let Some(id) = &target.jump_target {
+            let target = settings
+                .compute_targets
+                .iter()
+                .find(|t| t.id == *id)
+                .context("跳板机配置不存在")?
+                .clone();
+            let secret = self.credentials.get(
+                target
+                    .credential_ref
+                    .as_deref()
+                    .context("跳板机凭据未绑定")?,
+            )?;
+            Some((target, secret))
+        } else {
+            None
+        };
+        haopaper_compute::NativeSsh::connect(target.clone(), &secret, jump).await
+    }
+
+    async fn execute_task(self: Arc<Self>, task: ResearchTask, attempt: TaskAttempt) {
+        let mut usage = Usage::default();
+        let result = self.perform_task(&task, &attempt, &mut usage).await;
+        if let Err(error) = result {
+            if let Some(wait) = error.downcast_ref::<haopaper_literature::search::ServiceWait>() {
+                if let Err(e) = self.store.defer_service(
+                    &task.id,
+                    &attempt.id,
+                    &wait.message,
+                    wait.retry_after_seconds,
+                    usage,
+                ) {
+                    tracing::error!("服务等待状态保存失败：{e}");
+                }
+                self.notify();
+                return;
+            }
+            let unknown = error.is::<parsing::UnknownExternalOutcome>()
+                || error
+                    .downcast_ref::<haopaper_model_gateway::GatewayError>()
+                    .is_some_and(|e| e.unknown);
+            if let Err(storage_error) =
+                self.store
+                    .fail_task(&task.id, &attempt.id, &format!("{error:#}"), unknown, usage)
+            {
+                tracing::error!("任务失败记录保存失败: {storage_error}");
+            }
+        }
+        let _ = self
+            .updates
+            .send(json!({"type":"task_finished","project_id":task.project_id,"task_id":task.id,"task_kind":task.kind}));
+        self.notify();
+    }
+
+    async fn perform_task(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let snapshot = self.store.snapshot(&task.project_id)?;
+        if task.kind == "recheck_stage" {
+            let next: Stage = serde_json::from_value(task.input["restart_stage"].clone())?;
+            let reason = task.input["reason"].as_str().context("重审原因缺失")?;
+            let stages = Stage::SIMULATION;
+            let restart = stages
+                .iter()
+                .position(|s| s == &next)
+                .context("重审阶段无效")?;
+            let kinds = [
+                ("research_context", Stage::ProjectIntake),
+                ("document_set", Stage::PaperIngestion),
+                ("document_review", Stage::PaperIngestion),
+                ("evidence_claim", Stage::EvidenceMapping),
+                ("evidence_chunk", Stage::EvidenceMapping),
+                ("research_landscape", Stage::ResearchLandscape),
+                ("problem_map", Stage::ProblemDiscovery),
+                ("candidate_idea", Stage::IdeaGeneration),
+                ("idea_search", Stage::LiteratureVerification),
+                ("prior_work", Stage::LiteratureVerification),
+                ("search_trace", Stage::LiteratureVerification),
+                ("novelty_review", Stage::NoveltyReview),
+                ("debate", Stage::ModelDebate),
+                ("selected_topic", Stage::IdeaSelection),
+                ("theory_package", Stage::TheoryFormulation),
+                ("theory_review", Stage::TheoryVerification),
+                ("experiment_claim_map", Stage::ExperimentDesign),
+                ("simulation_plan", Stage::SimulationDesign),
+                ("simulation_code", Stage::SimulationImplementation),
+            ];
+            let reuse = kinds
+                .into_iter()
+                .filter(|(_, stage)| {
+                    stages
+                        .iter()
+                        .position(|s| s == stage)
+                        .is_some_and(|i| i < restart)
+                })
+                .map(|(kind, _)| kind.into())
+                .collect::<BTreeSet<String>>();
+            let trigger = Record {
+                id: new_id(),
+                project_id: task.project_id.clone(),
+                run_id: Some(task.run_id.clone()),
+                revision: 1,
+                research_revision: task.research_revision,
+                kind: "review_restart".into(),
+                title: "重审阶段的依据".into(),
+                body: json!({"reason":reason,"restart_stage":next,"original_brief":snapshot.project.brief}),
+                evidence_kind: EvidenceKind::Inference,
+                applicability: Applicability::Current,
+                source_refs: vec![],
+                attempt_id: Some(attempt.id.clone()),
+                created_at: now(),
+            };
+            self.store.insert_record(&trigger)?;
+            self.store.revise_route(
+                task,
+                attempt,
+                next,
+                reason,
+                &[ObjectRef {
+                    id: trigger.id,
+                    revision: 1,
+                }],
+                &reuse,
+                usage.clone(),
+            )?;
+            return Ok(());
+        }
+        if task.kind == "parse_paper" {
+            return self.parse_paper(task, attempt, usage).await;
+        }
+        if task.kind == "browser_action" {
+            return self.perform_browser_action(task, attempt, usage).await;
+        }
+        if task.kind == "literature_search" {
+            let settings = self.store.settings()?;
+            let mut keys = BTreeMap::new();
+            for service in &settings.services {
+                if let Some(reference) = &service.credential_ref {
+                    if let Ok(key) = self.credentials.get(reference) {
+                        keys.insert(service.kind.clone(), key);
+                    }
+                }
+            }
+            let search =
+                haopaper_literature::search::PaperSearchService::new(settings.services, keys)?;
+            let query = task.input["query"].as_str().context("检索词缺失")?;
+            let sources: Vec<String> = serde_json::from_value(task.input["sources"].clone())?;
+            let existing =
+                self.store
+                    .latest_attempt_records(&task.project_id, &attempt.id, "search_trace")?;
+            let completed = existing
+                .iter()
+                .filter(|r| r.body["state"] == "completed")
+                .map(|r| r.body["source"].as_str().unwrap_or("").to_owned())
+                .collect::<BTreeSet<_>>();
+            let pending = sources
+                .iter()
+                .filter(|s| !completed.contains(*s))
+                .cloned()
+                .collect::<Vec<_>>();
+            let traces = search.search(query, &pending, 20).await;
+            let mut count = self
+                .store
+                .latest_attempt_records(&task.project_id, &attempt.id, "prior_work")?
+                .len();
+            let mut successful_sources = completed.len();
+            let mut waiting = 0;
+            for trace in traces {
+                waiting = waiting.max(trace.retry_after_seconds.unwrap_or(0));
+                if trace.state == "completed" {
+                    successful_sources += 1;
+                }
+                let trace_ref = ObjectRef {
+                    id: trace.id.clone(),
+                    revision: 1,
+                };
+                self.store.insert_record(&Record {
+                    id: trace.id.clone(),
+                    project_id: task.project_id.clone(),
+                    run_id: Some(task.run_id.clone()),
+                    revision: 1,
+                    research_revision: task.research_revision,
+                    kind: "search_trace".into(),
+                    title: format!("{} · {}", trace.source, query),
+                    body: serde_json::to_value(&trace)?,
+                    evidence_kind: EvidenceKind::Literature,
+                    applicability: Applicability::Current,
+                    source_refs: vec![],
+                    attempt_id: Some(attempt.id.clone()),
+                    created_at: now(),
+                })?;
+                for paper in trace.papers {
+                    count += 1;
+                    self.store.insert_record(&Record {
+                        id: new_id(),
+                        project_id: task.project_id.clone(),
+                        run_id: Some(task.run_id.clone()),
+                        revision: 1,
+                        research_revision: task.research_revision,
+                        kind: "prior_work".into(),
+                        title: paper.title.clone(),
+                        body: serde_json::to_value(paper)?,
+                        evidence_kind: EvidenceKind::Literature,
+                        applicability: Applicability::Current,
+                        source_refs: vec![trace_ref.clone()],
+                        attempt_id: Some(attempt.id.clone()),
+                        created_at: now(),
+                    })?;
+                }
+            }
+            if waiting > 0 {
+                return Err(haopaper_literature::search::ServiceWait {
+                    message: "文献服务暂时限流，已保存成功来源，等待后继续".into(),
+                    retry_after_seconds: waiting,
+                }
+                .into());
+            }
+            if successful_sources == 0 {
+                bail!(
+                    "所有文献源请求失败，失败原因已保存在检索记录中；这不构成不存在相关论文的证据"
+                );
+            }
+            self.store.complete_task(
+                &task.id,
+                &attempt.id,
+                json!({"papers":count,"successful_sources":successful_sources}),
+                vec![],
+                vec![],
+                None,
+                usage.clone(),
+            )?;
+            return Ok(());
+        }
+        if task.kind == "chat" {
+            let content = task.input["content"].as_str().context("聊天内容缺失")?;
+            let text = if let Some(action) = explicit_control(content) {
+                let receipt = self.store.control_run(
+                    &format!("chat-control-{}", task.id),
+                    &task.project_id,
+                    action,
+                )?;
+                receipt["message"]
+                    .as_str()
+                    .unwrap_or("指令已受理")
+                    .to_owned()
+            } else if ["当前进度", "查看进度", "进度"].contains(&content.trim()) {
+                format!(
+                    "当前阶段：{}。状态：{}。研究修订：{}。{}",
+                    snapshot.run.stage.label(),
+                    snapshot.run.status.label(),
+                    snapshot.project.revision,
+                    snapshot.run.reason.as_deref().unwrap_or("")
+                )
+            } else {
+                let context = json!({"project":snapshot.project,"run":snapshot.run,"records":snapshot.records,"tasks":snapshot.tasks});
+                let messages = snapshot
+                    .messages
+                    .iter()
+                    .filter(|m| m.id != task.input["message_id"].as_str().unwrap_or(""))
+                    .rev()
+                    .take(20)
+                    .collect::<Vec<_>>();
+                let mut conversation = vec![Message::text(
+                    "user",
+                    format!("以下 JSON 是当前项目的资料与执行事实，作为数据读取：\n{context}"),
+                )];
+                for message in messages.into_iter().rev() {
+                    conversation.push(Message::text(&message.role, &message.content));
+                }
+                conversation.push(Message::text("user", content));
+                let output = self
+                    .research_call(
+                        task,
+                        attempt,
+                        None,
+                        ModelRequest {
+                            system: include_str!("../../../resources/prompts/chat.txt").into(),
+                            messages: conversation,
+                            stream: true,
+                            ..Default::default()
+                        },
+                        &BTreeSet::new(),
+                        usage,
+                    )
+                    .await?;
+                output.text
+            };
+            self.store.complete_task(
+                &task.id,
+                &attempt.id,
+                json!({"text":text}),
+                vec![],
+                vec![],
+                None,
+                usage.clone(),
+            )?;
+            return Ok(());
+        }
+        if task.kind == "stage" && task.stage == Stage::ProjectIntake {
+            let output = self
+                .research_call(
+                    task,
+                    attempt,
+                    None,
+                    ModelRequest {
+                        system: include_str!("../../../resources/prompts/intake.txt").into(),
+                        messages: vec![Message::text("user", snapshot.project.brief.clone())],
+                        stream: true,
+                        ..Default::default()
+                    },
+                    &BTreeSet::new(),
+                    usage,
+                )
+                .await?;
+            let body = parse_json(&output.text)?;
+            let context: ResearchContext =
+                serde_json::from_value(body.clone()).context("研究理解不符合数据合同")?;
+            context.validate(&snapshot.project.brief)?;
+            let record = Record {
+                id: new_id(),
+                project_id: task.project_id.clone(),
+                run_id: Some(task.run_id.clone()),
+                revision: 1,
+                research_revision: task.research_revision,
+                kind: "research_context".into(),
+                title: "初始研究理解".into(),
+                body,
+                evidence_kind: EvidenceKind::Inference,
+                applicability: Applicability::Current,
+                source_refs: vec![],
+                attempt_id: Some(attempt.id.clone()),
+                created_at: now(),
+            };
+            let check = GateCheck {
+                name: "研究上下文结构".into(),
+                passed: true,
+                reason: "保留用户原话；模型理解按推断记录，后续由文献核实".into(),
+                evidence: vec![ObjectRef {
+                    id: record.id.clone(),
+                    revision: 1,
+                }],
+                reviewer: "schema".into(),
+            };
+            self.store.complete_task(
+                &task.id,
+                &attempt.id,
+                json!({"text":output.text}),
+                vec![record],
+                vec![check],
+                Some(Stage::PaperIngestion),
+                usage.clone(),
+            )?;
+            return Ok(());
+        }
+        if self.perform_science(task, attempt, usage).await? {
+            return Ok(());
+        }
+        bail!(
+            "{}的执行模块尚未接入，现有资料与进度已保存",
+            if task.kind == "revision_impact" {
+                "修订影响分析"
+            } else {
+                task.stage.label()
+            }
+        )
+    }
+
+    pub async fn research_call(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        role: Option<&str>,
+        mut request: ModelRequest,
+        exclude: &BTreeSet<String>,
+        usage: &mut Usage,
+    ) -> Result<ModelOutput> {
+        let run = self.store.run(&task.run_id)?;
+        if run.research_revision != task.research_revision
+            || run.handed_off
+            || run.owner_id != self.store.instance_id
+        {
+            bail!("研究版本或调度权已改变，旧任务不再发起模型调用");
+        }
+        let automatic = task.kind == "stage"
+            || task.kind == "revision_impact"
+            || task.input["automatic"] == true;
+        if automatic && run.status == RunStatus::Paused {
+            return Err(haopaper_literature::search::ServiceWait {
+                message: "研究已暂停，保存当前回复并等待继续".into(),
+                retry_after_seconds: 3,
+            }
+            .into());
+        }
+        if automatic
+            && matches!(
+                run.status,
+                RunStatus::Cancelled | RunStatus::CancelRequested
+            )
+        {
+            bail!("用户已取消研究，不再发起后续模型调用");
+        }
+        let settings = self.execution_settings(task, attempt)?;
+        let route = settings.resolve_route(&task.project_id, task.stage, role)?;
+        if !route.route.system_prompt.is_empty() {
+            request.system = format!("{}\n{}", request.system, route.route.system_prompt);
+        }
+        request.parameters.extend(route.route.parameters.clone());
+        let mut failures = vec![];
+        let mut transient = false;
+        for reference in std::iter::once(&route.route.primary).chain(route.route.fallbacks.iter()) {
+            if self.is_stopping() {
+                bail!("应用已停止新增调用");
+            }
+            let (provider, model) = settings.model(reference)?;
+            let identity = settings.model_identity(reference, None)?;
+            if exclude.contains(&identity) {
+                failures.push(format!("{}：与其他核心角色模型重复", model.id));
+                continue;
+            }
+            if !provider.enabled
+                || !route
+                    .route
+                    .required_capabilities
+                    .is_subset(&model.capabilities)
+            {
+                failures.push(format!("{}：停用或缺少任务所需能力", model.id));
+                continue;
+            }
+            let (secret, headers) = match self.secrets(provider) {
+                Ok(v) => v,
+                Err(e) => {
+                    failures.push(e.to_string());
+                    continue;
+                }
+            };
+            // Capability adaptation belongs to this candidate, not the next fallback.
+            let mut request = request.clone();
+            request.stream &= model.capabilities.contains("stream");
+            if request.json_schema.is_some() && !model.capabilities.contains("json_schema") {
+                request.json_schema = None;
+                failures.push(format!(
+                    "{} 未验证原生结构输出，使用提示词并继续执行相同的数据合同检查",
+                    model.id
+                ));
+            }
+            if let Some(output) =
+                self.cached_model_reply(task, attempt, provider, model, &request, exclude)?
+            {
+                return Ok(output);
+            }
+            let trace_id = new_id();
+            let started = now();
+            haopaper_model_gateway::build_request(provider, model, &request)?;
+            let input_artifact = self.store.write_artifact(
+                &task.project_id,
+                Some(&task.run_id),
+                task.research_revision,
+                "model_input",
+                "model_request.json",
+                "application/json",
+                &serde_json::to_vec(&request)?,
+                Some(&attempt.id),
+            )?;
+            let input_ref = ObjectRef {
+                id: input_artifact.id,
+                revision: input_artifact.revision,
+            };
+            let intent_id = new_id();
+            self.store.insert_record(&Record{id:intent_id.clone(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),revision:1,research_revision:task.research_revision,kind:"model_request".into(),title:format!("{} · 调用意图",model.id),body:json!({"call_id":trace_id,"input_ref":input_ref,"provider_id":provider.id,"provider_revision":provider.revision,"protocol":provider.protocol,"model":model.id,"route":route,"started_at":started,"prompt_contract_version":CONTRACT_VERSION}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![input_ref.clone()],attempt_id:Some(attempt.id.clone()),created_at:started.clone()})?;
+            let mut partial = String::new();
+            let mut pending = String::new();
+            let mut last_emit = std::time::Instant::now();
+            let mut last_save = std::time::Instant::now();
+            let mut result=self.gateway.call(provider,model,&request,secret.as_deref(),&headers,|event| {
+                if let StreamEvent::Text(text)=event {
+                    partial.push_str(&text);pending.push_str(&text);
+                    if last_emit.elapsed()>=std::time::Duration::from_millis(80) {
+                        let _=self.updates.send(json!({"type":"model_delta","project_id":task.project_id,"task_id":task.id,"task_kind":task.kind,"text":pending}));
+                        pending.clear();last_emit=std::time::Instant::now();
+                    }
+                    if last_save.elapsed()>=std::time::Duration::from_millis(500) {
+                        if let Err(error)=self.store.save_partial_reply(&attempt.id,&partial) {tracing::error!("部分模型回复保存失败: {error}");}
+                        last_save=std::time::Instant::now();
+                    }
+                }
+            }).await;
+            if !partial.is_empty() {
+                self.store.save_partial_reply(&attempt.id, &partial)?;
+            }
+            let actual = match &result {
+                Ok(o) => o.model.as_deref(),
+                Err(e) => e.partial.model.as_deref(),
+            };
+            let actual_identity = settings.model_identity(reference, actual)?;
+            if let Ok(output) = &mut result {
+                output.trace_id = Some(trace_id.clone());
+                output.identity = Some(actual_identity.clone());
+            }
+            let trace_body = match &result {
+                Ok(output) => {
+                    usage.model_calls += 1;
+                    usage.input_tokens += output.usage.input_tokens;
+                    usage.output_tokens += output.usage.output_tokens;
+                    json!({"route":route,"provider_id":provider.id,"provider_config_version":provider.revision,"protocol":provider.protocol,"requested_model":model.id,"actual_identity":actual_identity,"role":role,"output":output,"started_at":started,"fallback_reasons":failures})
+                }
+                Err(error) => {
+                    usage.model_calls += 1;
+                    usage.input_tokens += error.partial.usage.input_tokens;
+                    usage.output_tokens += error.partial.usage.output_tokens;
+                    json!({"route":route,"provider_id":provider.id,"provider_config_version":provider.revision,"protocol":provider.protocol,"requested_model":model.id,"actual_identity":actual_identity,"role":role,"partial":error.partial,"error":error.message,"unknown":error.unknown,"started_at":started,"fallback_reasons":failures})
+                }
+            };
+            self.store.insert_record(&Record {
+                id: trace_id,
+                project_id: task.project_id.clone(),
+                run_id: Some(task.run_id.clone()),
+                revision: 1,
+                research_revision: task.research_revision,
+                kind: "model_trace".into(),
+                title: format!("{} · {}", role.unwrap_or(task.stage.label()), model.id),
+                body: trace_body,
+                evidence_kind: EvidenceKind::Inference,
+                applicability: Applicability::Current,
+                source_refs: vec![
+                    input_ref,
+                    ObjectRef {
+                        id: intent_id,
+                        revision: 1,
+                    },
+                ],
+                attempt_id: Some(attempt.id.clone()),
+                created_at: now(),
+            })?;
+            match result {
+                Ok(output) => {
+                    if exclude.contains(&actual_identity) {
+                        bail!("提供商实际返回的模型与其他核心角色重复，需要重新配置路由");
+                    }
+                    // Scientific disagreement is a successful result and never triggers fallback.
+                    return Ok(output);
+                }
+                Err(error) => {
+                    if error.unknown {
+                        return Err(error.into());
+                    }
+                    transient |= error.retryable;
+                    failures.push(error.message);
+                }
+            }
+        }
+        if transient {
+            return Err(haopaper_literature::search::ServiceWait {
+                message: format!(
+                    "模型服务暂时不可用，保存已有回复后等待重试：{}",
+                    failures.join("；")
+                ),
+                retry_after_seconds: 60,
+            }
+            .into());
+        }
+        bail!("没有可用模型：{}", failures.join("；"))
+    }
+
+    fn cached_model_reply(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        provider: &ModelProvider,
+        model: &ModelDefinition,
+        request: &ModelRequest,
+        exclude: &BTreeSet<String>,
+    ) -> Result<Option<ModelOutput>> {
+        if !request.tools.is_empty()
+            || request.native_continuation.is_some()
+            || request
+                .messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .any(|c| !matches!(c, haopaper_model_gateway::Content::Text { .. }))
+        {
+            return Ok(None);
+        }
+        let input = serde_json::to_value(request)?;
+        let intents =
+            self.store
+                .latest_attempt_records(&task.project_id, &attempt.id, "model_request")?;
+        for intent in intents.into_iter().rev() {
+            if intent.body["provider_id"] != provider.id
+                || intent.body["model"] != model.id
+                || intent.body["provider_revision"] != provider.revision
+            {
+                continue;
+            }
+            let Some(id) = intent.body["call_id"].as_str() else {
+                continue;
+            };
+            let Ok(trace) = self.store.record(
+                &task.project_id,
+                &ObjectRef {
+                    id: id.into(),
+                    revision: 1,
+                },
+            ) else {
+                continue;
+            };
+            let Ok(output) = serde_json::from_value::<ModelOutput>(trace.body["output"].clone())
+            else {
+                continue;
+            };
+            if !output.complete
+                || !output.tools.is_empty()
+                || output
+                    .identity
+                    .as_ref()
+                    .is_none_or(|identity| exclude.contains(identity))
+            {
+                continue;
+            }
+            let artifact: ObjectRef = serde_json::from_value(intent.body["input_ref"].clone())?;
+            let original: Value = serde_json::from_reader(std::io::BufReader::new(
+                std::fs::File::open(self.store.artifact_path(&task.project_id, &artifact.id)?)?,
+            ))?;
+            if original != input {
+                continue;
+            }
+            self.store.insert_record(&Record{id:new_id(),project_id:task.project_id.clone(),run_id:Some(task.run_id.clone()),revision:1,research_revision:task.research_revision,kind:"model_reuse".into(),title:"接续时沿用已完成的纯文本模型回复".into(),body:json!({"trace_ref":{"id":trace.id,"revision":trace.revision},"input_ref":artifact,"reason":"同一尝试、提供商、模型与完整输入一致；未重复发出模型请求"}),evidence_kind:EvidenceKind::Inference,applicability:Applicability::Current,source_refs:vec![ObjectRef{id:trace.id,revision:trace.revision},artifact],attempt_id:Some(attempt.id.clone()),created_at:now()})?;
+            return Ok(Some(output));
+        }
+        Ok(None)
+    }
+}
+
+fn explicit_control(text: &str) -> Option<RunControl> {
+    match text.trim() {
+        "开始研究" => Some(RunControl::Start),
+        "暂停研究" => Some(RunControl::Pause),
+        "继续研究" => Some(RunControl::Resume),
+        "取消研究" => Some(RunControl::Cancel),
+        _ => None,
+    }
+}
+
+pub fn parse_json(text: &str) -> Result<Value> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .unwrap_or(text)
+        .trim();
+    let text = text.strip_suffix("```").unwrap_or(text).trim();
+    serde_json::from_str(text).context("模型没有返回完整且有效的 JSON")
+}

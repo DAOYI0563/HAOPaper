@@ -1,0 +1,15 @@
+/target/
+/dist/
+/node_modules/
+/.tools/
+/.workspaces/
+*.log
+.env
+.env.*
+!.env.example
+apps/ui/style.css
+apps/ui/public/vendor/
+apps/desktop/binaries/
+apps/desktop/gen/
+apps/desktop/reading-assets/
+apps/desktop/browser-extension/

@@ -1,0 +1,1064 @@
+use super::*;
+use serde::Deserialize;
+
+const IDEA_CONTRACT: &str = "候选字段：title、research_question、real_world_problem、importance、challenged_assumption、new_mechanism、mathematical_core、expected_theoretical_contribution、expected_engineering_contribution、why_now、novelty_hypothesis、falsifier、minimum_pilot、simulation_plan、failure_value 为字符串；hardware_plan 为字符串或 null；risks 为字符串数组；closest_prior_work 和 evidence_refs 为 {id,revision} 引用数组。必须有具体可证伪预测，不能只替换模型、扩大参数或换数据集。未知近邻工作可暂为空，后续联网核查。";
+
+impl Engine {
+    pub(super) async fn idea_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let batches =
+            self.store
+                .stage_records(&task.project_id, "idea_batch", task.research_revision)?;
+        let focuses = [
+            "挑战现有假设",
+            "新数学关系或机制",
+            "计算结构与效率",
+            "边界条件与鲁棒性",
+            "可辨识性、数据条件与评价方法",
+        ];
+        let children = focuses
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !batches.iter().any(|r| r.body["batch"] == json!(i)))
+            .map(|(i, focus)| {
+                self.science_child(
+                    task,
+                    "idea_batch",
+                    Stage::IdeaGeneration,
+                    json!({"batch":i,"focus":focus}),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            self.store
+                .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+            return Ok(());
+        }
+        let raw =
+            self.store
+                .stage_records(&task.project_id, "candidate_raw", task.research_revision)?;
+        if raw.is_empty() {
+            bail!("本批没有形成可核查候选，需要补充问题或证据；不能把空输出当作候选全部被否定");
+        }
+        #[derive(Deserialize)]
+        struct Clusters {
+            clusters: Vec<Cluster>,
+            exploration_gaps: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Cluster {
+            representative: ObjectRef,
+            members: Vec<ObjectRef>,
+            reason: String,
+        }
+        let reply:ScienceReply<Clusters>=self.science_json(task,attempt,Some("reviewer"),
+            "按机制聚类并去除重复。每个原始候选必须恰好属于一个 cluster；representative 必须也是该组成员。只合并实质相同的机制，不做没有证据的科学淘汰。以保留至少 10 个不同机制为探索目标，但合格数量据实记录，不凑数。输出 {\"clusters\":[{\"representative\":{id,revision},\"members\":[{id,revision}],\"reason\":字符串}],\"exploration_gaps\":[字符串]}。",
+            json!({"context":self.science_context(task,&["research_context","problem_map"] )?,"raw_ideas":raw.iter().map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
+        let known = raw.iter().map(reference).collect::<BTreeSet<_>>();
+        let mut covered = BTreeSet::new();
+        let mut records = vec![];
+        for cluster in reply.value.clusters {
+            if !cluster.members.contains(&cluster.representative)
+                || cluster.reason.trim().is_empty()
+            {
+                bail!("候选聚类没有有效代表或依据");
+            }
+            for member in &cluster.members {
+                if !known.contains(member) || !covered.insert(member.clone()) {
+                    bail!("聚类遗漏或重复使用了候选身份");
+                }
+            }
+            let source = self
+                .store
+                .record(&task.project_id, &cluster.representative)?;
+            let idea: CandidateIdea = serde_json::from_value(source.body["idea"].clone())?;
+            idea.validate()?;
+            let mut refs = cluster.members;
+            refs.push(reply.trace.clone());
+            records.push(self.science_record(
+                task,
+                attempt,
+                "candidate_idea",
+                &idea.title,
+                json!({"idea":idea,"cluster_reason":cluster.reason,"novelty_status":"unverified"}),
+                EvidenceKind::Hypothesis,
+                refs,
+            )?);
+        }
+        if covered != known {
+            bail!("聚类未覆盖全部原始候选");
+        }
+        let count = records.len();
+        let summary=self.science_record(task,attempt,"idea_exploration","候选探索范围",json!({"raw":raw.len(),"deduplicated":count,"target_distinct":10,"pending_verification":count,"exploration_gaps":reply.value.exploration_gaps}),EvidenceKind::Inference,vec![reply.trace])?;
+        let refs = vec![reference(&summary)];
+        records.push(summary);
+        self.finish_science_stage(
+            task,
+            attempt,
+            records,
+            Stage::LiteratureVerification,
+            &format!("保留 {count} 个待核查的不同机制候选，未将其认定为已成立创新"),
+            refs,
+            &reply.identity,
+            usage,
+        )
+    }
+
+    pub(super) async fn generate_idea_batch(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Ideas {
+            ideas: Vec<CandidateIdea>,
+            gaps: Vec<String>,
+        }
+        let reply:ScienceReply<Ideas>=self.science_json(task,attempt,Some("proposer"),&format!("围绕指定机制视角探索约 6 个原始候选。整个首批以 20—30 个原始候选、至少 10 个不同机制为探索目标；质量不足时据实少留。输出 {{\"ideas\":[候选对象],\"gaps\":[字符串]}}。{IDEA_CONTRACT}"),
+            json!({"focus":task.input["focus"],"context":self.science_context(task,&["research_context","problem_map","research_landscape"] )?}),&BTreeSet::new(),usage).await?;
+        let mut records = vec![];
+        for idea in reply.value.ideas {
+            idea.validate()?;
+            let mut refs = self.validate_model_refs(task, &idea)?;
+            refs.push(reply.trace.clone());
+            records.push(self.science_record(
+                task,
+                attempt,
+                "candidate_raw",
+                &idea.title,
+                json!({"idea":idea,"batch":task.input["batch"]}),
+                EvidenceKind::Hypothesis,
+                refs,
+            )?);
+        }
+        let count = records.len();
+        let receipt=self.science_record(task,attempt,"idea_batch","原始候选生成批次",json!({"batch":task.input["batch"],"focus":task.input["focus"],"count":count,"gaps":reply.value.gaps}),EvidenceKind::Inference,vec![reply.trace])?;
+        records.push(receipt);
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"count":count}),
+            records,
+            vec![],
+            None,
+            usage.clone(),
+        )
+    }
+
+    pub(super) async fn literature_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let ideas =
+            self.store
+                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
+        let searches =
+            self.store
+                .stage_records(&task.project_id, "idea_search", task.research_revision)?;
+        let children = ideas
+            .iter()
+            .filter(|idea| {
+                !searches
+                    .iter()
+                    .any(|r| r.body["idea_ref"] == json!(reference(idea)))
+            })
+            .map(|idea| {
+                self.science_child(
+                    task,
+                    "idea_search",
+                    Stage::LiteratureVerification,
+                    json!({"idea_ref":reference(idea)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            self.store
+                .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+            return Ok(());
+        }
+        if searches.is_empty() {
+            bail!("没有完成的候选级联网核查");
+        }
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![],
+            Stage::NoveltyReview,
+            "候选已完成联网检索，摘要、元数据与原文范围分别保留",
+            searches.iter().map(reference).collect(),
+            "native search services",
+            usage,
+        )
+    }
+
+    pub(super) async fn search_idea(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Queries {
+            queries: Vec<String>,
+        }
+        let idea_ref: ObjectRef = serde_json::from_value(task.input["idea_ref"].clone())?;
+        let idea = self.store.record(&task.project_id, &idea_ref)?;
+        let existing_plan = self
+            .store
+            .latest_attempt_records(&task.project_id, &attempt.id, "idea_query_plan")?
+            .into_iter()
+            .last();
+        let (queries, query_ref) = if let Some(plan) = existing_plan {
+            (
+                serde_json::from_value::<Queries>(plan.body.clone())?.queries,
+                reference(&plan),
+            )
+        } else {
+            let reply:ScienceReply<Queries>=self.science_json(task,attempt,Some("literature"),
+            "为候选生成多角度英文论文检索式，覆盖核心机制、研究问题、数学模型、应用场景、最近 baseline、关键假设、目标指标、同义词以及新旧术语。初批给出 4—6 条，每条使用 3—8 个核心术语，不写长句或检索平台不支持的布尔表达式。查询用于查找近邻和反驳材料。输出严格 JSON {\"queries\":[字符串]}，不要尾逗号。",
+            json!({"idea":compact_record(&idea),"context":self.science_context(task,&["research_context"] )?,"revision_reason":self.store.run(&task.run_id)?.reason}),&BTreeSet::new(),usage).await?;
+            if reply.value.queries.is_empty() {
+                bail!("候选核查没有生成检索词");
+            }
+            let plan = self.science_record(
+                task,
+                attempt,
+                "idea_query_plan",
+                "候选检索式",
+                json!({"queries":reply.value.queries}),
+                EvidenceKind::Inference,
+                vec![idea_ref.clone(), reply.trace],
+            )?;
+            let queries = serde_json::from_value::<Queries>(plan.body.clone())?.queries;
+            let plan_ref = reference(&plan);
+            self.store.insert_record(&plan)?;
+            (queries, plan_ref)
+        };
+        let settings = self.execution_settings(task, attempt)?;
+        let mut keys = BTreeMap::new();
+        for service in &settings.services {
+            if let Some(reference) = &service.credential_ref {
+                if let Ok(key) = self.credentials.get(reference) {
+                    keys.insert(service.kind.clone(), key);
+                }
+            }
+        }
+        let mut sources = settings
+            .services
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && [
+                        "crossref",
+                        "openalex",
+                        "sciverse",
+                        "semantic_scholar",
+                        "arxiv",
+                        "europepmc",
+                        "dblp",
+                    ]
+                    .contains(&s.kind.as_str())
+            })
+            .map(|s| s.kind.clone())
+            .collect::<Vec<_>>();
+        if sources.is_empty() {
+            sources = vec!["crossref".into(), "arxiv".into()];
+        }
+        let search = haopaper_literature::search::PaperSearchService::new(settings.services, keys)?;
+        let mut trace_map = self
+            .store
+            .latest_attempt_records(&task.project_id, &attempt.id, "search_trace")?
+            .into_iter()
+            .map(|r| {
+                (
+                    (
+                        r.body["query"].as_str().unwrap_or("").to_owned(),
+                        r.body["source"].as_str().unwrap_or("").to_owned(),
+                    ),
+                    r,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let previous_work =
+            self.store
+                .latest_attempt_records(&task.project_id, &attempt.id, "prior_work")?;
+        let mut work_refs = previous_work.iter().map(reference).collect::<Vec<_>>();
+        let mut papers = previous_work
+            .iter()
+            .map(|r| {
+                r.body["doi"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{}:{}", r.body["source"], r.body["source_id"]))
+            })
+            .collect::<BTreeSet<_>>();
+        for query in &queries {
+            let pending = sources
+                .iter()
+                .filter(|source| {
+                    trace_map
+                        .get(&(query.clone(), (*source).clone()))
+                        .is_none_or(|r| r.body["state"] == "waiting")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut wait = 0;
+            for trace in search.search(query, &pending, 8).await {
+                wait = wait.max(trace.retry_after_seconds.unwrap_or(0));
+                let r = self.science_record(
+                    task,
+                    attempt,
+                    "search_trace",
+                    &format!("{} · {query}", trace.source),
+                    &trace,
+                    EvidenceKind::Literature,
+                    vec![idea_ref.clone(), query_ref.clone()],
+                )?;
+                let trace_ref = reference(&r);
+                self.store.insert_record(&r)?;
+                trace_map.insert((query.clone(), trace.source.clone()), r);
+                for paper in trace.papers {
+                    let identity = paper.doi.clone().unwrap_or_else(|| {
+                        format!("{}:{}", json!(paper.source), json!(paper.source_id))
+                    });
+                    if !papers.insert(identity) {
+                        continue;
+                    }
+                    let record = self.science_record(
+                        task,
+                        attempt,
+                        "prior_work",
+                        &paper.title,
+                        &paper,
+                        EvidenceKind::Literature,
+                        vec![trace_ref.clone()],
+                    )?;
+                    work_refs.push(reference(&record));
+                    self.store.insert_record(&record)?;
+                }
+            }
+            if wait > 0 {
+                return Err(haopaper_literature::search::ServiceWait {
+                    message: "文献源限流，保存已完成检索并等待后接续".into(),
+                    retry_after_seconds: wait,
+                }
+                .into());
+            }
+        }
+        let successes = trace_map
+            .values()
+            .filter(|r| r.body["state"] == "completed")
+            .count();
+        if successes == 0 {
+            bail!("候选全部检索请求失败，不能据此判断没有已发表工作");
+        }
+        let trace_refs = trace_map.values().map(reference).collect::<Vec<_>>();
+        let record=self.science_record(task,attempt,"idea_search","候选联网核查",json!({"idea_ref":idea_ref,"queries":queries,"search_refs":trace_refs,"work_refs":work_refs,"successful_requests":successes,"scope":"metadata_and_available_abstracts"}),EvidenceKind::Literature,trace_refs.into_iter().chain(work_refs).collect())?;
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"search_complete":true}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
+        )
+    }
+
+    pub(super) async fn novelty_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let ideas =
+            self.store
+                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
+        let reviews =
+            self.store
+                .stage_records(&task.project_id, "novelty_review", task.research_revision)?;
+        let children = ideas
+            .iter()
+            .filter(|idea| {
+                !reviews
+                    .iter()
+                    .any(|r| r.body["idea_ref"] == json!(reference(idea)))
+            })
+            .map(|idea| {
+                self.science_child(
+                    task,
+                    "idea_novelty",
+                    Stage::NoveltyReview,
+                    json!({"idea_ref":reference(idea)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            self.store
+                .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+            return Ok(());
+        }
+        let rejected = reviews
+            .iter()
+            .filter(|r| r.body["status"] == "rejected")
+            .count();
+        if !reviews.is_empty() && rejected == ideas.len() {
+            self.store.set_outcome(
+                &task.run_id,
+                "no_viable_direction",
+                "所有候选均被具体文献核查证据否定",
+            )?;
+            return self.finish_science_stage(
+                task,
+                attempt,
+                vec![],
+                Stage::FinalValidation,
+                "本轮未找到可行方向，后续未执行阶段不会被标记通过",
+                reviews.iter().map(reference).collect(),
+                "novelty reviewers",
+                usage,
+            );
+        }
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![],
+            Stage::ModelDebate,
+            "候选新颖性、近邻差异与证据缺口已分别记录",
+            reviews.iter().map(reference).collect(),
+            "novelty reviewers",
+            usage,
+        )
+    }
+
+    pub(super) async fn review_idea_novelty(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let idea_ref: ObjectRef = serde_json::from_value(task.input["idea_ref"].clone())?;
+        let idea = self.store.record(&task.project_id, &idea_ref)?;
+        let search = self
+            .store
+            .stage_records(&task.project_id, "idea_search", task.research_revision)?
+            .into_iter()
+            .find(|r| r.body["idea_ref"] == json!(idea_ref))
+            .context("候选尚无联网检索结果")?;
+        let work_refs: Vec<ObjectRef> = serde_json::from_value(search.body["work_refs"].clone())?;
+        let mut works = work_refs
+            .iter()
+            .map(|r| self.store.latest_record(&task.project_id, &r.id))
+            .collect::<Result<Vec<_>>>()?;
+        if self
+            .prepare_prior_sources(task, attempt, &idea, &works, usage)
+            .await?
+        {
+            return Ok(());
+        }
+        works = works
+            .iter()
+            .map(|r| self.store.latest_record(&task.project_id, &r.id))
+            .collect::<Result<Vec<_>>>()?;
+        let source_states=self.store.stage_records(&task.project_id,"prior_work_reading",task.research_revision)?.into_iter()
+            .filter(|r|works.iter().any(|w|r.body["work_ref"]["id"]==w.id))
+            .map(|r|json!({"title":works.iter().find(|w|r.body["work_ref"]["id"]==w.id).map(|w|w.title.clone()),"state":r.body["state"],"reason":r.body["reason"],"issues":r.body["issues"]})).collect::<Vec<_>>();
+        let search_input = json!({"queries":search.body["queries"],"successful_requests":search.body["successful_requests"],"scope":search.body["scope"],"search_refs":search.body["search_refs"]});
+        let reply:ScienceReply<NoveltyReview>=self.science_json_checked(task,attempt,Some("literature"),
+            "比较当前候选与真实最近邻工作。输出 NoveltyReview：idea_ref，status（unverified/searching/overlap_found/adjacent/possibly_distinct/strongly_distinct_candidate/needs_debate/rejected），comparisons 数组（每项 work_ref、problem、assumptions、model、mechanism、algorithm、objective、dataset、scenario、metric、evidence_scope、overlap、difference，除 work_ref 外为字符串），search_refs，conclusion，missing_evidence 字符串数组，rejection_evidence 引用数组。work_ref 只能逐字复制 works 数组中的 ref，不可使用 context、idea 或 search 自身的 ref；无法对应真实论文的条目写入 missing_evidence。evidence_scope 必须逐字复制对应 work.body.evidence_scope（如 metadata 或 metadata_and_abstract），不得追加标点或解释，也不能将摘要或元数据标为全文。没有近邻比较或缺少关键原文时保留未核查/待补证据，不以一次搜索无结果证明创新。reject 必须有具体反驳依据，服务失败不能作为反驳。",
+            json!({"context":self.science_context(task,&["research_context"] )?,"idea":compact_record(&idea),"search":search_input,"works":works.iter().map(comparison_record).collect::<Vec<_>>(),"full_text_acquisition":source_states,"allowed_comparison_sources":works.iter().map(|w|json!({"work_ref":reference(w),"evidence_scope":w.body["evidence_scope"],"title":w.title})).collect::<Vec<_>>()}),&BTreeSet::new(),usage,|value|self.check_novelty_contract(task,&idea_ref,&search,&works,value)).await?;
+        let mut refs = self.validate_model_refs(task, &reply.value)?;
+        refs.push(reply.trace);
+        let record = self.science_record(
+            task,
+            attempt,
+            "novelty_review",
+            &format!("{} · 新颖性核查", idea.title),
+            reply.value,
+            EvidenceKind::Inference,
+            refs,
+        )?;
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"reviewed":true}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
+        )
+    }
+
+    fn check_novelty_contract(
+        &self,
+        task: &ResearchTask,
+        idea_ref: &ObjectRef,
+        search: &Record,
+        works: &[Record],
+        value: &NoveltyReview,
+    ) -> Result<()> {
+        if &value.idea_ref != idea_ref {
+            bail!("新颖性审查引用了不同候选版本");
+        }
+        value.validate()?;
+        let allowed_searches: Vec<ObjectRef> =
+            serde_json::from_value(search.body["search_refs"].clone())?;
+        if value
+            .search_refs
+            .iter()
+            .any(|r| !allowed_searches.contains(r))
+        {
+            bail!("新颖性审查没有引用该候选的实际检索回执");
+        }
+        for comparison in &value.comparisons {
+            if let Some(current) = works.iter().find(|w| {
+                w.id == comparison.work_ref.id && w.revision != comparison.work_ref.revision
+            }) {
+                bail!(
+                    "《{}》的当前 works.ref 是对象版本 {}，本次引用的是旧版本 {}；原始检索或读取回执中的旧 work_ref 不能代表后续全文补充。请复制 works.ref 及其 evidence_scope",
+                    current.title,
+                    current.revision,
+                    comparison.work_ref.revision
+                );
+            }
+            let work = works
+                .iter()
+                .find(|w| reference(w) == comparison.work_ref)
+                .context("work_ref 必须选自 works 数组的 ref；上下文、候选与检索索引不是文献，无法定位的已有工作应列为 missing_evidence")?;
+            if comparison.evidence_scope
+                != work.body["evidence_scope"].as_str().unwrap_or("metadata")
+            {
+                bail!(
+                    "evidence_scope 必须逐字复制该 work.body.evidence_scope，不可追加句号或解释；不可将摘要或元数据提升为全文"
+                );
+            }
+        }
+        if value.status == NoveltyStatus::Rejected {
+            let mut substantive = false;
+            for evidence in &value.rejection_evidence {
+                let r = self.store.record(&task.project_id, evidence)?;
+                if r.kind == "prior_work"
+                    || (r.kind == "evidence_claim" && r.body["quote_located"] == true)
+                {
+                    substantive = true;
+                }
+                if r.kind == "search_trace" && r.body["state"] != "completed" {
+                    bail!("检索失败不能作为候选淘汰证据");
+                }
+            }
+            if !substantive {
+                bail!("候选淘汰缺少真实近邻工作或可定位原文证据");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn debate_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let ideas =
+            self.store
+                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
+        let novelty =
+            self.store
+                .stage_records(&task.project_id, "novelty_review", task.research_revision)?;
+        let all_sessions =
+            self.store
+                .stage_records(&task.project_id, "debate", task.research_revision)?;
+        let scope_rejected = self
+            .store
+            .stage_records(
+                &task.project_id,
+                "scope_change_decision",
+                task.research_revision,
+            )?
+            .iter()
+            .any(|record| record.body["decision"] == "rejected");
+        // A user decision to keep the original scope excludes the out-of-
+        // scope candidate from downstream selection while preserving its
+        // debate and proposal records for auditability.
+        let sessions = if scope_rejected {
+            all_sessions
+                .into_iter()
+                .filter(|record| record.body["judgment"]["conforms_to_user_scope"] != false)
+                .collect::<Vec<_>>()
+        } else {
+            all_sessions
+        };
+        let eligible = ideas
+            .iter()
+            .filter(|idea| {
+                novelty.iter().any(|n| {
+                    n.body["idea_ref"] == json!(reference(idea)) && n.body["status"] != "rejected"
+                })
+            })
+            .collect::<Vec<_>>();
+        let children = eligible
+            .iter()
+            .filter(|idea| {
+                !sessions
+                    .iter()
+                    .any(|s| s.body["idea_ref"] == json!(reference(idea)))
+            })
+            .map(|idea| {
+                self.science_child(
+                    task,
+                    "idea_debate",
+                    Stage::ModelDebate,
+                    json!({"idea_ref":reference(idea)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            self.store
+                .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+            return Ok(());
+        }
+        let survived = sessions
+            .iter()
+            .filter(|s| {
+                s.body["formal"] == true
+                    && s.body["judgment"]["verdict"] == "survived"
+                    && s.body["judgment"]["conforms_to_user_scope"] == true
+            })
+            .count();
+        if survived > 0 {
+            return self.finish_science_stage(
+                task,
+                attempt,
+                vec![],
+                Stage::IdeaSelection,
+                "正式三模型辩论已形成可继续研究的候选，其余意见与缺项保留",
+                sessions.iter().map(reference).collect(),
+                "three distinct core models",
+                usage,
+            );
+        }
+        if !sessions.is_empty()
+            && sessions.iter().all(|s| {
+                s.body["judgment"]["verdict"] == "reject"
+                    || s.body["judgment"]["verdict"] == "overlap_found"
+            })
+        {
+            self.store.set_outcome(
+                &task.run_id,
+                "no_viable_direction",
+                "合格进入辩论的候选均被正式裁决否定",
+            )?;
+            return self.finish_science_stage(
+                task,
+                attempt,
+                vec![],
+                Stage::FinalValidation,
+                "本轮未找到可行方向，保存辩论与否定依据",
+                sessions.iter().map(reference).collect(),
+                "three distinct core models",
+                usage,
+            );
+        }
+        let reasons = sessions
+            .iter()
+            .map(|s| s.body["judgment"].to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if sessions
+            .iter()
+            .any(|s| s.body["judgment"]["conforms_to_user_scope"] == false)
+        {
+            let proposal=self.science_record(task,attempt,"scope_change_proposal","候选调整涉及用户目标或限制",json!({"original_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"proposed_changes":reasons,"restart_stage":Stage::IdeaGeneration,"state":"awaiting_user_decision"}),EvidenceKind::Inference,sessions.iter().map(reference).collect())?;
+            self.store.insert_record(&proposal)?;
+            bail!("辩论提出了涉及用户目标或限制的变更，需先保存用户决定：{reasons}");
+        }
+        for session in sessions
+            .iter()
+            .filter(|s| s.body["judgment"]["verdict"] == "requires_revision")
+        {
+            let old_ref: ObjectRef = serde_json::from_value(session.body["idea_ref"].clone())?;
+            let old = self.store.record(&task.project_id, &old_ref)?;
+            let reply:ScienceReply<CandidateIdea>=self.science_json(task,attempt,Some("proposer"),&format!("根据正式辩论的反驳和必需变化修订候选。在用户原始目标与限制内改变方法或机制，不能修改明确要求。输出完整候选对象。{IDEA_CONTRACT}"),json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"previous_idea":compact_record(&old),"debate":compact_record(session)}),&BTreeSet::new(),usage).await?;
+            reply.value.validate()?;
+            let mut revised = old.clone();
+            revised.revision += 1;
+            revised.created_at = now();
+            revised.attempt_id = Some(attempt.id.clone());
+            revised.title = reply.value.title.clone();
+            revised.body = json!({"idea":reply.value,"novelty_status":"unverified","revision_reason":session.body["judgment"]["required_changes"]});
+            revised.source_refs = vec![old_ref, reference(session), reply.trace];
+            self.store.insert_record(&revised)?;
+        }
+        let reuse = BTreeSet::from(
+            [
+                "research_context",
+                "document_set",
+                "document_review",
+                "evidence_claim",
+                "evidence_chunk",
+                "research_landscape",
+                "problem_map",
+                "candidate_idea",
+            ]
+            .map(Into::into),
+        );
+        self.store.revise_route(
+            task,
+            attempt,
+            Stage::LiteratureVerification,
+            &format!("辩论要求补证或修订后重新核查：{reasons}"),
+            &sessions.iter().map(reference).collect::<Vec<_>>(),
+            &reuse,
+            usage.clone(),
+        )?;
+        Ok(())
+    }
+
+    pub(super) async fn debate_idea(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let idea_ref: ObjectRef = serde_json::from_value(task.input["idea_ref"].clone())?;
+        let idea = self.store.record(&task.project_id, &idea_ref)?;
+        let settings: Settings = match attempt.input.get("_settings") {
+            Some(s) => serde_json::from_value(s.clone())?,
+            None => self.store.settings()?,
+        };
+        let mut identities = BTreeMap::new();
+        for role in ["proposer", "lead_skeptic", "judge"] {
+            let route = settings.resolve_route(&task.project_id, Stage::ModelDebate, Some(role))?;
+            identities.insert(
+                role.to_owned(),
+                BTreeSet::from([settings.model_identity(&route.route.primary, None)?]),
+            );
+        }
+        let primaries = identities
+            .values()
+            .flat_map(|s| s.iter())
+            .collect::<BTreeSet<_>>();
+        if primaries.len() != 3 {
+            bail!("正式辩论需要为提出者、主反方和裁决者配置三个不同模型");
+        }
+        let novelty = self
+            .store
+            .stage_records(&task.project_id, "novelty_review", task.research_revision)?
+            .into_iter()
+            .find(|r| r.body["idea_ref"] == json!(idea_ref))
+            .context("没有当前候选版本的新颖性核查")?;
+        let review: NoveltyReview = serde_json::from_value(novelty.body.clone())?;
+        let evidence = review
+            .comparisons
+            .iter()
+            .map(|c| {
+                self.store
+                    .record(&task.project_id, &c.work_ref)
+                    .map(|r| compact_record(&r))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut turns = vec![];
+        for (role, phase, instruction) in [
+            (
+                "proposer",
+                "proposal",
+                "解释机制、数学动机、已有方法不足、贡献假设与可证伪性。",
+            ),
+            (
+                "lead_skeptic",
+                "challenge",
+                "从近邻工作、数学假设、实验替代解释和工程可行性攻击候选，寻找最强反例。",
+            ),
+            (
+                "proposer",
+                "response",
+                "逐条回应先前反驳。承认未解决问题，不能用改换目标、指标或删除强 baseline 回避反驳。",
+            ),
+            (
+                "lead_skeptic",
+                "recheck",
+                "重新核对回应是否真正解决问题，保留尚未解决的关键反驳及其证据。",
+            ),
+        ] {
+            let exclude = identities
+                .iter()
+                .filter(|(r, _)| r.as_str() != role)
+                .flat_map(|(_, s)| s.iter().cloned())
+                .collect::<BTreeSet<_>>();
+            let reply:ScienceReply<DebateStatement>=self.science_json(task,attempt,Some(role),&format!("{instruction} 输出 {{\"position\":字符串,\"arguments\":[字符串],\"evidence_refs\":[{{id,revision}}],\"unresolved\":[字符串]}}。"),json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"turns":turns}),&exclude,usage).await?;
+            self.validate_model_refs(task, &reply.value)?;
+            identities
+                .entry(role.into())
+                .or_default()
+                .insert(reply.identity.clone());
+            turns.push(DebateTurn {
+                role: role.into(),
+                phase: phase.into(),
+                model_identity: reply.identity,
+                trace_ref: reply.trace,
+                statement: reply.value,
+            });
+        }
+        let exclude = identities
+            .iter()
+            .filter(|(r, _)| r.as_str() != "judge")
+            .flat_map(|(_, s)| s.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        let judge:ScienceReply<DebateJudgment>=self.science_json(task,attempt,Some("judge"),
+            "依据证据、反驳和回应独立裁决。输出 {\"verdict\":\"survived|requires_revision|insufficient_evidence|overlap_found|reject\",\"rationale\":字符串,\"evidence_refs\":[{id,revision}],\"unresolved\":[字符串],\"required_changes\":[字符串],\"conforms_to_user_scope\":bool}。多数赞同不等于证据。重要近邻或核心机制缺证据时应保留不足状态；正常否定也是有效科研结果。",
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"turns":turns}),&exclude,usage).await?;
+        self.validate_model_refs(task, &judge.value)?;
+        let session = DebateSession {
+            idea_ref: idea_ref.clone(),
+            turns,
+            judge_model: judge.identity,
+            judge_trace: judge.trace,
+            judgment: judge.value,
+            formal: true,
+        };
+        session.validate()?;
+        let mut refs = session
+            .turns
+            .iter()
+            .map(|t| t.trace_ref.clone())
+            .collect::<Vec<_>>();
+        refs.extend([idea_ref, reference(&novelty), session.judge_trace.clone()]);
+        let record = self.science_record(
+            task,
+            attempt,
+            "debate",
+            &format!("{} · 正式辩论", idea.title),
+            session,
+            EvidenceKind::Inference,
+            refs,
+        )?;
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"formal":true}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
+        )
+    }
+
+    pub(super) async fn selection_stage(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        #[derive(Deserialize, Serialize)]
+        struct Selection {
+            primary: ObjectRef,
+            backups: Vec<ObjectRef>,
+            rationale: String,
+            evidence_refs: Vec<ObjectRef>,
+        }
+        let sessions =
+            self.store
+                .stage_records(&task.project_id, "debate", task.research_revision)?;
+        let mut eligible = BTreeSet::new();
+        for record in &sessions {
+            let session: DebateSession = serde_json::from_value(record.body.clone())?;
+            session.validate()?;
+            if session.judgment.verdict == DebateVerdict::Survived
+                && session.judgment.conforms_to_user_scope
+            {
+                eligible.insert(session.idea_ref);
+            }
+        }
+        let ideas = eligible
+            .iter()
+            .map(|r| self.store.record(&task.project_id, r))
+            .collect::<Result<Vec<_>>>()?;
+        if ideas.is_empty() {
+            bail!("没有通过正式三模型辩论的候选，不能指定主选题");
+        }
+        let reply:ScienceReply<Selection>=self.science_json(task,attempt,Some("judge"),
+            "从通过正式辩论的候选中选择一个主方向，并按实际情况选择 0—2 个备用方向。综合创新证据、理论、可证伪性、近邻风险、计算可行性、成本和失败价值。不得使用未通过的候选补数。输出 {\"primary\":{id,revision},\"backups\":[{id,revision}],\"rationale\":字符串,\"evidence_refs\":[{id,revision}]}。",
+            json!({"context":self.science_context(task,&["research_context"] )?,"eligible_ideas":ideas.iter().map(compact_record).collect::<Vec<_>>(),"debates":sessions.iter().map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
+        let selected = std::iter::once(&reply.value.primary)
+            .chain(&reply.value.backups)
+            .collect::<BTreeSet<_>>();
+        if reply.value.backups.len() > 2
+            || selected.len() != reply.value.backups.len() + 1
+            || selected.iter().any(|r| !eligible.contains(*r))
+        {
+            bail!("选题包含重复或未通过辩论的方向");
+        }
+        let mut refs = self.validate_model_refs(task, &reply.value)?;
+        refs.push(reply.trace);
+        let record = self.science_record(
+            task,
+            attempt,
+            "selected_topic",
+            "主选题与备用方向",
+            reply.value,
+            EvidenceKind::Inference,
+            refs,
+        )?;
+        let gate = vec![reference(&record)];
+        self.finish_science_stage(
+            task,
+            attempt,
+            vec![record],
+            Stage::TheoryFormulation,
+            "主选题来自正式辩论通过的候选，备用位置按实际数量保留",
+            gate,
+            &reply.identity,
+            usage,
+        )
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use haopaper_storage::{CredentialStore, Store};
+    use std::sync::Arc;
+
+    #[test]
+    fn novelty_comparisons_cannot_use_context_refs_or_promote_metadata_to_full_text() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(root.path().join("workspace")).unwrap());
+        let engine = Engine::new(
+            store,
+            Arc::new(CredentialStore::new(root.path().join("credentials")).unwrap()),
+        )
+        .unwrap();
+        let idea_ref = ObjectRef {
+            id: new_id(),
+            revision: 1,
+        };
+        let trace_ref = ObjectRef {
+            id: new_id(),
+            revision: 1,
+        };
+        let work = Record {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "prior_work".into(),
+            title: "Unit test metadata".into(),
+            body: json!({"evidence_scope":"metadata"}),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        let search = Record {
+            body: json!({"search_refs":[trace_ref.clone()]}),
+            ..work.clone()
+        };
+        let task = ResearchTask {
+            id: new_id(),
+            project_id: work.project_id.clone(),
+            run_id: new_id(),
+            research_revision: 1,
+            stage: Stage::NoveltyReview,
+            kind: "idea_novelty".into(),
+            status: TaskStatus::Running,
+            input: json!({}),
+            dependencies: vec![],
+            created_at: now(),
+            updated_at: now(),
+            reason: None,
+            attempt_id: None,
+        };
+        let mut comparison = json!({"work_ref":reference(&work),"evidence_scope":"metadata"});
+        for field in [
+            "problem",
+            "assumptions",
+            "model",
+            "mechanism",
+            "algorithm",
+            "objective",
+            "dataset",
+            "scenario",
+            "metric",
+            "overlap",
+            "difference",
+        ] {
+            comparison[field] = json!("not established in metadata");
+        }
+        let mut review:NoveltyReview=serde_json::from_value(json!({"idea_ref":idea_ref,"status":"adjacent","comparisons":[comparison],"search_refs":[trace_ref],"conclusion":"Full text is required before a novelty judgment.","missing_evidence":["full text"],"rejection_evidence":[]})).unwrap();
+        assert!(
+            engine
+                .check_novelty_contract(
+                    &task,
+                    &idea_ref,
+                    &search,
+                    std::slice::from_ref(&work),
+                    &review
+                )
+                .is_ok()
+        );
+        review.comparisons[0].work_ref = idea_ref.clone();
+        assert!(
+            engine
+                .check_novelty_contract(
+                    &task,
+                    &idea_ref,
+                    &search,
+                    std::slice::from_ref(&work),
+                    &review
+                )
+                .is_err()
+        );
+        review.comparisons[0].work_ref = reference(&work);
+        review.comparisons[0].evidence_scope = "full_text".into();
+        assert!(
+            engine
+                .check_novelty_contract(&task, &idea_ref, &search, &[work], &review)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn comparison_material_has_only_current_work_refs() {
+        let old = ObjectRef {
+            id: new_id(),
+            revision: 3,
+        };
+        let current = Record {
+            id: old.id.clone(),
+            project_id: new_id(),
+            run_id: None,
+            revision: 4,
+            research_revision: 5,
+            kind: "prior_work".into(),
+            title: "verified work".into(),
+            body: json!({"evidence_scope":"full_text","full_text":{"work_ref":old,"document_ref":{"id":new_id(),"revision":1},"evidence":[{"ref":{"id":new_id(),"revision":1},"body":{"quote":"an exact quote"}}]}}),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        let material = super::comparison_record(&current);
+        assert_eq!(material["ref"], json!({"id":current.id,"revision":4}));
+        assert!(material["body"]["full_text"].get("work_ref").is_none());
+        assert!(material["body"]["full_text"].get("document_ref").is_none());
+        assert!(
+            material["body"]["full_text"]["evidence"][0]
+                .get("ref")
+                .is_none()
+        );
+        assert_eq!(
+            material["body"]["full_text"]["evidence"][0]["body"]["quote"],
+            "an exact quote"
+        );
+    }
+}

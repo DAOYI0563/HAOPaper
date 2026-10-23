@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = ["apps/desktop", "apps/ui", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host"]
+default-members = ["apps/desktop", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+[workspace.dependencies]
+haopaper-domain = { path = "crates/domain" }
+haopaper-storage = { path = "crates/storage" }
+haopaper-model-gateway = { path = "crates/model-gateway" }
+haopaper-judgment = { path = "crates/judgment" }
+haopaper-orchestrator = { path = "crates/orchestrator" }
+haopaper-literature = { path = "crates/literature" }
+haopaper-compute = { path = "crates/compute" }
+haopaper-report = { path = "crates/report" }
+haopaper-browser-host = { path = "crates/browser-host" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.22", features = ["v4", "js", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+url = { version = "2", features = ["serde"] }
+futures-util = "0.3"
+tracing = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
+[profile.dev]
+debug = 1

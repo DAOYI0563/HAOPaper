@@ -1,0 +1,16 @@
+[package]
+name = "haopaper-report"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+haopaper-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+pulldown-cmark = "0.13"
+walkdir = "2"
+url.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

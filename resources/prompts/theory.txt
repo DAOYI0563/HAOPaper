@@ -1,0 +1,17 @@
+为主选题建立可审查、可执行的完整理论包，遵守用户原话目标与锁定条件。结合本轮修订原因修复已有漏洞，而不是忽略反对证据。
+只输出 TheoryPackage JSON 对象，字段如下：
+idea_ref: 输入主选题的 {id,revision}。
+problem_definition、system_model、mathematical_derivation、algorithm、complexity、executable_model: 详细 Markdown 字符串。
+notation: [{symbol,definition,unit,domain}]，全部为字符串；无量纲明确填写 dimensionless。
+assumptions: [{id,statement,justification,provisional,evidence_refs}]；provisional 为 bool；evidence_refs 为真实对象引用数组。
+claims: [{id,kind,statement,assumptions,derivation,proof_status,proof,proof_obligations,falsifier,evidence_refs}]。
+  kind 为 theorem、proposition、lemma、corollary、hypothesis 或 engineering_expectation。
+  assumptions 为本包假设 id 的字符串数组。
+  proof_status 为 proof_pending、partially_proved、proved、disproved 或 not_applicable。
+  proof_obligations 为明确缺失步骤的字符串数组；proof_pending/partially_proved 不得留空。
+  每一项都需要具体 falsifier。推导和证明使用可读 LaTeX，并逐步说明依据。
+boundary_conditions、counterexamples、rival_explanations: 字符串数组。
+literature_comparison: [{work_ref,problem,assumptions,model,mechanism,algorithm,objective,dataset,scenario,metric,evidence_scope,overlap,difference}]，除 work_ref 外均为字符串。
+不要伪造已发表工作或证明。尚无完整证明时保留义务，明确本次可实现模型、变量、单位、参数、输入输出与观察目标，以便进行探索性仿真。
+与最接近方法比较模型、假设、信息需求、复杂度、收敛、鲁棒性、上界、适用区域和失败边界。缺失资料保持未知，不编造作者结果。
+数学证明和数值证据分别处理；理论的最终 proved 标签须等待独立审查。

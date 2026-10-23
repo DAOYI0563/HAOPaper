@@ -1,0 +1,95 @@
+# HAOPaper
+
+HAOPaper 是一个面向单人研究者的本地 AI 科研工作台。它从模糊的研究意图和 PDF 文献出发，自动推进“文献证据 → 问题发现 → 候选选题 → 多模型辩论 → 理论建模 → 远程仿真 → 复核迭代 → 科研资料导出”的闭环。
+
+论文写作仍由研究者完成；HAOPaper 只负责论文正式撰写之前的科研工作。
+
+## 当前范围
+
+首个交付版本对应方案中的 Phase 0–7A：
+
+- Windows x64 当前用户安装版，Rust + Tauri 2 + Leptos 0.8 + SQLite。
+- PDF 导入、MinerU 解析、证据定位与质量复核。
+- 多源文献检索、新颖性核查、三模型辩论与裁决。
+- 理论包、证明义务、主张—实验映射。
+- Python / MATLAB 远程仿真，支持固定 Linux 服务器、分片与断点恢复。
+- 理论—仿真冲突后的修订、局部重做与历史保留。
+- 离线 HTML、可编辑 Markdown、代码与原始数据的完整导出。
+- 阶段检查点、Git 历史、自动增量备份与跨电脑恢复。
+
+Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入首版。导出物会明确标记“仿真阶段”，不会把未执行的硬件工作显示为已验证。
+
+## 技术结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `crates/domain` | 领域对象、状态机、数据合同与配置校验 |
+| `crates/storage` | SQLite 迁移、工作流、修订、备份、凭据与 Git 检查点 |
+| `crates/model-gateway` | OpenAI Chat / Responses / Anthropic Messages 三类协议与流式解析 |
+| `crates/judgment` | Jev / Laya 等结构化判断服务适配 |
+| `crates/literature` | 文献检索、SciVerse、PDF 获取与 MinerU |
+| `crates/compute` | SSH/SFTP、作业启动、环境检查与作业回执 |
+| `crates/orchestrator` | 科研阶段调度、模型调用、证据链与恢复 |
+| `crates/report` | 冻结版本的离线 HTML / Markdown 导出 |
+| `crates/browser-host` | 浏览器 Native Messaging Host |
+| `crates/job-runner` | Linux 端独立作业启动器 |
+| `apps/desktop` | Tauri 桌面壳、托盘、单实例与原生命令 |
+| `apps/ui` | Leptos CSR + Tailwind 界面 |
+| `browser-extension` | Edge / Chrome / Firefox 网页连接扩展 |
+
+完整产品与验收规格见 [总纲.md](总纲.md)，界面示例见 [界面预览.html](界面预览.html)。
+
+## 开发环境
+
+- Rust 1.95（由 `rust-toolchain.toml` 固定）
+- Node.js 20+ 与 npm
+- Windows 10 22H2 / Windows 11 x64 用于运行桌面版
+- 可选：`cargo-xwin` 用于在 Linux/WSL 交叉编译 Windows 目标
+- 可选：Trunk（或使用 `scripts/install-trunk.sh` 安装到 `.tools/`）
+
+安装前端依赖并构建界面资源：
+
+```bash
+npm ci
+npm run ui:build
+```
+
+运行原生测试：
+
+```bash
+cargo test \
+  -p haopaper-domain -p haopaper-storage -p haopaper-model-gateway \
+  -p haopaper-judgment -p haopaper-orchestrator -p haopaper-literature \
+  -p haopaper-compute -p haopaper-report -p haopaper-browser-host
+```
+
+代码检查：
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D clippy::correctness
+```
+
+Windows 桌面开发与打包：
+
+```bash
+npm run desktop:dev
+npm run desktop:build
+```
+
+`desktop:build` 会构建 Linux JobRunner、浏览器 Host、阅读资源与 NSIS 安装包。完整的 Windows 安装、WebView2、托盘、扩展注册和性能验收必须在真实 Windows 环境执行。
+
+## 数据与凭据
+
+- 默认工作区位于当前用户的本地应用数据目录；可用 `HAOPAPER_DATA_DIR` 或 `--data-dir` 覆盖。
+- 凭据保存在项目目录之外，Windows 下使用 DPAPI 绑定当前用户。
+- 备份与迁移包不包含明文凭据；换机恢复后需要重新绑定。
+- 项目数据、备份和导出目录默认不进入 Git。
+
+## 测试范围
+
+当前仓库包含领域合同、存储迁移、备份恢复、模型协议、结构化判断、文献检索、作业生命周期和导出路径的测试，以及 Windows 端的浏览器扩展与桌面冒烟脚本。Windows 专属能力（DPAPI、命名管道、Host 注册）需要在 Windows 或 Windows CI 上验证。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。

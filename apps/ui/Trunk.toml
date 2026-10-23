@@ -1,0 +1,12 @@
+[build]
+target = "index.html"
+dist = "../../dist"
+filehash = false
+
+[watch]
+ignore = ["../../target", "../desktop", "../../crates/storage", "../../crates/orchestrator"]
+
+[serve]
+port = 1420
+open = false
+ws_protocol = "ws"

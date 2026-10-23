@@ -1,0 +1,10 @@
+import {mkdir,copyFile,cp} from 'node:fs/promises';
+import {resolve,join} from 'node:path';
+const destination='apps/desktop/reading-assets';
+const target=resolve(process.env.CARGO_TARGET_DIR??'target');
+await mkdir(destination,{recursive:true});
+for(const name of ['katex.min.js','katex.min.css'])await copyFile(`node_modules/katex/dist/${name}`,`${destination}/${name}`);
+await cp('node_modules/katex/dist/fonts',`${destination}/fonts`,{recursive:true});
+await copyFile('resources/report/math.js',`${destination}/math.js`);
+await copyFile('node_modules/katex/LICENSE',`${destination}/LICENSE-katex.txt`);
+await cp(destination,join(target,'x86_64-pc-windows-msvc','release','reading-assets'),{recursive:true});

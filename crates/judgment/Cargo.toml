@@ -1,0 +1,16 @@
+[package]
+name = "haopaper-judgment"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+haopaper-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+

@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>HAOPaper · 科研工作台界面预览</title>
+  <link rel="icon" href="data:,">
+  <style>
+    @layer theme, base, components, utilities;
+    @layer theme {
+      :root {
+        --canvas:#f5f7f8; --surface:#ffffff; --subtle:#f0f3f4; --sidebar:#f9fafb;
+        --text:#18282d; --muted:#586a72; --faint:#65777f; --line:#dee6e8; --control-line:#81949c;
+        --primary:#0f766e; --primary-hover:#115e59; --on-primary:#ffffff;
+        --tint:#eaf5f2; --tint-text:#12665c; --amber:#8a4c0a; --amber-bg:#fff5e4;
+        --blue:#315ec4; --plot-muted:#8191a7; --red:#b42333; --red-bg:#fff0f1;
+        --shadow:0 12px 36px rgb(22 45 53 / .08); --radius:12px;
+        --font:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+        --mono:"Cascadia Code","SFMono-Regular",Consolas,monospace;
+      }
+      [data-theme="dark"] {
+        --canvas:#10191d; --surface:#162328; --subtle:#1c2c32; --sidebar:#131e23;
+        --text:#e6eef0; --muted:#b0c0c7; --faint:#a0b2bb; --line:#30434b; --control-line:#718892;
+        --primary:#62d6bd; --primary-hover:#88e5d0; --on-primary:#102c27;
+        --tint:#193a34; --tint-text:#9be4d2; --amber:#f2c780; --amber-bg:#3a2d1a;
+        --blue:#8dacf9; --plot-muted:#9facc0; --red:#ffa2ad; --red-bg:#40252c;
+        --shadow:0 12px 36px rgb(0 0 0 / .22);
+      }
+    }
+    @layer base {
+      *{box-sizing:border-box}
+      body{margin:0;background:var(--canvas);color:var(--text);font:14px/1.6 var(--font)}
+      button,input,textarea,select{font:inherit}
+      button{cursor:pointer;color:inherit}
+      button,input,textarea,select{border:1px solid var(--line);border-radius:8px}
+      button{background:var(--surface);transition:background .15s,color .15s,border-color .15s}
+      button:hover{background:var(--subtle)}
+      button:active{filter:brightness(.96)}
+      button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{
+        outline:3px solid var(--primary);outline-offset:3px
+      }
+      input,textarea,select{background:var(--surface);color:var(--text);padding:10px 12px;min-width:0}
+      textarea{resize:vertical}
+      h1,h2,h3,p{margin:0}
+      h1{font-size:25px;line-height:1.35;letter-spacing:-.025em;font-weight:650}
+      h2{font-size:16px;line-height:1.5;font-weight:650}
+      h3{font-size:14px;font-weight:650}
+      a{color:var(--primary);text-underline-offset:3px}
+      code,kbd{font-family:var(--mono);font-size:.88em}
+      kbd{border:1px solid var(--line);border-radius:4px;padding:1px 5px;white-space:nowrap}
+      svg.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+      svg.sprite{position:absolute;width:0;height:0;overflow:hidden}
+      [hidden]{display:none!important}
+      ::selection{background:var(--tint);color:var(--text)}
+    }
+    @layer components {
+      .app{display:grid;grid-template-rows:64px minmax(0,1fr) 29px;height:100dvh;min-height:640px}
+      .topbar{display:flex;align-items:center;padding:0 22px;gap:22px;background:var(--surface);border-bottom:1px solid var(--line)}
+      .brand{display:flex;align-items:center;gap:10px;min-width:188px;font-size:19px;font-weight:750;letter-spacing:-.6px}
+      .mark{display:grid;place-items:center;width:33px;height:33px;border-radius:10px;color:var(--on-primary);background:var(--primary)}
+      .mark svg{width:23px;height:23px}
+      .crumb{font-size:12px;display:flex;gap:10px;align-items:center;color:var(--muted);min-width:0;flex:1}
+      .crumb strong{color:var(--text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .preview-pill{font-size:11px;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:3px 7px;white-space:nowrap;color:var(--muted)}
+      .icon-button{width:36px;height:36px;display:inline-grid;place-items:center;flex:none}
+      .search-button{display:flex;align-items:center;gap:9px;font-size:12px;padding:8px 10px;color:var(--muted);background:var(--canvas)}
+      .search-button kbd{margin-left:18px}
+      .top-actions{display:flex;align-items:center;gap:8px}
+      .shell{display:grid;grid-template-columns:214px minmax(0,1fr);min-height:0}
+      .sidebar{background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 13px 16px;gap:24px;overflow:auto}
+      .workspace-switch{padding:11px;display:flex;align-items:center;gap:9px;text-align:left;width:100%;background:var(--surface)}
+      .workspace-initial{display:grid;place-items:center;width:30px;height:30px;border:1px solid var(--line);border-radius:8px;font-weight:650;background:var(--canvas)}
+      .workspace-switch small{display:block;font-size:11px;color:var(--muted)}
+      .nav-label{color:var(--faint);font-size:11px;letter-spacing:.08em;padding:0 12px;margin-bottom:9px}
+      .nav-list{display:flex;flex-direction:column;gap:4px}
+      .nav-item{display:flex;align-items:center;gap:11px;width:100%;text-align:left;border-color:transparent;background:transparent;padding:10px 12px;font-size:13px}
+      .nav-item[aria-current="page"]{color:var(--tint-text);background:var(--tint);font-weight:650}
+      .nav-item .nav-count{margin-left:auto;font:11px var(--mono);color:var(--muted)}
+      .sidebar-bottom{margin-top:auto;border-top:1px solid var(--line);padding-top:14px}
+      .connection-note{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;padding:10px 12px}
+      .dot{width:6px;height:6px;border-radius:50%;background:var(--faint);display:inline-block;flex:none}
+      .dot.active{background:var(--primary)}
+      .main-layout{display:grid;grid-template-columns:minmax(0,1fr) 334px;min-height:0}
+      .workspace-main{padding:28px 28px 40px;overflow:auto;min-width:0;scroll-padding:24px}
+      .page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}
+      .eyebrow{font:11px var(--mono);color:var(--faint);letter-spacing:.13em;margin-bottom:10px}
+      .subtitle{margin-top:8px;color:var(--muted);font-size:12px}
+      .button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 12px;font-size:12px;font-weight:550;min-height:36px;white-space:nowrap}
+      .button.primary{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+      .button.primary:hover{background:var(--primary-hover)}
+      .button.quiet{border-color:transparent;background:transparent;color:var(--muted);padding-inline:6px}
+      .button-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+      .stage-strip{display:flex;align-items:center;gap:0;margin-bottom:24px;padding:15px 17px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+      .stage{display:flex;align-items:center;gap:7px;font-size:11px;white-space:nowrap;color:var(--muted)}
+      .stage-no{width:23px;height:23px;border-radius:50%;display:grid;place-items:center;font:11px var(--mono);border:1px solid var(--line)}
+      .stage.done .stage-no{background:var(--tint);color:var(--tint-text);border-color:transparent}
+      .stage.now{font-weight:650;color:var(--primary)}
+      .stage.now .stage-no{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+      .stage-connector{height:1px;background:var(--line);flex:1;min-width:9px;margin:0 9px}
+      .view{display:flex;flex-direction:column;gap:19px}
+      .panel{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
+      .panel-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px;border-bottom:1px solid var(--line)}
+      .panel-body{padding:20px}
+      .panel-kicker{font-size:11px;letter-spacing:.12em;color:var(--primary);margin-bottom:8px}
+      .question{padding:20px 22px;border-left:3px solid var(--primary)}
+      .question h2{font-size:17px}
+      .question p{margin-top:8px;color:var(--muted);font-size:12px;max-width:64ch}
+      .tag{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;padding:3px 8px;font-size:11px;font-weight:550;border-radius:5px;color:var(--tint-text);background:var(--tint)}
+      .tag.amber{color:var(--amber);background:var(--amber-bg)}
+      .tag.neutral{color:var(--muted);background:var(--subtle)}
+      .tag.red{color:var(--red);background:var(--red-bg)}
+      .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:21px}
+      .stat{padding-right:14px;border-right:1px solid var(--line)}
+      .stat:last-child{border-right:0}
+      .stat small{font-size:11px;color:var(--muted);display:block}
+      .stat strong{font-size:23px;line-height:1.7;letter-spacing:-.7px;font-weight:600;font-variant-numeric:tabular-nums}
+      .stat span{font-size:11px;color:var(--faint);margin-left:6px}
+      .chart-wrap{padding:14px 20px 5px}
+      .chart{display:block;width:100%;height:auto;max-height:245px;overflow:visible}
+      .chart text{font:11px var(--font);fill:var(--muted)}
+      .chart .grid-line{stroke:var(--line);stroke-width:1}
+      .chart .curve-a{stroke:var(--primary);stroke-width:2.5;fill:none}
+      .chart .curve-b{stroke:var(--plot-muted);stroke-width:2;fill:none;stroke-dasharray:5 4}
+      .chart .band{fill:var(--tint)}
+      .chart-legend{display:flex;gap:20px;align-items:center;font-size:11px;color:var(--muted);padding:0 20px 17px}
+      .line-key{width:17px;border-top:2px solid var(--primary);display:inline-block;vertical-align:middle;margin-right:6px}
+      .line-key.gray{border-color:var(--plot-muted);border-top-style:dashed}
+      .note-row{display:flex;align-items:flex-start;gap:9px;border-top:1px solid var(--line);padding:12px 20px;background:var(--canvas);font-size:11px;color:var(--muted)}
+      .note-row .icon{width:15px;height:15px;margin-top:2px}
+      .activity-row{display:flex;gap:12px;padding:12px 0;align-items:flex-start}
+      .activity-row+.activity-row{border-top:1px solid var(--line)}
+      .activity-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:8px;flex:none;background:var(--subtle);color:var(--primary)}
+      .activity-copy{min-width:0;flex:1}
+      .activity-copy strong{font-size:12px;font-weight:550}
+      .activity-copy p{font-size:11px;color:var(--muted);margin-top:3px}
+      .activity-rev{font:11px var(--mono);color:var(--faint);padding-top:3px;white-space:nowrap}
+      .chat{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--surface)}
+      .chat-head{display:flex;align-items:center;justify-content:space-between;padding:21px 20px;border-bottom:1px solid var(--line)}
+      .chat-title{display:flex;gap:9px;align-items:center}
+      .chat-title h2{font-size:14px}
+      .chat-title p{font-size:11px;color:var(--muted)}
+      .chat-body{flex:1;overflow:auto;padding:21px 20px;min-height:0;scroll-padding:16px}
+      .chat-context{display:flex;gap:8px;padding:9px 11px;border:1px solid var(--line);border-radius:7px;font-size:11px;color:var(--muted);margin-bottom:23px}
+      .message{margin-bottom:21px}
+      .speaker{display:flex;gap:7px;align-items:center;font-size:11px;font-weight:600;margin-bottom:9px}
+      .avatar{display:grid;place-items:center;width:22px;height:22px;border-radius:7px;background:var(--tint);color:var(--tint-text);font-size:11px}
+      .avatar.user{background:var(--subtle);color:var(--muted)}
+      .message p{font-size:13px;line-height:1.9;overflow-wrap:anywhere}
+      .message.from-user p{padding:11px 13px;border:1px solid var(--line);border-radius:0 10px 10px 10px;background:var(--canvas)}
+      .check-list{padding-left:18px;margin:9px 0;font-size:13px;color:var(--muted);line-height:1.9}
+      .inline-evidence{display:flex;width:100%;padding:9px 10px;gap:8px;align-items:center;font-size:11px;margin-top:13px;text-align:left}
+      .inline-evidence .icon{color:var(--primary);width:16px;height:16px}
+      .chat-hint{color:var(--faint);font-size:11px;margin-top:12px}
+      .chat-compose{padding:16px;border-top:1px solid var(--line)}
+      .suggestions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:11px}
+      .suggestions button{padding:5px 8px;font-size:11px;background:var(--canvas)}
+      .compose-box{border:1px solid var(--control-line);border-radius:10px;overflow:hidden;background:var(--canvas)}
+      .compose-box:focus-within{border-color:var(--primary)}
+      .compose-box textarea{display:block;width:100%;border:0;background:transparent;border-radius:0;padding:11px 12px;min-height:70px;max-height:170px;resize:vertical;font-size:12px}
+      .compose-box textarea:focus-visible{outline:0}
+      .compose-toolbar{display:flex;align-items:center;justify-content:space-between;padding:0 9px 9px;color:var(--faint);font-size:11px}
+      .compose-toolbar button{width:29px;height:29px;border-radius:7px;border:0;background:var(--primary);color:var(--on-primary);display:grid;place-items:center}
+      .compose-footnote{font-size:11px;color:var(--faint);margin-top:8px;text-align:center}
+      .footer{background:var(--surface);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;color:var(--muted);padding:0 18px}
+      .footer-left{display:flex;align-items:center;gap:8px}
+      .table-wrap{overflow-x:auto}
+      table{border-collapse:collapse;width:100%;font-size:12px;text-align:left}
+      th{font-weight:500;font-size:11px;color:var(--faint);background:var(--canvas)}
+      th,td{padding:13px 17px;border-bottom:1px solid var(--line);vertical-align:middle}
+      tr:last-child td{border-bottom:0}
+      .paper-title{font-weight:550;line-height:1.6}
+      .paper-sub{font-size:11px;color:var(--muted);margin-top:4px}
+      .text-link{border:0;background:transparent;color:var(--primary);padding:3px;font-size:11px;text-align:left}
+      .tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:16px}
+      .tabs button{padding:6px 11px;font-size:11px}
+      .tabs button[aria-pressed="true"]{color:var(--tint-text);background:var(--tint);border-color:var(--primary)}
+      .idea{padding:18px 20px;display:flex;gap:13px}
+      .idea+.idea{border-top:1px solid var(--line)}
+      .idea-number{font:18px var(--mono);color:var(--faint);min-width:27px;padding-top:2px}
+      .idea-content{flex:1}
+      .idea-content p{font-size:12px;color:var(--muted);margin-top:7px}
+      .formula{padding:24px;margin:17px 0;background:var(--canvas);border:1px solid var(--line);border-radius:8px;text-align:center;font:20px/1.8 Georgia,"Times New Roman",serif;overflow-x:auto}
+      .prose p{font-size:15px;color:var(--muted);line-height:1.95;margin-top:13px}
+      .prose h3{margin-top:20px}
+      .file-list{display:grid;gap:8px;margin-top:17px}
+      .file-row{display:flex;align-items:center;gap:10px;padding:13px 14px;border:1px solid var(--line);border-radius:8px}
+      .file-row>div{flex:1}
+      .file-row small{display:block;color:var(--muted);font-size:11px}
+      .file-row code{font-size:12px}
+      .empty-note{font-size:12px;color:var(--muted);padding:16px 20px;border:1px dashed var(--line);border-radius:10px}
+      dialog{border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);padding:0;max-width:calc(100vw - 32px);width:540px;max-height:85dvh}
+      dialog::backdrop{background:rgb(8 20 25 / .45)}
+      .dialog-header{padding:19px 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:15px}
+      .dialog-content{padding:22px;max-height:65dvh;overflow:auto}
+      .dialog-content p{font-size:13px;color:var(--muted);line-height:1.9}
+      .dialog-content blockquote{margin:16px 0;padding:15px;border-left:3px solid var(--primary);background:var(--tint);font-size:13px;line-height:1.9}
+      .field{display:grid;gap:6px;margin-top:17px}
+      .field label{font-size:12px;font-weight:550}
+      .field input,.field select{width:100%;font-size:13px;border-color:var(--control-line)}
+      .dialog-note{font-size:11px!important;margin-top:16px!important}
+      .command-input{width:100%;margin-bottom:14px}
+      .command-result{display:flex;gap:9px;align-items:center;width:100%;text-align:left;padding:10px 12px;margin:6px 0;font-size:12px}
+      .toast{position:fixed;left:50%;bottom:46px;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:11px 18px;border-radius:9px;box-shadow:var(--shadow);font-size:12px;max-width:calc(100vw - 32px);z-index:100}
+      .mobile-menu{display:none}
+      .skip-link{position:fixed;top:-60px;left:12px;z-index:200;background:var(--surface);padding:10px}
+      .skip-link:focus{top:8px}
+    }
+    @layer utilities {
+      .muted{color:var(--muted)} .small{font-size:11px} .mono{font-family:var(--mono)}
+      .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+      .mt-12{margin-top:12px} .mt-16{margin-top:16px}
+    }
+    @media(min-width:1600px){.workspace-main{padding:34px 42px}.main-layout{grid-template-columns:minmax(0,1fr) 370px}.chat-body{padding:24px}}
+    @media(max-width:1250px){.shell{grid-template-columns:188px minmax(0,1fr)}.brand{min-width:162px}.workspace-main{padding:22px 20px 32px}.main-layout{grid-template-columns:minmax(0,1fr) 300px}.stage-strip{padding:12px}.stage{font-size:11px}.stage-connector{margin:0 5px}.search-button span,.search-button kbd{display:none}.chat-body{padding:17px}.page-heading{flex-wrap:wrap}.stats{gap:8px}}
+    @media(max-width:1060px){.app{height:auto;min-height:100dvh;grid-template-rows:64px 1fr 29px}.main-layout{grid-template-columns:minmax(0,1fr)}.chat{border-left:0;border-top:1px solid var(--line);min-height:540px;max-height:720px}.workspace-main{overflow:visible}.chat-body{min-height:240px}.sidebar{overflow:visible}.stage{font-size:11px}.shell{min-height:calc(100dvh - 93px)}}
+    @media(max-width:700px){.topbar{padding:0 13px;gap:11px}.brand{min-width:0;font-size:17px}.mark{width:29px;height:29px}.crumb{display:none}.top-actions{margin-left:auto}.preview-pill{font-size:11px}.mobile-menu{display:inline-grid}.shell{grid-template-columns:minmax(0,1fr)}.sidebar{display:none}.nav-open .sidebar{display:flex;position:fixed;z-index:50;inset:64px auto 0 0;width:230px;box-shadow:var(--shadow);overflow:auto}.workspace-main{padding:21px 15px}.stage-strip{flex-wrap:wrap;gap:8px}.stage-connector{display:none}.stage{padding:3px 5px}.stage:not(.now) .stage-no{width:19px;height:19px}h1{font-size:23px}.panel-body{padding:16px}.question{padding:17px}.panel-top{padding:15px 16px}.stats{gap:12px}.stat strong{font-size:21px}.footer .footer-detail{display:none}.search-button{display:none}.chart-wrap{padding-inline:13px}.chart-legend{gap:13px;flex-wrap:wrap}.page-heading .button-row{gap:6px}th,td{padding:12px}.chat-compose{padding:16px}.button{min-height:38px}.icon-button{width:38px;height:38px}}
+    @media(max-width:700px){.chart text{font-size:15px}}
+    @media(max-width:500px){.chart text{font-size:21px}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+  </style>
+</head>
+<body>
+<a class="skip-link" href="#workspace-main">跳到研究内容</a>
+<svg class="sprite" aria-hidden="true"><defs>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v15M3 4h5a4 4 0 0 1 4 2 4 4 0 0 1 4-2h5v15h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3z"/></symbol>
+  <symbol id="i-idea" viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4m-6-7a6 6 0 1 1 8 0c-1 .8-1 1.8-1 2H9c0-.2 0-1.2-1-2z"/></symbol>
+  <symbol id="i-theory" viewBox="0 0 24 24"><path d="M17 4H7l6 8-6 8h10M5 4h2M5 20h2"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 3v17h17M7 15l4-5 4 2 5-7"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.5 8.5 0 0 1 10 3.5 8.5 8.5 0 1 0 20.5 14z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3h6l1-3 3-1-1-3 2-2-2-2 1-3-3-1-1-3z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 10 16-7-7 17-2-8zM11 12l9-9"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 7-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m4 0 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(2 -1) scale(.9)"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v11H3zM3 6V4h7l2 2h7v3"/></symbol>
+</defs></svg>
+<div class="app">
+  <header class="topbar">
+    <button class="icon-button mobile-menu" id="menu-toggle" aria-label="展开导航" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <div class="brand"><span class="mark"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 18V6m14 12V6M5 12h14M9 8l6 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>HAOPaper</div>
+    <div class="crumb"><span>我的工作空间</span><span aria-hidden="true">/</span><strong title="低样本条件下的稳健估计">低样本条件下的稳健估计</strong></div>
+    <div class="top-actions">
+      <button class="search-button" id="open-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>搜索或跳转</span><kbd>Ctrl K</kbd></button>
+      <span class="preview-pill">设计预览</span>
+      <button class="icon-button" id="theme-toggle" aria-label="切换深色主题" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+    </div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar" aria-label="项目导航">
+      <button class="workspace-switch" id="workspace-switch"><span class="workspace-initial">H</span><span><strong>我的研究项目</strong><small>个人工作空间</small></span></button>
+      <nav aria-label="科研阶段"><div class="nav-label">研究工作区</div><div class="nav-list">
+        <button class="nav-item" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>研究总览</button>
+        <button class="nav-item" data-view="papers"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>文献与证据<span class="nav-count">24</span></button>
+        <button class="nav-item" data-view="ideas"><svg class="icon" aria-hidden="true"><use href="#i-idea"/></svg>选题与辩论</button>
+        <button class="nav-item" data-view="theory"><svg class="icon" aria-hidden="true"><use href="#i-theory"/></svg>理论工作台</button>
+        <button class="nav-item" data-view="simulation"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>仿真中心<span class="nav-count">8/12</span></button>
+        <button class="nav-item" data-view="reports"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>成果资料</button>
+      </div></nav>
+      <div class="sidebar-bottom">
+        <button class="nav-item" id="open-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>模型与服务</button>
+        <button class="nav-item" id="open-backups"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>备份与历史</button>
+        <div class="connection-note"><span class="dot"></span>预览模式 · 未连接服务</div>
+      </div>
+    </aside>
+    <div class="main-layout">
+      <main class="workspace-main" id="workspace-main" tabindex="-1">
+        <div class="page-heading">
+          <div><div class="eyebrow">RESEARCH WORKSPACE / 003</div><h1 id="page-title">研究总览</h1><p class="subtitle" id="page-subtitle">低样本条件下的稳健估计 <span aria-hidden="true">·</span> 第 3 次修订</p></div>
+          <div class="button-row"><button class="button" id="pause-demo"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>暂停演示</span></button><button class="button primary" id="open-export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出成果</button></div>
+        </div>
+        <div class="stage-strip" aria-label="示例研究进度：文献与选题已完成，理论与仿真迭代中">
+          <span class="stage done"><span class="stage-no">✓</span>文献</span><span class="stage-connector"></span>
+          <span class="stage done"><span class="stage-no">✓</span>选题</span><span class="stage-connector"></span>
+          <span class="stage done"><span class="stage-no">✓</span>理论</span><span class="stage-connector"></span>
+          <span class="stage now"><span class="stage-no">4</span>仿真迭代</span><span class="stage-connector"></span>
+          <span class="stage"><span class="stage-no">5</span>成果复核</span>
+        </div>
+        <div id="view-root" class="view"></div>
+      </main>
+      <aside class="chat" aria-label="项目研究助手">
+        <div class="chat-head"><div class="chat-title"><span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span><div><h2>研究助手</h2><p>当前项目的对话与任务</p></div></div><span class="tag neutral">示例对话</span></div>
+        <div class="chat-body" id="chat-body">
+          <div class="chat-context"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span>关联：当前研究 · 修订 03</span></div>
+          <div class="message from-user"><div class="speaker"><span class="avatar user">我</span>你</div><p>先检查低样本区域的表现，再决定是否扩大仿真。已有的负结果也保留下来。</p></div>
+          <div class="message"><div class="speaker"><span class="avatar">H</span>HAOPaper</div><p>本轮关注两个问题：</p><ol class="check-list"><li>误差改善是否在不同随机种子下保持一致。</li><li>改善是否来自新增假设，而非方法本身。</li></ol><p>理论证明仍有一项待补充，数值结果会单独记录其适用范围。</p><button class="inline-evidence" data-evidence="claim"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span>主张 C-03 · 查看证据与待证明事项</span></button><p class="chat-hint">以上为界面演示内容，不代表实际研究结论。</p></div>
+        </div>
+        <form class="chat-compose" id="chat-form">
+          <div class="suggestions"><button type="button" data-prompt="解释当前结论">解释当前结论</button><button type="button" data-prompt="查看证据缺口">查看证据缺口</button></div>
+          <div class="compose-box"><label for="chat-input" class="sr-only">向研究助手发送预览消息</label><textarea id="chat-input" placeholder="补充想法，或询问当前研究…" rows="2" maxlength="3000"></textarea><div class="compose-toolbar"><span>Enter 发送 · Shift Enter 换行</span><button type="submit" aria-label="发送预览消息"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button></div></div>
+          <div class="compose-footnote">此预览仅在本页响应，不调用模型或执行任务</div>
+        </form>
+      </aside>
+    </div>
+  </div>
+  <footer class="footer"><div class="footer-left"><span class="dot active" id="demo-dot"></span><span id="demo-state">交互预览 · 示例数据</span></div><span class="footer-detail">离线可用 · 浅色 / 深色主题 · 键盘操作</span><span>HAOPaper / DESIGN 01</span></footer>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-header"><h2 id="dialog-title">详情</h2><button class="icon-button" id="dialog-close" aria-label="关闭对话框"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div><div class="dialog-content" id="dialog-content"></div></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<template id="tpl-overview">
+  <section class="panel question"><div class="panel-kicker">本轮研究问题</div><h2>减少采样数量，如何保持估计稳定性？</h2><p>围绕低样本区域核对误差、方差与假设适用性，先补充能够区分两种解释的实验。</p><div class="stats"><div class="stat"><small>纳入研究的文献</small><strong>24</strong><span>篇</span></div><div class="stat"><small>可追溯的证据</small><strong>68</strong><span>条</span></div><div class="stat"><small>仍待复核的主张</small><strong>3</strong><span>项</span></div></div></section>
+  <section class="panel"><div class="panel-top"><div><h2>低样本区域的误差变化</h2><p class="small muted">仿真视图示意 · 数据用于展示布局</p></div><span class="tag amber">数值支持 · 待复核</span></div><div class="chart-wrap" data-chart></div><div class="chart-legend"><span><i class="line-key"></i>当前方法</span><span><i class="line-key gray"></i>对比方法</span><span style="margin-left:auto">阴影：示例波动范围</span></div><div class="note-row"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>数值吻合用于支持本次测试条件下的判断，证明状态独立保留。</span></div></section>
+  <section class="panel"><div class="panel-top"><h2>本轮研究进展</h2><button class="button quiet" data-view="theory">查看修订 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div><div class="panel-body" style="padding-block:6px"><div class="activity-row"><span class="activity-icon"><svg class="icon" aria-hidden="true"><use href="#i-theory"/></svg></span><div class="activity-copy"><strong>明确估计器的适用条件</strong><p>新增有限样本条件，原证明和待补步骤分别保留。</p></div><span class="activity-rev">REV 03</span></div><div class="activity-row"><span class="activity-icon"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg></span><div class="activity-copy"><strong>补充跨随机种子的稳定性实验</strong><p>示例任务 8 / 12 个分片已有结果，其余等待汇总。</p></div><span class="activity-rev">RUN 003</span></div><div class="activity-row"><span class="activity-icon"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span><div class="activity-copy"><strong>保留一项相反证据</strong><p>该材料将在本轮复核中用于检查边界条件。</p></div><span class="activity-rev">E-014</span></div></div></section>
+</template>
+<template id="tpl-papers">
+  <div class="tabs" aria-label="筛选示例文献"><button aria-pressed="true" data-filter="all">全部材料</button><button aria-pressed="false" data-filter="review">需要复核</button><button aria-pressed="false" data-filter="contrary">相反证据</button></div>
+  <section class="panel"><div class="panel-top"><h2>文献与证据</h2><span class="tag neutral">示例材料</span></div><div class="table-wrap"><table><thead><tr><th>材料与关注内容</th><th>当前关系</th><th>定位</th></tr></thead><tbody><tr data-category="review"><td><div class="paper-title">样例文献 01 · 有限样本下的估计条件</div><div class="paper-sub">P-001 / 方法定义、假设与变量</div></td><td><span class="tag amber">条件待核对</span></td><td><button class="text-link" data-evidence="paper1">第 4 页 →</button></td></tr><tr data-category="contrary"><td><div class="paper-title">样例文献 02 · 小样本失稳情形</div><div class="paper-sub">P-002 / 边界情况与相反证据</div></td><td><span class="tag red">可能矛盾</span></td><td><button class="text-link" data-evidence="paper2">第 7 页 →</button></td></tr><tr data-category="related"><td><div class="paper-title">样例文献 03 · 对比方法的实验设置</div><div class="paper-sub">P-003 / 参数、指标与复现范围</div></td><td><span class="tag">对比材料</span></td><td><button class="text-link" data-evidence="paper3">第 3 页 →</button></td></tr></tbody></table></div></section>
+  <div class="empty-note">材料标题和定位均为设计示例。正式应用会显示实际 PDF、原文片段及各自验证状态。</div>
+</template>
+<template id="tpl-ideas">
+  <section class="panel"><div class="panel-top"><h2>候选方向</h2><span class="tag neutral">按证据保留</span></div><div class="idea"><span class="idea-number">01</span><div class="idea-content"><div class="button-row"><h3>让采样密度响应估计的不确定性</h3><span class="tag">主方向</span></div><p>通过可观察的不确定性信号分配采样，检查低样本条件下的稳定性。</p><button class="text-link mt-12" data-evidence="debate">查看三模型复核分工 →</button></div></div><div class="idea"><span class="idea-number">02</span><div class="idea-content"><div class="button-row"><h3>在估计目标中显式约束波动</h3><span class="tag neutral">备用方向</span></div><p>需要核对额外约束是否改变原问题，以及与已有方法的重叠范围。</p></div></div><div class="idea"><span class="idea-number">03</span><div class="idea-content"><div class="button-row"><h3>扩大同一模型的参数规模</h3><span class="tag amber">保留淘汰记录</span></div><p>示例淘汰理由：尚未形成可区分的新机制，已有证据不足以支持独立创新主张。</p></div></div></section>
+</template>
+<template id="tpl-theory">
+  <section class="panel"><div class="panel-top"><h2>主张 C-03 · 稳健估计目标</h2><span class="tag amber">证明待补</span></div><div class="panel-body prose"><p>当前示例将经验误差与稳定性项分别记录，用于说明数学内容与验证状态如何共同呈现。</p><div class="formula" aria-label="估计参数等于最小化经验损失与正则项之和">θ̂ = arg min<sub>θ</sub> [ L<sub>n</sub>(θ) + λ R(θ) ]</div><h3>本轮采用的条件</h3><p>输入范围、采样方式与参数 λ 均在实验配置中声明。当前数值表现不自动证明该目标在所有条件下有效。</p><h3>待补充事项</h3><p>需要明确正则项与有限样本误差之间的关系，并检查样本分布变化时是否仍满足假设。</p><div class="button-row mt-16"><button class="button" data-evidence="claim">查看证据关联</button><button class="button quiet" data-action="revision">比较修订 02 与 03 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div></div></section>
+</template>
+<template id="tpl-simulation">
+  <section class="panel"><div class="panel-top"><div><h2>本轮实验</h2><p class="small muted">Linux 远程目标 · 配置与执行分开记录</p></div><span class="tag neutral">示例任务</span></div><div class="table-wrap"><table><thead><tr><th>实验目的</th><th>环境</th><th>分片</th><th>状态</th></tr></thead><tbody><tr><td>低样本误差变化</td><td class="mono">Python / uv</td><td class="mono">4 / 4</td><td><span class="tag">结果待复核</span></td></tr><tr><td>跨种子稳定性</td><td class="mono">Python / uv</td><td class="mono">4 / 8</td><td><span class="tag amber">演示运行中</span></td></tr><tr><td>对比方法复现</td><td class="mono">MATLAB</td><td class="mono">—</td><td><span class="tag neutral">环境待配置</span></td></tr></tbody></table></div></section>
+  <section class="panel"><div class="panel-top"><h2>示例结果视图</h2><button class="button quiet" data-action="manifest">查看实验配置 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div><div class="chart-wrap" data-chart></div><div class="chart-legend"><span><i class="line-key"></i>当前方法</span><span><i class="line-key gray"></i>对比方法</span><span>示例数据</span></div></section>
+</template>
+<template id="tpl-reports">
+  <section class="panel"><div class="panel-top"><div><h2>让研究可以被查阅和复现</h2><p class="small muted">导出内容绑定同一研究修订</p></div><span class="tag neutral">导出结构预览</span></div><div class="panel-body"><p class="muted" style="font-size:13px">结论、图表与原始证据放在一起，同时明确哪些工作仍未完成。</p><div class="file-list"><div class="file-row"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><div><code>index.html</code><small>离线总览 · 公式、图表与包内证据链接</small></div><span class="tag">可阅读</span></div><div class="file-row"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><div><code>report.md</code><small>可编辑正文 · 与 HTML 使用同一研究内容</small></div><span class="tag neutral">可编辑</span></div><div class="file-row"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><div><code>code / data / sources</code><small>原始代码、输入、结果与论文材料</small></div><span class="tag neutral">可追溯</span></div><div class="file-row"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><div><code>reproducibility</code><small>环境说明、冻结配置和复现入口</small></div><span class="tag neutral">可复现</span></div></div><div class="button-row mt-16"><button class="button primary" data-action="export">查看导出说明</button><button class="button" data-action="backup">项目备份与迁移</button></div></div></section>
+  <div class="empty-note">科研成果包用于查阅与复现；完整项目备份还会保存运行进度、历史和在途任务标识。</div>
+</template>
+<script>
+  (function () {
+    'use strict';
+    var titles={overview:'研究总览',papers:'文献与证据',ideas:'选题与辩论',theory:'理论工作台',simulation:'仿真中心',reports:'成果资料'};
+    var currentView='overview', paused=false, toastTimer;
+    var root=document.getElementById('view-root'), dialog=document.getElementById('dialog');
+    var chart='<svg class="chart" viewBox="0 0 600 235" role="img" aria-label="示例误差曲线：两种方法的误差随样本量增加而下降，不代表真实实验结果"><g class="grid-line"><path d="M45 25H574M45 66H574M45 107H574M45 148H574M45 189H574"/></g><text x="4" y="28">0.40</text><text x="4" y="69">0.30</text><text x="4" y="110">0.20</text><text x="4" y="151">0.10</text><text x="4" y="192">0.00</text><path class="band" d="M45 50 C90 74 110 95 150 112 S223 145 258 153 S327 170 365 176 S440 180 470 182 S540 186 574 187 L574 175 C540 173 500 169 470 167 S402 163 365 159 S293 137 258 133 S188 96 150 91 S81 47 45 27Z"/><path class="curve-b" d="M45 37 C84 47 116 61 150 76 S216 104 258 112 S324 130 365 138 S433 150 470 153 S537 162 574 164"/><path class="curve-a" d="M45 39 C89 63 113 86 150 102 S222 139 258 143 S326 163 365 168 S438 173 470 175 S538 180 574 181"/><g fill="var(--surface)" stroke="var(--primary)" stroke-width="2"><circle cx="45" cy="39" r="3.5"/><circle cx="150" cy="102" r="3.5"/><circle cx="258" cy="143" r="3.5"/><circle cx="365" cy="168" r="3.5"/><circle cx="470" cy="175" r="3.5"/><circle cx="574" cy="181" r="3.5"/></g><text x="38" y="211">16</text><text x="142" y="211">32</text><text x="250" y="211">64</text><text x="352" y="211">128</text><text x="457" y="211">256</text><text x="561" y="211">512</text><text x="288" y="231">样本量 n</text><text x="46" y="12">相对误差 · 示例数据</text></svg>';
+    function icon(id){return '<svg class="icon" aria-hidden="true"><use href="#i-'+id+'"/></svg>';}
+    function showView(view,focus){
+      if(!titles[view])return;
+      currentView=view;root.replaceChildren(document.getElementById('tpl-'+view).content.cloneNode(true));
+      root.querySelectorAll('[data-chart]').forEach(function(el){el.innerHTML=chart;});
+      document.getElementById('page-title').textContent=titles[view];
+      document.querySelectorAll('.nav-item[data-view]').forEach(function(b){if(b.dataset.view===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+      document.body.classList.remove('nav-open');document.getElementById('menu-toggle').setAttribute('aria-expanded','false');
+      document.getElementById('workspace-main').scrollTop=0;
+      if(focus)document.getElementById('workspace-main').focus({preventScroll:true});
+    }
+    function modal(title,html){document.getElementById('dialog-title').textContent=title;document.getElementById('dialog-content').innerHTML=html;if(!dialog.open)dialog.showModal();}
+    function toast(message){clearTimeout(toastTimer);var el=document.getElementById('toast');el.textContent=message;el.hidden=false;toastTimer=setTimeout(function(){el.hidden=true;},3000);}
+    function evidence(kind){
+      if(kind==='debate'){modal('三模型复核 · 分工示例','<p>正式复核由三个不同模型担任提出者、主反方和裁决者。各自保留独立的证据、反驳和结论。</p><div class="file-list"><div class="file-row"><strong>提出者</strong><span class="muted small">解释机制与可证伪预测</span></div><div class="file-row"><strong>主反方</strong><span class="muted small">查找重叠、反例和条件缺口</span></div><div class="file-row"><strong>裁决者</strong><span class="muted small">按证据汇总并安排下一步</span></div></div><p class="dialog-note">这里仅演示角色呈现，尚未配置或调用实际模型。</p>');return;}
+      var isContrary=kind==='paper2';
+      modal('证据详情 · '+(isContrary?'E-014':'C-03'),'<span class="tag '+(isContrary?'red':'amber')+'">'+(isContrary?'可能矛盾':'条件待核对')+'</span><p class="mt-16">研究主张：在指定的低样本条件下改善估计稳定性。</p><blockquote>'+(isContrary?'示例片段：当采样分布发生变化时，当前条件可能不足以约束估计波动。':'示例片段：比较结果需要明确采样条件、可用信息和评价指标，并分别检查数值表现与证明状态。')+'</blockquote><p>定位：样例文献 '+(isContrary?'02 · 第 7 页':'01 · 第 4 页')+'<br>关联：研究修订 03 / 理论与实验复核</p><p class="dialog-note">这是证据面板的设计示例，不是真实论文引文，也不表示主张已经验证。</p>');
+    }
+    function exportInfo(){modal('成果导出 · 结构预览','<p>正式应用将基于选定研究版本生成：</p><div class="file-list"><div class="file-row">'+icon('file')+'<div><strong>离线 HTML 总览</strong><small>自带样式、公式、图表与证据链接</small></div></div><div class="file-row">'+icon('file')+'<div><strong>可编辑 Markdown</strong><small>保留来源与版本，方便继续整理</small></div></div><div class="file-row">'+icon('folder')+'<div><strong>原始代码与数据</strong><small>附冻结配置、环境说明及复现入口</small></div></div></div><p class="dialog-note">当前只预览导出结构，不生成或下载虚构研究成果。</p>');}
+    function backups(){modal('备份与历史 · 设计说明','<p>关键阶段完成后进行后台增量备份，同时保留立即备份入口。备份目录可放在其他磁盘或外置盘。</p><div class="file-list"><div class="file-row">'+icon('clock')+'<div><strong>完整恢复点</strong><small>研究材料、进度、修订、聊天与任务记录</small></div></div><div class="file-row">'+icon('folder')+'<div><strong>迁移到另一台电脑</strong><small>重新绑定凭据，核对并接管已有作业</small></div></div></div><p class="dialog-note">预览不会读取本地项目，也不会创建实际备份。</p>');}
+    function settings(){
+      modal('模型与服务','<p>生成式模型负责文本推理。Jev 兼容服务与 Laya 决策服务可以分别配置并共存。</p><div class="field"><label for="demo-provider">结构化判断服务</label><select id="demo-provider"><option value="laya">Laya Predict</option><option value="typesafe">Jev · TypeSafe System One</option><option value="vercel">Jev · Vercel Evaluation</option><option value="openrouter">Jev · OpenRouter Decisions</option><option value="custom">自定义 Jev 兼容服务</option></select></div><div class="field"><label for="demo-url">完整请求 URL</label><input id="demo-url" readonly value="https://oxr.example.com/v1/laya/predict"></div><div class="field"><label for="demo-model">模型标识</label><input id="demo-model" readonly value="laya-multilingual"></div><div class="field"><label for="demo-models">模型列表 URL</label><input id="demo-models" readonly value="https://oxr.example.com/v1/models"></div><div class="field"><label for="demo-key">API Key</label><input id="demo-key" type="password" disabled placeholder="正式应用中配置；此预览不读取 local_API_KEY"></div><p class="dialog-note">这里只演示可选协议与端点呈现，不发送网络请求。</p>');
+      document.getElementById('demo-provider').addEventListener('change',function(){
+        var choices={laya:['https://oxr.example.com/v1/laya/predict','laya-multilingual','https://oxr.example.com/v1/models'],typesafe:['https://api.typesafe.ai/v1/systemone','jev-1.13.0','https://api.typesafe.ai/v1/models'],vercel:['https://ai-gateway.vercel.sh/v1/evaluate','typesafe-ai/jev','https://ai-gateway.vercel.sh/v1/models'],openrouter:['https://openrouter.ai/api/alpha/decisions','typesafe/jev-1.13','https://openrouter.ai/api/v1/models'],custom:['https://gateway.example/v1/systemone','自定义模型标识','手动填写']};
+        var chosen=choices[this.value];document.getElementById('demo-url').value=chosen[0];document.getElementById('demo-model').value=chosen[1];document.getElementById('demo-models').value=chosen[2];
+      });
+    }
+    function openSearch(){
+      modal('搜索或跳转','<label for="command-input" class="sr-only">搜索工作区</label><input id="command-input" class="command-input" placeholder="输入文献、理论、仿真或成果…" autocomplete="off"><div id="command-results"></div>');
+      var input=document.getElementById('command-input'), results=document.getElementById('command-results');
+      function render(){
+        results.replaceChildren();var term=input.value.trim();
+        Object.keys(titles).filter(function(k){return !term||titles[k].includes(term);}).forEach(function(k){var b=document.createElement('button');b.className='command-result';b.textContent=titles[k];b.addEventListener('click',function(){dialog.close();showView(k,true);});results.appendChild(b);});
+        if(!results.children.length){var p=document.createElement('p');p.textContent='没有匹配的工作区，请试试“证据”或“仿真”。';results.appendChild(p);}
+      }
+      input.addEventListener('input',render);render();input.focus();
+    }
+    function addMessage(text,user){
+      var node=document.createElement('div');node.className='message'+(user?' from-user':'');
+      var speaker=document.createElement('div');speaker.className='speaker';
+      var avatar=document.createElement('span');avatar.className='avatar'+(user?' user':'');avatar.textContent=user?'我':'H';speaker.append(avatar,document.createTextNode(user?'你':'HAOPaper'));
+      var p=document.createElement('p');p.textContent=text;node.append(speaker,p);var body=document.getElementById('chat-body');body.appendChild(node);body.scrollTop=body.scrollHeight;
+    }
+    function sendMessage(text){
+      if(!text.trim())return;addMessage(text.trim(),true);
+      var reply=text.includes('证据')?'当前示例保留了条件待核对、相反证据和基线复现三类事项。可以从“文献与证据”进入各项定位。':text.includes('结论')?'当前示例将数值支持与证明状态分别展示。主张 C-03 仍待补充证明，界面不会将它显示为已验证。':'消息已加入本次界面预览。这里只演示对话与工作区联动，不调用模型或启动研究任务。';
+      addMessage(reply,false);document.getElementById('chat-input').value='';
+    }
+    document.addEventListener('click',function(event){
+      var button=event.target.closest('button');if(!button)return;
+      if(button.dataset.view)showView(button.dataset.view,true);
+      if(button.dataset.evidence)evidence(button.dataset.evidence);
+      if(button.dataset.prompt)sendMessage(button.dataset.prompt);
+      if(button.dataset.filter){root.querySelectorAll('[data-filter]').forEach(function(b){b.setAttribute('aria-pressed',String(b===button));});root.querySelectorAll('tr[data-category]').forEach(function(row){row.hidden=button.dataset.filter!=='all'&&row.dataset.category!==button.dataset.filter;});}
+      if(button.dataset.action==='export')exportInfo();
+      if(button.dataset.action==='backup')backups();
+      if(button.dataset.action==='revision')modal('修订比较 · 示例','<p><strong>修订 02：</strong>记录初始误差目标与采样假设。</p><p><strong>修订 03：</strong>补充有限样本条件，并增加跨种子稳定性实验。</p><p class="dialog-note">正式应用会逐项展示影响范围、可复用结果及需要重做的任务，旧成果保持原版本归属。</p>');
+      if(button.dataset.action==='manifest')modal('实验配置 · 示例','<div class="file-list"><div class="file-row"><strong>实验目的</strong><span>探索性仿真</span></div><div class="file-row"><strong>研究版本</strong><span>修订 03 / 主张 C-03</span></div><div class="file-row"><strong>执行目标</strong><span>Linux 远程服务器</span></div><div class="file-row"><strong>语言环境</strong><span>Python / uv</span></div></div><p class="dialog-note">示例没有关联真实服务器、运行环境或作业。</p>');
+    });
+    document.getElementById('dialog-close').addEventListener('click',function(){dialog.close();});
+    dialog.addEventListener('click',function(event){if(event.target===dialog){var r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
+    document.getElementById('open-export').addEventListener('click',exportInfo);
+    document.getElementById('open-settings').addEventListener('click',settings);
+    document.getElementById('open-backups').addEventListener('click',backups);
+    document.getElementById('open-search').addEventListener('click',openSearch);
+    document.getElementById('workspace-switch').addEventListener('click',function(){modal('我的研究项目','<p><strong>低样本条件下的稳健估计</strong></p><p>这是用于展示工作台的单个示例项目。</p><p class="dialog-note">正式应用支持多个本地项目及独立聊天、证据和运行队列。此预览不访问你的文件系统。</p>');});
+    document.getElementById('theme-toggle').addEventListener('click',function(){setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');});
+    function setTheme(theme){document.documentElement.dataset.theme=theme;var b=document.getElementById('theme-toggle');b.setAttribute('aria-pressed',String(theme==='dark'));b.setAttribute('aria-label',theme==='dark'?'切换浅色主题':'切换深色主题');try{localStorage.setItem('haopaper-preview-theme',theme);}catch(e){}}
+    document.getElementById('pause-demo').addEventListener('click',function(){paused=!paused;this.querySelector('span').textContent=paused?'继续演示':'暂停演示';document.getElementById('demo-state').textContent=paused?'演示已暂停 · 示例数据':'交互预览 · 示例数据';document.getElementById('demo-dot').classList.toggle('active',!paused);toast(paused?'演示状态已暂停；没有实际计算任务。':'演示状态已恢复。');});
+    document.getElementById('menu-toggle').addEventListener('click',function(){var open=document.body.classList.toggle('nav-open');this.setAttribute('aria-expanded',String(open));if(open)document.querySelector('.nav-item').focus();});
+    document.getElementById('chat-form').addEventListener('submit',function(event){event.preventDefault();sendMessage(document.getElementById('chat-input').value);});
+    document.getElementById('chat-input').addEventListener('keydown',function(event){if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();sendMessage(this.value);}});
+    document.addEventListener('keydown',function(event){if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();openSearch();}if(event.key==='Escape'&&document.body.classList.contains('nav-open')){document.body.classList.remove('nav-open');document.getElementById('menu-toggle').setAttribute('aria-expanded','false');document.getElementById('menu-toggle').focus();}});
+    var stored='light';try{stored=localStorage.getItem('haopaper-preview-theme')||'light';}catch(e){}
+    setTheme(stored==='dark'?'dark':'light');showView(currentView,false);
+  }());
+</script>
+</body>
+</html>

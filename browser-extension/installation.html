@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HAOPaper 浏览器连接安装</title><style>body{font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif;background:#f5f8f8;color:#20383c;margin:0}main{max-width:780px;margin:48px auto;padding:32px;background:white;border:1px solid #dfe8e9;border-radius:16px}h1{font-size:28px}h2{font-size:20px;margin-top:30px}a{color:#147d78}code{overflow-wrap:anywhere}.note{padding:16px;background:#eaf5f3;border-radius:8px}@media(max-width:600px){main{margin:12px;padding:20px}}</style></head><body><main>
+<h1>HAOPaper 浏览器连接</h1><p>配套扩展把研究任务的网页片段、页面地址和操作回执交给本机 HAOPaper。登录会话继续保存在当前浏览器配置文件中，模型与解析服务的密钥由桌面应用保存。</p>
+<p class="note">当前提供开发测试包，尚未配置商店发布或 Firefox 签名。以下本地加载方式用于开发验收；常规分发需要完成对应商店发布或签名。</p>
+<h2>Edge / Chrome 开发验收</h2><ol><li>解压 <a href="HAOPaper-chromium.zip">Chromium 扩展包</a>。</li><li>在浏览器的扩展管理页面开启开发人员模式，加载解压后的目录。</li><li>打开扩展面板的“连接信息”，复制扩展标识。在 HAOPaper 的“模型与服务 → 浏览器”填写标识，启用网页连接并保存注册。</li><li>在扩展面板授权网页访问，然后连接桌面应用。桌面界面显示实际浏览器及配置文件会话。</li></ol>
+<h2>Firefox 开发验收</h2><p>通过 Firefox 临时附加组件调试入口加载解压后的 <a href="HAOPaper-firefox.zip">Firefox 扩展包</a>中的 <code>manifest.json</code>。这是临时测试安装，浏览器重启后需要重新加载。正常发布须使用签名后的扩展。</p>
+<h2>网页资料与回执</h2><p>扩展只操作研究任务自己创建的标签，不读取浏览器 Cookie，也不会读取密码字段的值。页面内容是否提交给已配置的模型服务，由桌面研究任务决定。关闭桌面应用后，连接组件不会自行启动研究调度。</p><p>断线后先核对已保存回执。点击或填写的结果不明时，应用不会直接重放动作；需要登录时，请在对应浏览器配置文件中手动完成登录。</p>
+</main></body></html>

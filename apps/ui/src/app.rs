@@ -1,0 +1,775 @@
+use crate::api;
+use haopaper_domain::*;
+use leptos::{prelude::*, task::spawn_local};
+use serde_json::{Value, json};
+use wasm_bindgen::{JsCast, closure::Closure};
+
+pub const PAGES: [(&str, &str, &str); 9] = [
+    ("overview", "研究总览", "grid"),
+    ("papers", "文献与证据", "book"),
+    ("ideas", "选题与辩论", "idea"),
+    ("theory", "理论工作台", "theory"),
+    ("simulation", "仿真中心", "chart"),
+    ("reports", "成果资料", "folder"),
+    ("settings", "模型与服务", "settings"),
+    ("backups", "备份与历史", "clock"),
+    ("projects", "项目管理", "folder"),
+];
+
+#[derive(Clone, Copy)]
+pub struct Ui {
+    pub workspace: RwSignal<Option<WorkspaceSnapshot>>,
+    pub project: RwSignal<Option<ProjectSnapshot>>,
+    pub selected: RwSignal<String>,
+    pub page: RwSignal<String>,
+    pub error: RwSignal<String>,
+    pub notice: RwSignal<String>,
+    pub loading: RwSignal<bool>,
+    pub modal: RwSignal<String>,
+    pub detail: RwSignal<Option<Record>>,
+    pub stream: RwSignal<String>,
+    pub settings: RwSignal<Settings>,
+    pub command_query: RwSignal<String>,
+}
+
+impl Ui {
+    pub fn open_record(self, record: Record) {
+        let project_id = record.project_id.clone();
+        let reference = ObjectRef {
+            id: record.id.clone(),
+            revision: record.revision,
+        };
+        self.detail.set(Some(record));
+        spawn_local(async move {
+            match api::rpc::<Record>(Command::Record {
+                project_id,
+                reference: reference.clone(),
+            })
+            .await
+            {
+                Ok(record) => {
+                    if self
+                        .detail
+                        .get_untracked()
+                        .is_some_and(|r| r.id == reference.id && r.revision == reference.revision)
+                    {
+                        self.detail.set(Some(record));
+                    }
+                }
+                Err(e) => self.error.set(e),
+            }
+        });
+    }
+    pub fn refresh(self) {
+        spawn_local(async move {
+            match api::rpc::<WorkspaceSnapshot>(Command::Workspace).await {
+                Ok(workspace) => {
+                    if self.selected.get_untracked().is_empty() {
+                        if let Some(project) = workspace.projects.iter().find(|p| !p.archived) {
+                            self.selected.set(project.id.clone());
+                        }
+                    }
+                    self.workspace.set(Some(workspace));
+                }
+                Err(error) => self.error.set(error),
+            }
+            let id = self.selected.get_untracked();
+            if !id.is_empty() {
+                match api::rpc(Command::Project {
+                    project_id: id.clone(),
+                })
+                .await
+                {
+                    Ok(project) => {
+                        if self.selected.get_untracked() == id {
+                            self.project.set(Some(project));
+                        }
+                    }
+                    Err(error) => self.error.set(error),
+                }
+            }
+            self.loading.set(false);
+        });
+    }
+    pub fn select(self, id: String) {
+        self.project.set(None);
+        self.selected.set(id.clone());
+        self.stream.set(String::new());
+        api::local_set("haopaper-project", &id);
+        self.refresh();
+    }
+    pub fn navigate(self, page: &str) {
+        self.page.set(page.into());
+        api::local_set("haopaper-page", page);
+    }
+    pub fn control(self, action: RunControl) {
+        let project_id = self.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<CommandReceipt>(Command::ControlRun { project_id, action }).await {
+                Ok(receipt) => {
+                    self.notice.set(receipt.message);
+                    self.refresh();
+                }
+                Err(error) => self.error.set(error),
+            }
+        });
+    }
+    pub fn import(self, directory: bool) {
+        let project_id = self.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let result = async {
+                let paths: Vec<String> =
+                    api::invoke("pick_papers", &json!({"directory":directory})).await?;
+                if paths.is_empty() {
+                    return Ok::<_, String>(None);
+                }
+                let artifacts: Vec<Artifact> =
+                    api::rpc(Command::ImportPapers { project_id, paths }).await?;
+                Ok(Some(artifacts.len()))
+            }
+            .await;
+            match result {
+                Ok(Some(count)) => {
+                    self.notice
+                        .set(format!("已导入 {count} 篇论文，原始文件已保存"));
+                    self.refresh();
+                }
+                Ok(None) => {}
+                Err(error) => self.error.set(error),
+            }
+        });
+    }
+}
+
+#[component]
+pub fn Icon(#[prop(into)] name: String) -> impl IntoView {
+    let path = match name.as_str() {
+        "grid" => "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+        "book" => "M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3z M12 6v16",
+        "idea" => "M9 18h6 M9 21h6 M8 14a7 7 0 1 1 8 0l-1 3H9z",
+        "theory" => "M19 4H7l7 8-7 8h12 M5 4H3 M5 20H3",
+        "chart" => "M4 3v17h17 M7 15l4-5 4 2 5-7",
+        "folder" => "M3 6h7l2 3h9v11H3z M3 6V4h7l2 2h7v3",
+        "settings" => {
+            "M9 3h6l1 3 3 1-1 3 2 2-2 2 1 3-3 1-1 3H9l-1-3-3-1 1-3-2-2 2-2-1-3 3-1z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"
+        }
+        "clock" => "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18 M12 7v5l3 2",
+        "plus" => "M12 4v16 M4 12h16",
+        "arrow" => "M5 12h14 M13 6l6 6-6 6",
+        "moon" => "M20 14A8 8 0 0 1 10 4a9 9 0 1 0 10 10",
+        "search" => "M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14 M15 15l6 6",
+        "send" => "M4 10l16-7-7 17-2-8z M11 12l9-9",
+        "pause" => "M8 5v14 M16 5v14",
+        "close" => "M6 6l12 12 M6 18L18 6",
+        "file" => "M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 17h5",
+        "download" => "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
+        _ => "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18 M12 11v6 M12 7v1",
+    };
+    view! {<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d=path/></svg>}
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let ui = Ui {
+        workspace: RwSignal::new(None),
+        project: RwSignal::new(None),
+        selected: RwSignal::new(api::local_get("haopaper-project").unwrap_or_default()),
+        page: RwSignal::new(
+            api::local_get("haopaper-page")
+                .filter(|p| PAGES.iter().any(|v| v.0 == p))
+                .unwrap_or_else(|| "overview".into()),
+        ),
+        error: RwSignal::new(String::new()),
+        notice: RwSignal::new(String::new()),
+        loading: RwSignal::new(true),
+        modal: RwSignal::new(String::new()),
+        detail: RwSignal::new(None),
+        stream: RwSignal::new(String::new()),
+        settings: RwSignal::new(Settings::default()),
+        command_query: RwSignal::new(String::new()),
+    };
+    provide_context(ui);
+    ui.refresh();
+    let has_project = Memo::new(move |_| ui.project.get().is_some());
+    spawn_local(async move {
+        if let Ok(settings) = api::rpc::<Settings>(Command::ReadSettings).await {
+            ui.settings.set(settings);
+        }
+    });
+    Effect::new(move |_| {
+        let theme = ui.settings.get().theme;
+        let dark = theme == "dark"
+            || theme == "system"
+                && web_sys::window()
+                    .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+                    .is_some_and(|m| m.matches());
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            if let Some(root) = document.document_element() {
+                let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
+            }
+        }
+    });
+    let callback = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(move |value| {
+        if let Ok(value) = serde_wasm_bindgen::from_value::<Value>(value) {
+            if value["type"] == "model_delta" {
+                if value["project_id"].as_str() == Some(&ui.selected.get_untracked())
+                    && value["task_kind"] == "chat"
+                {
+                    if let Some(text) = value["text"].as_str() {
+                        ui.stream.update(|s| s.push_str(text));
+                    }
+                }
+            } else if value["type"] == "task_finished" {
+                if value["project_id"].as_str() == Some(&ui.selected.get_untracked())
+                    && value["task_kind"] == "chat"
+                {
+                    ui.stream.set(String::new());
+                }
+                ui.refresh();
+            } else if value["type"] == "state_changed" {
+                ui.refresh();
+            } else if let Some(message) = value["message"].as_str() {
+                ui.error.set(message.into());
+            }
+        }
+    });
+    spawn_local(async move {
+        let _ = api::subscribe(callback.as_ref().unchecked_ref()).await;
+        callback.forget();
+    });
+    let keyboard =
+        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("k") {
+                event.prevent_default();
+                ui.modal.set("commands".into());
+            }
+            if event.key() == "Escape" {
+                ui.modal.set(String::new());
+                ui.detail.set(None);
+            }
+        });
+    if let Some(window) = web_sys::window() {
+        let _ =
+            window.add_event_listener_with_callback("keydown", keyboard.as_ref().unchecked_ref());
+    }
+    keyboard.forget();
+    view! {
+        <a class="skip-link" href="#workspace-main">"跳转到研究内容"</a>
+        <div class="app">
+            <header class="topbar"><div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
+                <div class="crumb"><span>"我的研究空间"</span><span>"/"</span><strong>{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"本地工作区".into())}</strong></div>
+                <div class="top-actions"><button class="search-button" on:click=move |_|ui.modal.set("commands".into())><Icon name="search"/><span>"搜索或跳转"</span><kbd>"Ctrl K"</kbd></button>
+                    <button class="icon-button" aria-label="切换明暗主题" on:click=move |_|{
+                        let mut settings=ui.settings.get_untracked();settings.theme=if settings.theme=="dark"{"light"}else{"dark"}.into();
+                        spawn_local(async move{match api::rpc(Command::SaveSettings{settings}).await{Ok(settings)=>ui.settings.set(settings),Err(e)=>ui.error.set(e)}});
+                    }><Icon name="moon"/></button></div>
+            </header>
+            <div class="shell"><aside class="sidebar"><button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>"我的研究空间"</strong><small>{move||format!("{} 个科研项目",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
+                <nav aria-label="研究工作区"><div class="nav-label">"RESEARCH"</div><div class="nav-list">{PAGES[..6].iter().map(|(id,label,icon)|{
+                    let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}
+                }).collect_view()}</div></nav>
+                <div class="sidebar-bottom"><div class="nav-list">{PAGES[6..].iter().map(|(id,label,icon)|{let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}}).collect_view()}</div>
+                    <div class="connection-note"><span class="dot active"></span>"本地工作区 · 自动保存"</div></div>
+            </aside>
+            <div class="main-layout"><main class="workspace-main" id="workspace-main" tabindex="-1">
+                <div class="page-heading"><div><div class="eyebrow">"RESEARCH WORKSPACE"</div><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|format!("{} · 第 {} 次修订",p.project.title,p.project.revision)).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
+                    <Show when=move||ui.project.get().is_some()><RunButtons/></Show>
+                </div>
+                <Show when=move||!ui.error.get().is_empty()><div class="alert error" role="alert"><Icon name="info"/><span>{move||ui.error.get()}</span><button class="text-link" on:click=move |_|ui.error.set(String::new())>"关闭"</button></div></Show>
+                <Show when=move||!ui.notice.get().is_empty()><div class="alert" role="status"><span>{move||ui.notice.get()}</span><button class="text-link" on:click=move |_|ui.notice.set(String::new())>"关闭"</button></div></Show>
+                <Show when=move||ui.loading.get()><p class="empty-note" role="status">"正在读取本地工作区…"</p></Show>
+                {move||match ui.page.get().as_str(){
+                    "settings"=>view!{<crate::settings::SettingsPage/>}.into_any(),
+                    "projects"=>view!{<Projects/>}.into_any(),
+                    "backups"=>view!{<crate::backups::BackupsView/>}.into_any(),
+                    _ if !has_project.get()=>view!{<Welcome/>}.into_any(),
+                    "overview"=>view!{<Overview/>}.into_any(),
+                    "papers"=>view!{<Papers/>}.into_any(),
+                    "ideas"=>view!{<RecordsView kinds=vec![("candidate_idea","候选选题"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>}.into_any(),
+                    "theory"=>view!{<RecordsView kinds=vec![("theory_package","理论包"),("proof_obligation","待证明事项"),("experiment_claim_map","主张与实验"),("research_context","研究理解")]/>}.into_any(),
+                    "simulation"=>view!{<Simulation/>}.into_any(),
+                    "reports"=>view!{<Reports/>}.into_any(),
+                    _=>view!{<Overview/>}.into_any(),
+                }}
+            </main><Chat/></div></div>
+            <footer class="footer"><div class="footer-left"><span class="dot active"></span><span>{move||ui.project.get().map(|p|format!("{} · {}",p.run.stage.label(),p.run.status.label())).unwrap_or_else(||"本地资料已就绪".into())}</span></div><span class="footer-detail">{move||ui.workspace.get().map(|w|format!("运行项目 {} / {}",w.active_projects,w.max_active_projects)).unwrap_or_default()}</span><span>"HAOPaper / 0.1"</span></footer>
+        </div>
+        <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
+            <section class="app-dialog" role="dialog" aria-modal="true" aria-label="工作区对话框" on:click=|e|e.stop_propagation()>
+                <div class="dialog-header"><h2>{move||if ui.detail.get().is_some(){"研究资料"}else if ui.modal.get()=="create"{"新建科研项目"}else if ui.modal.get()=="revise"{"修订研究条件"}else if ui.modal.get()=="recheck"{"重审研究阶段"}else{"搜索或跳转"}}</h2><button class="icon-button" aria-label="关闭对话框" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);} autofocus><Icon name="close"/></button></div>
+                <div class="dialog-content">{move||if let Some(record)=ui.detail.get(){view!{<RecordTools record=record.clone()/><h3>{record.title}</h3><p class="small muted">{format!("{} · 修订 {} · {:?}",record.id,record.research_revision,record.evidence_kind)}</p><pre class="document-content">{pretty_record(&record.body)}</pre>}.into_any()}
+                else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
+            </section></div></Show>
+    }
+}
+
+#[component]
+fn RecordTools(record: Record) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let is_paper = record.kind == "prior_work";
+    let reference = StoredValue::new(ObjectRef {
+        id: record.id,
+        revision: record.revision,
+    });
+    let project = StoredValue::new(record.project_id);
+    view! {<Show when=move||is_paper><div class="button-row mb-16"><button class="button" on:click=move |_|spawn_local(async move{
+        match api::rpc::<CommandReceipt>(Command::AcquirePaper{project_id:project.get_value(),reference:reference.get_value()}).await{
+            Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(error)=>ui.error.set(error),
+        }
+    })>"获取原文 PDF"</button></div></Show>}
+}
+
+#[component]
+fn RunButtons() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<div class="button-row">{move||{
+        let status=ui.project.get().map(|p|p.run.status).unwrap_or(RunStatus::Paused);
+        if matches!(status,RunStatus::Running|RunStatus::Queued){view!{<button class="button" on:click=move |_|ui.control(RunControl::Pause)><Icon name="pause"/>"暂停研究"</button>}.into_any()}
+        else if !matches!(status,RunStatus::Closed|RunStatus::Cancelled|RunStatus::CancelRequested){view!{<button class="button primary" on:click=move |_|ui.control(RunControl::Resume)><Icon name="arrow"/>"继续研究"</button>}.into_any()}
+        else{view!{<span class="tag neutral">{status.label()}</span>}.into_any()}
+    }}<button class="button" on:click=move |_|ui.navigate("reports")><Icon name="download"/>"成果资料"</button><button class="button quiet" disabled=move||ui.project.get().is_none_or(|p|!p.run.status.can_control(RunControl::Cancel)) on:click=move |_|ui.control(RunControl::Cancel)>"取消研究"</button></div>}
+}
+
+#[component]
+fn Welcome() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<section class="panel welcome"><div class="panel-kicker">"从问题，到可验证的研究"</div><h2>"你的下一个研究问题是什么？"</h2><p>"写下模糊想法、实际问题或已有方案，导入论文，与研究助手一起建立证据、推导理论并验证结果。"</p><button class="button primary" on:click=move |_|ui.modal.set("create".into())><Icon name="plus"/>"创建第一个项目"</button><div class="welcome-steps"><span>"01  描述问题"</span><span>"02  添加论文"</span><span>"03  配置服务"</span><span>"04  开始研究"</span></div></section>}
+}
+
+#[component]
+fn Projects() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.modal.set("create".into())><Icon name="plus"/>"新建项目"</button></div>
+        <For each=move||ui.workspace.get().map(|w|w.projects).unwrap_or_default() key=|p|p.id.clone() children=move|project|{
+            let id=project.id.clone();let archive_id=id.clone();let archived=project.archived;
+            view!{<section class="panel"><div class="panel-top"><div><h2>{project.title}</h2><span class="small muted">{format!("第 {} 次修订{}",project.revision,if archived{" · 已归档"}else{""})}</span></div><div class="button-row"><button class="button" on:click=move |_|{ui.select(id.clone());ui.navigate("overview");}>"打开项目"</button><button class="button quiet" on:click=move |_|{let project_id=archive_id.clone();spawn_local(async move{match api::rpc::<Value>(Command::ArchiveProject{project_id,archived:!archived}).await{Ok(_)=>ui.refresh(),Err(e)=>ui.error.set(e)}});}>
+                {if archived{"恢复项目"}else{"归档"}}</button></div></div><div class="panel-body"><p class="muted">{project.brief}</p></div></section>}
+        }/>
+    </div>}
+}
+
+#[component]
+fn CreateProject() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let title = RwSignal::new(String::new());
+    let brief = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let request_id = new_id();
+    view! {<form on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}busy.set(true);let request_id=request_id.clone();spawn_local(async move{
+        match api::rpc_with_id::<Project>(Command::CreateProject{title:title.get_untracked(),brief:brief.get_untracked()},request_id).await{
+            Ok(project)=>{ui.modal.set(String::new());ui.select(project.id);ui.navigate("overview");},Err(e)=>error.set(e),
+        }busy.set(false);
+    });}><p>"不必提前确定学科或选题。保留你的原始想法，研究过程将结合论文逐步细化。"</p><div class="field"><label for="project-title">"项目名称"</label><input id="project-title" required maxlength="160" prop:value=move||title.get() on:input=move|e|title.set(event_target_value(&e)) placeholder="例如：复杂环境下的稳健估计"/></div>
+        <div class="field"><label for="project-brief">"研究描述"</label><textarea id="project-brief" rows="7" required prop:value=move||brief.get() on:input=move|e|brief.set(event_target_value(&e)) placeholder="我想研究…目前遇到的问题是…已有的想法或限制是…"/></div><p class="form-error">{move||error.get()}</p><button class="button primary mt-16" type="submit" disabled=move||busy.get()>{move||if busy.get(){"正在创建…"}else{"创建项目"}}</button></form>}
+}
+
+#[component]
+fn ReviseProject() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let brief = RwSignal::new(
+        ui.project
+            .get_untracked()
+            .map(|p| p.project.brief)
+            .unwrap_or_default(),
+    );
+    let reason = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    view! {<form on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}busy.set(true);spawn_local(async move{match api::rpc::<Value>(Command::ReviseBrief{project_id:ui.selected.get_untracked(),brief:brief.get_untracked(),reason:reason.get_untracked()}).await{Ok(_)=>{ui.modal.set(String::new());ui.refresh();},Err(e)=>ui.error.set(e)}busy.set(false);});}>
+    <p>"修订将保存为新版本，并检查对现有理论和任务的影响。历史材料继续保留。"</p><div class="field"><label for="revised-brief">"研究目标与条件"</label><textarea id="revised-brief" rows="8" required prop:value=move||brief.get() on:input=move|e|brief.set(event_target_value(&e))/></div><div class="field"><label for="revision-reason">"修改原因"</label><input id="revision-reason" required on:input=move|e|reason.set(event_target_value(&e))/></div><button class="button primary mt-16" disabled=move||busy.get()>"保存新修订"</button></form>}
+}
+
+#[component]
+fn RecheckStage() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let current = ui
+        .project
+        .get_untracked()
+        .map(|p| p.run.stage)
+        .unwrap_or(Stage::ProjectIntake);
+    let stage = RwSignal::new(serde_json::to_string(&current).unwrap());
+    let reason = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let end = Stage::SIMULATION
+        .iter()
+        .position(|s| *s == current)
+        .unwrap_or(0);
+    view! {<form on:submit=move|e|{e.prevent_default();if busy.get_untracked(){return;}busy.set(true);spawn_local(async move{
+        let result=async{let stage=serde_json::from_str(&stage.get_untracked()).map_err(|e|e.to_string())?;
+            let receipt:CommandReceipt=api::rpc(Command::RecheckStage{project_id:ui.selected.get_untracked(),stage,reason:reason.get_untracked()}).await?;
+            ui.notice.set(receipt.message);ui.modal.set(String::new());ui.refresh();Ok::<(),String>(())}.await;
+        if let Err(e)=result{ui.error.set(e);}let _=busy.try_set(false);
+    });}>
+        <p>"从指定阶段重新评审，保存新研究修订及重审原因。此前的理论、代码、结果和反对意见继续保留。暂停中的研究完成重审准备后仍保持暂停。"</p>
+        <div class="field"><label for="recheck-stage">"重新开始的阶段"</label><select id="recheck-stage" prop:value=move||stage.get() on:change=move|e|stage.set(event_target_value(&e))>{Stage::SIMULATION.into_iter().take(end+1).filter(|s|*s!=Stage::Closed).map(|s|view!{<option value=serde_json::to_string(&s).unwrap()>{s.label()}</option>}).collect_view()}</select></div>
+        <div class="field"><label for="recheck-reason">"重审原因"</label><textarea id="recheck-reason" required rows="3" prop:value=move||reason.get() on:input=move|e|reason.set(event_target_value(&e))/></div>
+        <button class="button primary mt-16" disabled=move||busy.get()>"保存修订并重审"</button>
+    </form>}
+}
+
+#[component]
+fn Overview() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<div class="view"><div class="stage-strip">{[Stage::ProjectIntake,Stage::PaperIngestion,Stage::IdeaGeneration,Stage::TheoryFormulation,Stage::SimulationExecution,Stage::ResearchPackage].into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage)><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector"></span>}).collect_view()}</div>
+        <section class="panel question"><div class="panel-kicker">"当前研究问题"</div><h2>{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h2><p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p><div class="stats"><div class="stat"><small>"论文材料"</small><strong>{move||count(ui,"source_paper")}</strong><span>"篇"</span></div><div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div><div class="stat"><small>"研究迭代"</small><strong>{move||ui.project.get().map(|p|p.run.iteration_count).unwrap_or(0)}</strong><span>"次"</span></div></div>
+            <div class="button-row mt-16"><button class="button quiet" on:click=move |_|ui.modal.set("revise".into())>"补充或修改研究条件"</button><button class="button quiet" on:click=move |_|ui.import(false)>"添加论文"</button><button class="button quiet" on:click=move |_|ui.modal.set("recheck".into())>"重审已执行阶段"</button></div>
+        </section>
+        <Show when=move||ui.project.get().is_some_and(|p|p.run.reason.is_some())><div class="alert"><Icon name="info"/><span>{move||ui.project.get().and_then(|p|p.run.reason).unwrap_or_default()}</span></div></Show>
+        <ScopeDecision/>
+        <section class="panel"><div class="panel-top"><h2>"阶段进度"</h2><span class="small muted">"按实际执行状态更新"</span></div><div class="stage-board">{Stage::SIMULATION.into_iter().filter(|s|*s!=Stage::Closed).map(|stage|view!{<button class="stage-card" on:click=move |_|{ui.notice.set(format!("已选中{}，可在右侧继续讨论",stage.label()));}>
+            <span>{stage.label()}</span><span class="small muted">{move||ui.project.get().and_then(|p|p.stage_progress.iter().find(|progress|progress.stage==stage).map(|progress|progress.status.label().to_owned())).unwrap_or_else(||"未开始".into())}</span></button>}).collect_view()}</div></section>
+        <Tasks/>
+    </div>}
+}
+
+#[component]
+fn ScopeDecision() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let proposal = Memo::new(move |_| {
+        ui.project.get().and_then(|project| {
+            project
+                .records
+                .into_iter()
+                .filter(|record| {
+                    record.kind == "scope_change_proposal"
+                        && record.research_revision == project.project.revision
+                        && record.body["state"] == json!("awaiting_user_decision")
+                })
+                .max_by_key(|record| record.created_at.clone())
+                .map(|record| {
+                    (
+                        ObjectRef {
+                            id: record.id,
+                            revision: record.revision,
+                        },
+                        record.title,
+                        record.body["proposed_changes"].clone(),
+                        record.body["reason"].clone(),
+                    )
+                })
+        })
+    });
+    let busy = RwSignal::new(false);
+    view! {<Show when=move||proposal.get().is_some()>
+        <section class="panel"><div class="panel-top"><div><h2>{move||proposal.get().map(|record|record.1).unwrap_or_else(||"研究边界需要决定".into())}</h2><span class="small muted">"用户原始目标保持不变，直到作出决定"</span></div><span class="tag amber">"等待决定"</span></div><div class="panel-body">
+            <p class="small muted">"建议变化"</p><p class="preserve-lines">{move||proposal.get().map(|record|scope_value(&record.2)).unwrap_or_default()}</p>
+            <Show when=move||proposal.get().is_some_and(|record|!record.3.is_null())><p class="small muted mt-16">"依据"</p><p class="preserve-lines">{move||proposal.get().map(|record|scope_value(&record.3)).unwrap_or_default()}</p></Show>
+            <div class="button-row mt-16"><button class="button primary" disabled=move||busy.get() on:click=move |_|{
+                let Some(proposal_record)=proposal.get_untracked() else{return;};
+                let proposal_ref=proposal_record.0;
+                busy.set(true);
+                let project_id=ui.selected.get_untracked();
+                spawn_local(async move{
+                    let result=async{
+                        let _:Value=api::rpc(Command::ResolveScopeChange{project_id:project_id.clone(),proposal:proposal_ref,accept:false,reason:"保持用户原始目标；模型建议不改变明确研究范围".into()}).await?;
+                        Ok::<(),String>(())
+                    }.await;
+                    match result{Ok(())=>{ui.notice.set("已记录决定，研究目标保持不变并准备重审。".into());ui.refresh();},Err(e)=>ui.error.set(e)}
+                    busy.set(false);
+                });
+            }>"保持原始目标并继续"</button><button class="button" disabled=move||busy.get() on:click=move |_|ui.modal.set("revise".into())>"打开修订研究条件"</button></div>
+        </div></section>
+    </Show>}
+}
+
+fn scope_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(scope_value)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
+fn count(ui: Ui, kind: &str) -> u64 {
+    ui.project
+        .get()
+        .and_then(|p| p.record_counts.get(kind).copied())
+        .unwrap_or(0)
+}
+
+fn can_acknowledge_unknown(kind: &str) -> bool {
+    matches!(
+        kind,
+        "stage"
+            | "idea_novelty"
+            | "idea_debate"
+            | "evidence_extract"
+            | "document_review"
+            | "idea_search"
+            | "novelty_review"
+    )
+}
+
+#[component]
+fn Tasks() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let acknowledging = RwSignal::new(false);
+    let acknowledge = move |_| {
+        if acknowledging.get_untracked() {
+            return;
+        }
+        let project_id = ui.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        acknowledging.set(true);
+        spawn_local(async move {
+            match api::rpc::<Value>(Command::AcknowledgeResearchUnknown { project_id }).await {
+                Ok(value) => {
+                    let count = value["acknowledged"].as_u64().unwrap_or(0);
+                    ui.notice.set(format!(
+                        "已确认 {count} 个未知模型结果；继续研究时将重新执行"
+                    ));
+                    ui.refresh();
+                }
+                Err(error) => ui.error.set(error),
+            }
+            acknowledging.set(false);
+        });
+    };
+    view! {<section class="panel"><div class="panel-top"><h2>"近期任务"</h2><span class="small muted">"保留原始尝试与失败记录"</span></div><div class="panel-body">
+    <Show when=move||ui.project.get().is_some_and(|p|p.tasks.iter().any(|t|t.status==TaskStatus::Unknown&&can_acknowledge_unknown(&t.kind)))>
+        <div class="alert"><Icon name="info"/><span>{move||ui.project.get().map(|p|format!("{} 个模型或证据任务没有取得上次回执。确认后不会复用未知结果，继续研究时会建立新尝试。",p.tasks.iter().filter(|t|t.status==TaskStatus::Unknown&&can_acknowledge_unknown(&t.kind)).count())).unwrap_or_default()}</span><button class="button" disabled=move||acknowledging.get() on:click=acknowledge>{move||if acknowledging.get(){"正在确认…"}else{"确认并重新执行"}}</button></div>
+    </Show>
+    <Show when=move||ui.project.get().is_some_and(|p|p.tasks.iter().any(|t|t.status==TaskStatus::Unknown&&!can_acknowledge_unknown(&t.kind)))>
+        <div class="alert"><Icon name="info"/><span>{move||ui.project.get().map(|p|p.tasks.iter().filter(|t|t.status==TaskStatus::Unknown&&!can_acknowledge_unknown(&t.kind)).map(|t|format!("{} · 任务 {}：{}",task_label(t),t.id,t.reason.as_deref().unwrap_or("外部结果未知，需要核对原任务回执"))).collect::<Vec<_>>().join("；")).unwrap_or_default()}</span></div>
+    </Show>
+    <Show when=move||ui.project.get().is_some_and(|p|!p.tasks.is_empty()) fallback=||view!{<p class="muted">"尚未派发任务。添加材料、配置模型后即可开始研究。"</p>}>
+    <For each=move||ui.project.get().map(|p|p.tasks).unwrap_or_default() key=|t|(t.id.clone(),format!("{:?}",t.status)) children=move|task|view!{<div class="activity-row"><span class="activity-icon"><Icon name="clock"/></span><div class="activity-copy"><strong>{format!("{} · {}",task_label(&task),task_status(task.status))}</strong><p>{task.reason.unwrap_or_else(||format!("任务 {}",task.id))}</p></div><span class="activity-rev">{format!("REV {:02}",task.research_revision)}</span></div>}/>
+    </Show></div></section>}
+}
+
+fn task_label(task: &ResearchTask) -> &'static str {
+    match task.kind.as_str() {
+        "chat" => "项目讨论",
+        "parse_paper" => "精确解析论文",
+        "document_review" => "复核解析质量",
+        "evidence_extract" => "提取原文证据",
+        "paper_acquire" => "获取近邻原文",
+        "paper_full_text" => "核对近邻全文",
+        "idea_search" => "候选文献检索",
+        "idea_novelty" => "候选创新核查",
+        "idea_debate" => "候选正式辩论",
+        "browser_action" => "研究网页操作",
+        "recheck_stage" => "重审阶段准备",
+        _ => task.stage.label(),
+    }
+}
+
+pub fn task_status(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Queued => "排队中",
+        TaskStatus::Dispatching => "派发中",
+        TaskStatus::Running => "执行中",
+        TaskStatus::Succeeded => "已完成",
+        TaskStatus::Failed => "失败",
+        TaskStatus::Unknown => "结果待核对",
+        TaskStatus::CancelRequested => "正在取消",
+        TaskStatus::Cancelled => "已取消",
+        TaskStatus::Superseded => "已被新修订替代",
+    }
+}
+
+#[component]
+fn Papers() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let parse_mode = RwSignal::new("compare".to_owned());
+    let language = RwSignal::new("en".to_owned());
+    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button></div><PaperSearch/>
+    <section class="panel"><div class="panel-top"><h2>"原始论文"</h2><span class="small muted">"原文、解析与质量复核分别保存"</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div><div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
+    <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|a.id.clone() children=move|artifact|{
+            let id=artifact.id.clone();let parse_id=id.clone();let project=artifact.project_id.clone();let parse_project=project.clone();view!{<tr><td><div class="paper-title">{artifact.original_name}</div><div class="paper-sub mono">{artifact.id}</div></td><td>{format!("{:.1} MB",artifact.size as f64/1048576.0)}</td><td><div class="button-row"><button class="text-link" on:click=move |_|{let id=id.clone();let project=project.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_artifact",&json!({"projectId":project,"artifactId":id})).await{ui.error.set(e)}});}>"打开原文"</button><button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:parse_project.clone(),artifact_id:parse_id.clone(),model:parse_mode.get_untracked(),language:language.get_untracked()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"精确解析"</button></div></td></tr>}
+    }/>
+    </tbody></table></div></section><RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/></div>}
+}
+
+#[component]
+fn PaperSearch() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let query = RwSignal::new(String::new());
+    let source = RwSignal::new("crossref".to_owned());
+    let busy = RwSignal::new(false);
+    view! {<form class="panel" on:submit=move |event|{event.prevent_default();if busy.get_untracked(){return;}busy.set(true);spawn_local(async move{
+        match api::rpc::<CommandReceipt>(Command::SearchPapers{project_id:ui.selected.get_untracked(),query:query.get_untracked(),sources:if source.get_untracked()=="multiple"{vec!["crossref".into(),"openalex".into(),"sciverse".into(),"semantic_scholar".into()]}else{vec![source.get_untracked()]}}).await {
+            Ok(receipt)=>{ui.notice.set(format!("{}，结果将保存在检索记录与近邻工作中",receipt.message));ui.refresh();},Err(e)=>ui.error.set(e),
+        }busy.set(false);
+    });}><div class="panel-top"><h2>"联网检索"</h2><span class="small muted">"保存查询、来源与原始响应"</span></div><div class="panel-body"><div class="button-row"><input aria-label="论文检索词" required placeholder="研究问题、方法名称或论文标题…" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/><select aria-label="文献源" prop:value=move||source.get() on:change=move|e|source.set(event_target_value(&e))><option value="crossref">"Crossref"</option><option value="openalex">"OpenAlex"</option><option value="sciverse">"SciVerse"</option><option value="semantic_scholar">"Semantic Scholar"</option><option value="arxiv">"arXiv"</option><option value="europepmc">"Europe PMC"</option><option value="dblp">"DBLP"</option><option value="multiple">"多源检索"</option></select><button class="button" disabled=move||busy.get()><Icon name="search"/>"开始检索"</button></div></div></form>}
+}
+
+#[component]
+pub fn RecordsView(kinds: Vec<(&'static str, &'static str)>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let can_rank_papers = kinds.iter().any(|(id, _)| *id == "prior_work");
+    let kind = RwSignal::new(kinds[0].0.to_owned());
+    let query = RwSignal::new(String::new());
+    let offset = RwSignal::new(0u32);
+    let data = RwSignal::new(None::<Page<Record>>);
+    let loading = RwSignal::new(false);
+    let ranking = RwSignal::new(false);
+    let generation = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        let project_id = ui.selected.get();
+        let selected_kind = kind.get();
+        let query = query.get();
+        let offset = offset.get();
+        let _ = ui.project.get().map(|p| p.last_event);
+        let request_generation = generation.get_untracked() + 1;
+        generation.set(request_generation);
+        loading.set(true);
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(160).await;
+            if generation.try_get_untracked() != Some(request_generation)
+                || project_id != ui.selected.get_untracked()
+                || selected_kind != kind.get_untracked()
+            {
+                return;
+            }
+            match api::rpc(Command::Records {
+                project_id: project_id.clone(),
+                kind: Some(selected_kind.clone()),
+                query,
+                offset,
+                limit: 30,
+            })
+            .await
+            {
+                Ok(page) => {
+                    if generation.try_get_untracked() == Some(request_generation)
+                        && project_id == ui.selected.get_untracked()
+                        && selected_kind == kind.get_untracked()
+                    {
+                        data.set(Some(page));
+                    }
+                }
+                Err(e) => ui.error.set(e),
+            }
+            if generation.try_get_untracked() == Some(request_generation) {
+                loading.set(false);
+            }
+        });
+    });
+    view! {<div><div class="tabs" role="group" aria-label="资料类型">{kinds.into_iter().map(|(id,label)|view!{<button aria-pressed=move||kind.get()==id on:click=move |_|{kind.set(id.into());offset.set(0);}>{label}</button>}).collect_view()}</div>
+        <Show when=move||can_rank_papers&&kind.get()=="prior_work"&&ui.settings.get().judgment_providers.iter().any(|provider|provider.enabled&&provider.literature_ranking)><div class="button-row mb-16"><button class="button" disabled=move||ranking.get()||data.get().is_none_or(|page|page.items.is_empty()) on:click=move |_|{
+            if ranking.get_untracked(){return;}let references=data.get_untracked().map(|page|page.items.into_iter().filter(|record|record.kind=="prior_work").take(20).map(|record|ObjectRef{id:record.id,revision:record.revision}).collect::<Vec<_>>()).unwrap_or_default();if references.is_empty(){return;}ranking.set(true);let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<Value>(Command::RankLiterature{project_id,references}).await{Ok(value)=>{let done=value["rankings"].as_array().map(|items|items.iter().filter(|item|item["state"]=="completed").count()).unwrap_or(0);ui.notice.set(format!("结构化判断已为当前页 {} 篇文献生成排序建议，原始候选与检索记录保留。",done));ui.refresh();},Err(error)=>ui.error.set(error)}ranking.set(false);});
+        }>{move||if ranking.get(){"正在判断当前页文献…"}else{"按结构化判断建议排序当前页（最多 20 篇）"}}</button><span class="small muted">"排序只调整阅读优先级，不排除文献或形成新颖性结论"</span></div></Show>
+        <div class="search-field"><Icon name="search"/><input aria-label="筛选研究资料" placeholder="搜索标题或内容…" prop:value=move||query.get() on:input=move|e|{query.set(event_target_value(&e));offset.set(0);}/><span class="small muted">{move||data.get().map(|d|format!("{} 条记录",d.total)).unwrap_or_default()}</span></div>
+        <section class="panel"><Show when=move||data.get().is_some_and(|p|!p.items.is_empty()) fallback=move||view!{<div class="panel-body empty-state"><Icon name="file"/><h3>{move||if loading.get(){"正在读取资料…"}else{"暂无符合条件的研究资料"}}</h3><p>"研究执行后产生的材料会出现在这里，并保留其来源、修订和复核状态。"</p></div>}>
+            <For each=move||data.get().map(|d|d.items).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
+                let detail=record.clone();view!{<button class="record-row" on:click=move |_|ui.open_record(detail.clone())><div><h3>{record.title}</h3><p>{record_preview(&record.body)}</p><div class="record-meta"><span>{format!("REV {}",record.research_revision)}</span><span>{format!("{:?}",record.evidence_kind)}</span><span>{match record.applicability{Applicability::Current=>"当前适用",Applicability::NeedsReview=>"适用性待复核",Applicability::Superseded=>"历史版本"}}</span></div></div><Icon name="arrow"/></button>}
+            }/>
+        </Show></section><div class="pagination"><button class="button" disabled=move||offset.get()==0 on:click=move |_|offset.update(|v|*v=v.saturating_sub(30))>"上一页"</button><span class="small muted">{move||format!("第 {} 页",offset.get()/30+1)}</span><button class="button" disabled=move||data.get().is_none_or(|p|(offset.get() as u64+30)>=p.total) on:click=move |_|offset.update(|v|*v+=30)>"下一页"</button></div>
+    </div>}
+}
+
+#[component]
+fn Simulation() -> impl IntoView {
+    view! {<div class="view"><div class="empty-note">"仿真结果按理论版本、冻结配置与运行环境关联。探索性数值证据和数学证明分别记录。"</div><Tasks/><RecordsView kinds=vec![("simulation_manifest","冻结配置"),("simulation_result","结果"),("baseline_implementation","对比方法"),("simulation_review","复核结论")]/></div>}
+}
+
+#[component]
+fn Reports() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"科研资料"</h2><span class="tag neutral">"仿真阶段"</span></div><div class="panel-body"><p class="muted">"从同一冻结研究版本导出离线 HTML、可编辑 Markdown 和原始材料。尚未完成的证明、对比和验证会列明状态。"</p><div class="button-row mt-16"><button class="button primary" on:click=move |_|{let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<CommandReceipt>(Command::ExportProject{project_id,destination:None}).await{Ok(r)=>{ui.notice.set(format!("{}，完成后可打开离线报告",r.message));ui.refresh();},Err(e)=>ui.error.set(e)}});}>
+    <Icon name="download"/>"导出当前研究成果"</button></div><p class="small muted mt-16">"真实硬件验证：本版本未纳入。"</p>
+    <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_package").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
+        let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("研究修订 {}",record.research_revision)}</strong><small>{record.body["directory"].as_str().unwrap_or("").to_owned()}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_export",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开离线报告"</button></div>}
+    }/></div></section><RecordsView kinds=vec![("research_package","成果导出"),("final_validation","最终复核"),("failure_report","失败记录")]/></div>}
+}
+
+fn pretty_record(value: &Value) -> String {
+    value
+        .get("markdown")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("text").and_then(Value::as_str))
+        .map(Into::into)
+        .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default())
+}
+fn record_preview(value: &Value) -> String {
+    value
+        .get("summary")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("understanding").and_then(Value::as_str))
+        .or_else(|| value.get("text").and_then(Value::as_str))
+        .unwrap_or("查看完整内容、来源与执行记录")
+        .chars()
+        .take(140)
+        .collect()
+}
+
+#[component]
+fn Commands() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {<input class="command-input" aria-label="搜索页面" placeholder="输入文献、理论、仿真或设置…" prop:value=move||ui.command_query.get() on:input=move|e|ui.command_query.set(event_target_value(&e))/>{move||PAGES.iter().filter(|p|p.1.contains(&ui.command_query.get())||p.0.contains(&ui.command_query.get())).map(|(id,label,icon)|{let id=*id;view!{<button class="command-result" on:click=move |_|{ui.navigate(id);ui.modal.set(String::new());}><Icon name=*icon/>{*label}</button>}}).collect_view()}}
+}
+
+#[component]
+fn Chat() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let draft = RwSignal::new(String::new());
+    let sending = RwSignal::new(false);
+    let retry_id = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        let id = ui.selected.get();
+        draft.set(api::local_get(&format!("draft-{id}")).unwrap_or_default());
+        retry_id.set(None);
+    });
+    let send = move || {
+        if sending.get_untracked()
+            || draft.get_untracked().trim().is_empty()
+            || ui.selected.get_untracked().is_empty()
+        {
+            return;
+        }
+        let project_id = ui.selected.get_untracked();
+        let content = draft.get_untracked();
+        let request = retry_id.get_untracked().unwrap_or_else(new_id);
+        retry_id.set(Some(request.clone()));
+        sending.set(true);
+        ui.stream.set(String::new());
+        let stage = ui.project.get_untracked().map(|p| p.run.stage);
+        spawn_local(async move {
+            match api::rpc_with_id::<CommandReceipt>(
+                Command::SendMessage {
+                    project_id: project_id.clone(),
+                    content,
+                    stage,
+                    attachments: vec![],
+                },
+                request,
+            )
+            .await
+            {
+                Ok(_) => {
+                    api::local_set(&format!("draft-{project_id}"), "");
+                    if ui.selected.get_untracked() == project_id {
+                        draft.set(String::new());
+                        retry_id.set(None);
+                    }
+                    ui.refresh();
+                }
+                Err(e) => ui.error.set(e),
+            }
+            sending.set(false);
+        });
+    };
+    view! {<aside class="chat" aria-label="项目研究助手"><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"围绕当前项目与证据讨论"</p></div></div><span class="tag neutral">"项目内"</span></div><div class="chat-body">
+        <div class="chat-context"><span class="dot"></span>{move||ui.project.get().map(|p|format!("{} · 修订 {}",p.run.stage.label(),p.project.revision)).unwrap_or_else(||"创建或打开项目后开始讨论".into())}</div>
+        <For each=move||ui.project.get().map(|p|p.messages).unwrap_or_default() key=|m|(m.id.clone(),m.state.clone()) children=move|message|view!{
+            <article class="message" class:from-user=message.role=="user"><div class="speaker"><span class="avatar" class:user=message.role=="user">{if message.role=="user"{"你"}else{"H"}}</span>{if message.role=="user"{"研究者"}else{"研究助手"}}</div><p class="preserve-lines">{message.content}</p><span class="small muted">{match message.state.as_str(){"queued"=>"消息已受理","historical"=>"历史修订下的回复","interrupted"=>"回复中断，其余内容待核对",_=>""}}</span></article>
+        }/>
+        <Show when=move||!ui.stream.get().is_empty()><article class="message"><div class="speaker"><span class="avatar">"H"</span>"正在生成"</div><p class="preserve-lines">{move||ui.stream.get()}</p><span class="small muted">"以保存后的任务回执为准"</span></article></Show>
+    </div><form class="chat-compose" on:submit=move|e|{e.prevent_default();send();}><div class="suggestions"><button type="button" on:click=move |_|draft.set("当前进度".into())>"当前进度"</button><button type="button" on:click=move |_|draft.set("当前研究缺少哪些证据？".into())>"证据缺口"</button></div><div class="compose-box"><label class="sr-only" for="chat-input">"项目消息"</label><textarea id="chat-input" rows="3" placeholder="补充想法，或询问当前研究…" disabled=move||ui.selected.get().is_empty() prop:value=move||draft.get() on:input=move|e|{let value=event_target_value(&e);draft.set(value.clone());retry_id.set(None);api::local_set(&format!("draft-{}",ui.selected.get_untracked()),&value);} on:keydown=move|event|{if event.key()=="Enter"&&!event.shift_key()&&!event.is_composing(){event.prevent_default();send();}}/>
+        <div class="compose-toolbar"><span>"Enter 发送 · Shift Enter 换行"</span><button type="submit" aria-label="发送消息" disabled=move||sending.get()||draft.get().trim().is_empty()><Icon name="send"/></button></div></div><p class="compose-footnote">"结论关联证据，执行状态以实际回执为准"</p></form></aside>}
+}

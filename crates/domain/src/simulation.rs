@@ -1,0 +1,370 @@
+use crate::{AppError, AppResult, ObjectRef, RuntimeProfile};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobOwner {
+    pub run_id: String,
+    pub instance_id: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationCode {
+    pub language: String,
+    pub entrypoint: String,
+    pub files: Vec<CodeFile>,
+    pub dependencies: Vec<String>,
+    pub required_toolboxes: Vec<String>,
+    pub test_entrypoint: String,
+    pub baseline_implementations: Vec<BaselineImplementation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineImplementation {
+    pub id: String,
+    pub paper_ref: ObjectRef,
+    pub source_kind: String,
+    pub source_url: Option<String>,
+    pub upstream_version: Option<String>,
+    pub implementation_path: String,
+    pub local_changes: Vec<String>,
+    pub reimplementation_basis: Vec<String>,
+    pub missing_materials: Vec<String>,
+    pub execution_state: String,
+    pub reproduction_state: String,
+    pub comparison_conditions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationPlan {
+    pub theory_ref: ObjectRef,
+    pub experiment_ref: ObjectRef,
+    pub purpose: String,
+    pub language: String,
+    pub target_id: String,
+    pub runtime_profile_id: String,
+    pub parameter_space: Value,
+    pub seeds: Vec<u64>,
+    pub experiments: Vec<String>,
+    pub metrics: Vec<MetricDefinition>,
+    pub expected_outputs: Vec<String>,
+    pub dependencies: Vec<String>,
+    pub required_toolboxes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricDefinition {
+    pub name: String,
+    pub unit: String,
+    pub definition: String,
+    pub direction: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationManifest {
+    pub contract_version: u32,
+    pub id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub attempt_id: String,
+    pub research_revision: u32,
+    pub theory_ref: ObjectRef,
+    pub experiment_ref: ObjectRef,
+    pub code_ref: ObjectRef,
+    pub git_commit: Option<String>,
+    pub purpose: String,
+    pub proof_obligation_refs: Vec<String>,
+    pub language: String,
+    pub target_id: String,
+    pub runtime_profile_id: String,
+    pub runtime_version: String,
+    pub executable: String,
+    pub uv_executable: Option<String>,
+    pub environment_directory: String,
+    pub environment_setup_revision: u32,
+    pub dependencies: Vec<String>,
+    pub dependency_snapshot: String,
+    pub required_toolboxes: Vec<String>,
+    pub entrypoint: String,
+    pub test_entrypoint: String,
+    pub parameter_space: Value,
+    pub seeds: Vec<u64>,
+    pub baseline_implementations: Vec<BaselineImplementation>,
+    pub shards: Vec<SimulationShard>,
+    pub metrics: Vec<MetricDefinition>,
+    pub cpu: u32,
+    pub memory_mb: u64,
+    pub gpu_devices: Vec<String>,
+    pub expected_outputs: Vec<String>,
+    pub operation_timeout_seconds: u64,
+    pub heartbeat_seconds: u64,
+    pub result_schema: u32,
+    pub owner: JobOwner,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationShard {
+    pub id: String,
+    pub seed: u64,
+    pub parameters: Value,
+    pub experiment_id: String,
+    pub baseline: Option<String>,
+}
+
+impl SimulationCode {
+    pub fn validate(&self) -> AppResult<()> {
+        if !["python", "matlab"].contains(&self.language.as_str()) {
+            return Err(AppError::new(
+                "invalid_language",
+                "仿真仅支持 Python 或 MATLAB",
+            ));
+        }
+        let mut paths = BTreeSet::new();
+        for file in &self.files {
+            relative_path(&file.path)?;
+            if !paths.insert(&file.path) || file.content.trim().is_empty() {
+                return Err(AppError::new("invalid_code_file", "代码文件重复或内容为空"));
+            }
+        }
+        if !paths.contains(&self.entrypoint) || !paths.contains(&self.test_entrypoint) {
+            return Err(AppError::new(
+                "missing_entrypoint",
+                "仿真入口或测试入口文件不存在",
+            ));
+        }
+        for baseline in &self.baseline_implementations {
+            relative_path(&baseline.implementation_path)?;
+            if !paths.contains(&baseline.implementation_path) {
+                return Err(AppError::new("missing_baseline", "基线实现文件缺失"));
+            }
+            if !["author_code", "paper_reimplementation", "third_party"]
+                .contains(&baseline.source_kind.as_str())
+            {
+                return Err(AppError::new(
+                    "invalid_baseline_source",
+                    "基线实现来源未明确",
+                ));
+            }
+            if baseline.source_kind == "paper_reimplementation"
+                && baseline.reimplementation_basis.is_empty()
+            {
+                return Err(AppError::new(
+                    "missing_reimplementation_basis",
+                    "论文重实现缺少公式或算法依据",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SimulationManifest {
+    pub fn validate(&self) -> AppResult<()> {
+        for id in [&self.id, &self.project_id, &self.run_id, &self.attempt_id] {
+            stable_id(id)?;
+        }
+        if self.contract_version != crate::CONTRACT_VERSION || self.result_schema != 1 {
+            return Err(AppError::new(
+                "unsupported_manifest",
+                "不支持的仿真合同版本",
+            ));
+        }
+        if self.owner.run_id != self.run_id || self.owner.generation == 0 {
+            return Err(AppError::new("invalid_owner", "作业控制权与运行身份不一致"));
+        }
+        if !["python", "matlab"].contains(&self.language.as_str())
+            || !["exploration", "validation"].contains(&self.purpose.as_str())
+        {
+            return Err(AppError::new("invalid_manifest", "仿真语言或目的无效"));
+        }
+        if self.cpu == 0 || self.memory_mb == 0 || self.shards.is_empty() || self.seeds.is_empty() {
+            return Err(AppError::new(
+                "invalid_resources",
+                "仿真资源、分片或随机种子缺失",
+            ));
+        }
+        if self.executable.trim().is_empty()
+            || self.runtime_version.trim().is_empty()
+            || self.dependency_snapshot.trim().is_empty()
+        {
+            return Err(AppError::new(
+                "unverified_environment",
+                "运行环境与依赖快照尚未核实",
+            ));
+        }
+        relative_path(&self.entrypoint)?;
+        relative_path(&self.test_entrypoint)?;
+        for file in &self.expected_outputs {
+            relative_path(file)?;
+        }
+        let mut shards = BTreeSet::new();
+        for shard in &self.shards {
+            stable_id(&shard.id)?;
+            if !shards.insert(&shard.id) {
+                return Err(AppError::new("duplicate_shard", "分片标识重复"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Submitted,
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    CancelRequested,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobReceipt {
+    pub contract_version: u32,
+    pub manifest_id: String,
+    pub run_id: String,
+    pub attempt_id: String,
+    pub shard_id: String,
+    pub owner: JobOwner,
+    pub backend: String,
+    pub scheduler_id: Option<String>,
+    pub state: JobStatus,
+    pub supervisor_pid: Option<u32>,
+    pub process_pid: Option<u32>,
+    pub process_start: Option<String>,
+    pub boot_id: String,
+    pub submitted_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub heartbeat_at: String,
+    pub exit_code: Option<i32>,
+    pub elapsed_seconds: f64,
+    pub error: Option<String>,
+    pub output_directory: String,
+    pub artifacts: Vec<OutputFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputFile {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShardResult {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub attempt_id: String,
+    pub shard_id: String,
+    pub seed: u64,
+    pub parameters: Value,
+    pub metrics: Vec<MetricResult>,
+    pub files: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricResult {
+    pub name: String,
+    pub unit: String,
+    pub value: Option<f64>,
+    pub standard_error: Option<f64>,
+    pub sample_count: Option<u64>,
+    pub method: String,
+    pub conditions: Value,
+}
+
+impl ShardResult {
+    pub fn validate(
+        &self,
+        manifest: &SimulationManifest,
+        shard: &SimulationShard,
+    ) -> AppResult<()> {
+        if self.schema_version != manifest.result_schema
+            || self.run_id != manifest.run_id
+            || self.attempt_id != manifest.attempt_id
+            || self.shard_id != shard.id
+            || self.seed != shard.seed
+            || self.parameters != shard.parameters
+        {
+            return Err(AppError::new(
+                "result_identity_mismatch",
+                "结果身份、随机种子或输入条件与冻结配置不一致",
+            ));
+        }
+        if self.metrics.is_empty() {
+            return Err(AppError::new("empty_metrics", "结果没有指标记录"));
+        }
+        for metric in &self.metrics {
+            let definition = manifest
+                .metrics
+                .iter()
+                .find(|m| m.name == metric.name)
+                .ok_or_else(|| AppError::new("unknown_metric", "结果包含未冻结的指标"))?;
+            if definition.unit != metric.unit
+                || metric.value.is_some_and(|x| !x.is_finite())
+                || metric
+                    .standard_error
+                    .is_some_and(|x| !x.is_finite() || x < 0.0)
+            {
+                return Err(AppError::new("invalid_metric", "指标单位或数值无效"));
+            }
+        }
+        for path in &self.files {
+            relative_path(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputeHealth {
+    pub target_id: String,
+    pub os: String,
+    pub architecture: String,
+    pub account: String,
+    pub home: String,
+    pub cpu_count: u32,
+    pub memory_available_mb: Option<u64>,
+    pub disk_available_mb: Option<u64>,
+    pub gpu_status: String,
+    pub scheduler_available: bool,
+    pub runtimes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub runtime_profiles: Vec<RuntimeProfile>,
+    pub checked_at: String,
+}
+
+pub fn stable_id(id: &str) -> AppResult<()> {
+    uuid::Uuid::parse_str(id)
+        .map(|_| ())
+        .map_err(|_| AppError::new("invalid_id", "任务身份必须为稳定 UUID"))
+}
+pub fn relative_path(path: &str) -> AppResult<()> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path
+            .split('/')
+            .any(|p| p == ".." || p == "." || p.is_empty())
+        || path.chars().any(char::is_control)
+    {
+        return Err(AppError::new(
+            "invalid_relative_path",
+            "文件路径必须位于任务目录内",
+        ));
+    }
+    Ok(())
+}
