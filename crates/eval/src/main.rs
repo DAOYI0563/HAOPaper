@@ -234,6 +234,7 @@ async fn execute(spec: &TaskSpec) -> Result<Vec<CheckResult>> {
         "integrity-clean" => integrity_clean(),
         "integrity-broken" => integrity_broken(),
         "integrity-proof-gap" => integrity_proof_gap(),
+        "artifact-export" => artifact_export(),
         other => bail!("任务 {other} 只有声明，没有实现"),
     }
 }
@@ -491,6 +492,50 @@ fn integrity_proof_gap() -> Result<Vec<CheckResult>> {
                 finding.severity == Severity::Critical && !finding.record_refs.is_empty()
             }),
             detail: format!("{finding:?}"),
+        },
+    ])
+}
+
+fn artifact_export() -> Result<Vec<CheckResult>> {
+    let directory = tempfile::tempdir()?;
+    let manifest = haopaper_artifact::export(&clean_archive(), directory.path())?;
+    let validation = haopaper_artifact::validate(directory.path())?;
+    let manifest_complete = manifest.files.len() >= 9
+        && manifest
+            .files
+            .iter()
+            .any(|file| file.path == "integrity_report.json")
+        && manifest
+            .records
+            .iter()
+            .any(|record| record.kind == "prior_work");
+    let tampered = tempfile::tempdir()?;
+    haopaper_artifact::export(&clean_archive(), tampered.path())?;
+    std::fs::write(tampered.path().join("PAPER.md"), "tampered")?;
+    let tamper_report = haopaper_artifact::validate(tampered.path())?;
+    Ok(vec![
+        CheckResult {
+            name: "manifest_complete".into(),
+            passed: manifest_complete,
+            detail: format!(
+                "files={} records={}",
+                manifest.files.len(),
+                manifest.records.len()
+            ),
+        },
+        CheckResult {
+            name: "validation_passed".into(),
+            passed: validation.passed,
+            detail: format!("{:?}", validation.findings),
+        },
+        CheckResult {
+            name: "tamper_detected".into(),
+            passed: !tamper_report.passed
+                && tamper_report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.path == "PAPER.md"),
+            detail: format!("{:?}", tamper_report.findings),
         },
     ])
 }

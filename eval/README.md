@@ -54,6 +54,7 @@ A task is executed by the Rust evaluator. Adding a task requires both the
 | `message-idempotency` | general | duplicate `request_id` does not duplicate messages/tasks |
 | `archive-guard` | general | a queued run blocks archive until cancelled |
 | `settings-revision-guard` | general | stale settings revisions are rejected |
+| `artifact-export` | general | artifact manifest, hash validation and tamper detection |
 
 The plan targets 12 tasks across communications/signal processing, ML and
-optimization/statistics. This is the initial 7-task slice.
+optimization/statistics. This is the initial 8-task slice.

@@ -2314,6 +2314,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "haopaper-artifact"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "haopaper-domain",
+ "haopaper-integrity",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "haopaper-browser-host"
 version = "0.1.0"
 dependencies = [
@@ -2360,6 +2373,7 @@ name = "haopaper-eval"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "haopaper-artifact",
  "haopaper-domain",
  "haopaper-integrity",
  "haopaper-orchestrator",
@@ -2445,6 +2459,7 @@ name = "haopaper-orchestrator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "haopaper-artifact",
  "haopaper-browser-host",
  "haopaper-compute",
  "haopaper-domain",

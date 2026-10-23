@@ -262,6 +262,20 @@ mod desktop {
     }
 
     #[tauri::command]
+    fn open_research_artifact(
+        engine: tauri::State<'_, Arc<Engine>>,
+        project_id: String,
+        reference: ObjectRef,
+    ) -> AppResult<()> {
+        let record = engine.store.record(&project_id, &reference)?;
+        let directory = record.body["directory"]
+            .as_str()
+            .ok_or_else(|| AppError::new("artifact_missing", "artifact 记录缺少目录"))?;
+        open::that(std::path::Path::new(directory).join("PAPER.md"))
+            .map_err(|e| AppError::new("open_failed", e.to_string()))
+    }
+
+    #[tauri::command]
     fn quit_application(app: tauri::AppHandle, engine: tauri::State<'_, Arc<Engine>>) {
         engine.stop();
         tauri::async_runtime::spawn(async move {
@@ -341,6 +355,7 @@ mod desktop {
                 pick_backup_path,
                 open_artifact,
                 open_browser_bundle,
+                open_research_artifact,
                 open_export,
                 quit_application
             ])

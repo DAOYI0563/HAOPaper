@@ -714,7 +714,10 @@ fn Reports() -> impl IntoView {
     <IntegrityPanel/>
     <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_package").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
         let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("研究修订 {}",record.research_revision)}</strong><small>{record.body["directory"].as_str().unwrap_or("").to_owned()}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_export",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开离线报告"</button></div>}
-    }/></div></section><RecordsView kinds=vec![("research_package","成果导出"),("final_validation","最终复核"),("failure_report","失败记录")]/></div>}
+    }/>
+    <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_artifact").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
+        let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};let directory=record.body["directory"].as_str().unwrap_or("").to_owned();let files=record.body["manifest"]["files"].as_array().map(|items|items.len()).unwrap_or(0);let valid=record.body["validation"]["passed"].as_bool().unwrap_or(false);view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("机器可读 Artifact · {} 个文件",files)}</strong><small>{directory}</small><small>{if valid{"校验通过"}else{"校验未通过"}}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_research_artifact",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开 PAPER.md"</button></div>}
+    }/></div></section><RecordsView kinds=vec![("research_package","成果导出"),("research_artifact","机器可读 Artifact"),("final_validation","最终复核"),("failure_report","失败记录")]/></div>}
 }
 
 fn pretty_record(value: &Value) -> String {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop", "apps/ui", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity", "crates/eval"]
+members = ["apps/desktop", "apps/ui", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity", "crates/eval", "crates/artifact"]
 default-members = ["apps/desktop", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity"]
 
 [workspace.package]
@@ -20,8 +20,10 @@ haopaper-compute = { path = "crates/compute" }
 haopaper-report = { path = "crates/report" }
 haopaper-browser-host = { path = "crates/browser-host" }
 haopaper-integrity = { path = "crates/integrity" }
+haopaper-artifact = { path = "crates/artifact" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 uuid = { version = "1.22", features = ["v4", "js", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"

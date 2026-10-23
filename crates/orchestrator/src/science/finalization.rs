@@ -259,25 +259,66 @@ impl Engine {
                 "完整性审计未通过（{critical} 个 Critical）：{messages}；完整报告已保存为 integrity_report"
             );
         }
+        let artifact_directory = destination.with_file_name(format!(
+            "{}-artifact",
+            destination
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default()
+        ));
+        let artifact_archive = archive.clone();
+        let artifact_destination = artifact_directory.clone();
+        let artifact_manifest = tokio::task::spawn_blocking(move || {
+            haopaper_artifact::export(&artifact_archive, &artifact_destination)
+        })
+        .await??;
+        let artifact_validation = haopaper_artifact::validate(&artifact_directory)?;
+        if !artifact_validation.passed {
+            bail!(
+                "Artifact 校验未通过：{}",
+                artifact_validation
+                    .findings
+                    .iter()
+                    .map(|finding| format!("{}: {}", finding.path, finding.message))
+                    .collect::<Vec<_>>()
+                    .join("；")
+            );
+        }
+        let artifact_record = self.science_record(
+            task,
+            attempt,
+            "research_artifact",
+            "机器可读科研 Artifact",
+            json!({
+                "directory": artifact_directory,
+                "manifest": artifact_manifest,
+                "validation": artifact_validation,
+            }),
+            EvidenceKind::Inference,
+            vec![],
+        )?;
+        self.store.insert_record(&artifact_record)?;
         let result = tokio::task::spawn_blocking(move || {
             haopaper_report::export(&archive, &root, &destination, &assets)
         })
         .await??;
+        let mut package_body = serde_json::to_value(&result)?;
+        package_body["artifact_directory"] = json!(artifact_directory);
         let record = self.science_record(
             task,
             attempt,
             "research_package",
             "离线科研资料包",
-            &result,
+            package_body,
             EvidenceKind::Inference,
-            vec![],
+            vec![reference(&artifact_record)],
         )?;
         if automatic {
             if !result.missing_artifacts.is_empty() {
                 self.store.insert_record(&record)?;
                 bail!("导出包含缺失材料，已保留阶段成果但不能把完整资料包标为完成");
             }
-            let gate = vec![reference(&record)];
+            let gate = vec![reference(&record), reference(&artifact_record)];
             self.finish_science_stage(
                 task,
                 attempt,
@@ -292,8 +333,8 @@ impl Engine {
             self.store.complete_task(
                 &task.id,
                 &attempt.id,
-                json!({"directory":result.directory}),
-                vec![record],
+                json!({"directory":result.directory,"artifact_directory":artifact_directory}),
+                vec![record, artifact_record],
                 vec![],
                 None,
                 usage.clone(),

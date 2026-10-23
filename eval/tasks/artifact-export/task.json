@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "artifact-export",
+  "domain": "general",
+  "title": "Artifact 导出可校验且能发现篡改",
+  "goal": "从冻结 archive 导出机器可读 artifact，校验 manifest/hash，并确认篡改会被拦截。",
+  "mode": "mock",
+  "time_limit_seconds": 20,
+  "checks": ["manifest_complete", "validation_passed", "tamper_detected"],
+  "rubric": "rubric.md"
+}

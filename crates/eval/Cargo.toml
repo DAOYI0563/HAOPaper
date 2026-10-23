@@ -8,6 +8,7 @@ haopaper-domain.workspace = true
 haopaper-storage.workspace = true
 haopaper-orchestrator.workspace = true
 haopaper-integrity.workspace = true
+haopaper-artifact.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

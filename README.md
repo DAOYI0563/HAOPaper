@@ -33,6 +33,7 @@ Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入�
 | `crates/report` | 冻结版本的离线 HTML / Markdown 导出 |
 | `crates/integrity` | 导出前的科研完整性审计（引用、证明、回执、路径、未决任务） |
 | `crates/eval` | 确定性评测 harness（mock 任务、baseline 对比） |
+| `crates/artifact` | 机器可读研究 Artifact 导出与校验（manifest/hash/claims） |
 | `crates/browser-host` | 浏览器 Native Messaging Host |
 | `crates/job-runner` | Linux 端独立作业启动器 |
 | `apps/desktop` | Tauri 桌面壳、托盘、单实例与原生命令 |
@@ -63,7 +64,7 @@ cargo test \
   -p haopaper-domain -p haopaper-storage -p haopaper-model-gateway \
   -p haopaper-judgment -p haopaper-orchestrator -p haopaper-literature \
   -p haopaper-compute -p haopaper-report -p haopaper-browser-host \
-  -p haopaper-integrity
+  -p haopaper-integrity -p haopaper-artifact
 ```
 
 评测 harness：

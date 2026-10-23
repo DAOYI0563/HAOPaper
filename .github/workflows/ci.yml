@@ -45,7 +45,8 @@ jobs:
             -p haopaper-compute \
             -p haopaper-report \
             -p haopaper-browser-host \
-            -p haopaper-integrity
+            -p haopaper-integrity \
+            -p haopaper-artifact
       - name: Eval (mock)
         run: cargo run --locked -p haopaper-eval -- --all --mode mock --compare eval/baselines/v0.1.0.json
 
@@ -73,4 +74,5 @@ jobs:
             -p haopaper-report `
             -p haopaper-browser-host `
             -p haopaper-integrity `
+            -p haopaper-artifact `
             -p haopaper-eval
