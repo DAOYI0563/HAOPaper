@@ -94,7 +94,12 @@ impl Engine {
         let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
         let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
         let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
-        let reply:ScienceReply<SimulationCode>=self.science_json(task,attempt,None,include_str!("../../../../resources/prompts/simulation.txt"),
+        let policy = self.policy_prompt("simulation_code")?;
+        let prompt = policy
+            .as_ref()
+            .map(|policy| policy.content.as_str())
+            .unwrap_or(include_str!("../../../../resources/prompts/simulation.txt"));
+        let reply:ScienceReply<SimulationCode>=self.science_json(task,attempt,None,prompt,
             json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"simulation_plan":plan,"revision_reason":self.store.run(&task.run_id)?.reason}),&BTreeSet::new(),usage).await?;
         let mut code = reply.value;
         code.validate()?;
@@ -145,7 +150,7 @@ impl Engine {
             revision: a.revision,
         }));
         refs.extend([reference(&plan_record), reply.trace.clone()]);
-        let record=self.science_record(task,attempt,"simulation_code","仿真源码、基线与自检入口",json!({"code":code,"artifacts":artifacts,"plan_ref":reference(&plan_record),"generator_model":reply.identity,"execution_state":"not_run"}),EvidenceKind::Hypothesis,refs)?;
+        let record=self.science_record(task,attempt,"simulation_code","仿真源码、基线与自检入口",json!({"code":code,"artifacts":artifacts,"plan_ref":reference(&plan_record),"generator_model":reply.identity,"policy_id":policy.as_ref().map(|policy| policy.id.clone()),"execution_state":"not_run"}),EvidenceKind::Hypothesis,refs)?;
         let mut records = vec![];
         for baseline in &code.baseline_implementations {
             records.push(self.science_record(

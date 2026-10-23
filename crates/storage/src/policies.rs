@@ -11,6 +11,18 @@ impl Store {
         )
     }
 
+    pub fn promoted_policy(&self, kind: &str) -> Result<Option<PolicyVariant>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT data FROM policy_variants WHERE kind=?1 AND status='promoted' ORDER BY updated_at DESC LIMIT 1",
+            [kind],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|data| serde_json::from_str(&data).map_err(Into::into))
+        .transpose()
+    }
+
     pub fn policy(&self, id: &str) -> Result<PolicyVariant> {
         let conn = self.lock()?;
         read_one(&conn, "SELECT data FROM policy_variants WHERE id=?1", [id])

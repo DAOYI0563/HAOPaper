@@ -32,7 +32,7 @@ HAOPaper 已经具备科研流程的骨架：固定阶段状态机、证据 Gate
 | Eval Harness | 部分完成 | `haopaper-eval` crate + 15 个任务 + baseline + CI；任务数量达标，领域分布仍为 general |
 | Artifact v1 | 部分完成 | `haopaper-artifact` crate + manifest/hash/validator + 导出集成 + 成果页入口；schema/UI 细节与回归待补 |
 | Branch v1 | 部分完成 | migration v7、root 回填、Branch domain/commands、完整树 UI、branch_id、证据归属、仿真+完整性+held-out margin Gate、compare 视图、test 锁定；分支级仿真目录未做 |
-| Policy Archive | 部分完成 | migration v6、草稿/评测/晋升/替代/回滚、策略页、双变体指标对比；尚未与 eval runner 自动比较 |
+| Policy Archive | 部分完成 | migration v6、草稿/评测/晋升/替代/回滚、策略页、双变体对比；theory/simulation prompt 已注入，尚未与 eval runner 自动比较 |
 | Pivot | 部分完成 | pending 队列 + change_theory/expand_scope/export_complete/resume_unknown + 分支 merge/prune 的 pending 批准执行；export/scope 决定仍未自动执行 |
 
 ---
@@ -701,7 +701,7 @@ draft → eval harness → evaluated → human approve → promoted → active
 #### 9.2.4 验收
 
 - [ ] 两个 prompt 变体在同一 eval 任务集上比较；
-- [ ] 晋升后新任务使用新版本，旧任务保留原版本（当前只改 policy archive，未注入任务）。
+- [x] 晋升后新任务使用新版本，旧任务保留原版本（theory/simulation 记录 policy_id）。
 - [x] 回滚可用；
 - [x] 评测结果可查；diff 未做。
 

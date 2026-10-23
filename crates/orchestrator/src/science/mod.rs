@@ -320,6 +320,13 @@ impl Engine {
         )
     }
 
+    fn policy_prompt(&self, kind: &str) -> Result<Option<PolicyVariant>> {
+        Ok(self
+            .store
+            .promoted_policy(kind)?
+            .filter(|policy| !policy.content.trim().is_empty()))
+    }
+
     fn science_record<T: Serialize>(
         &self,
         task: &ResearchTask,

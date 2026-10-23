@@ -800,6 +800,7 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
+    let promoted_lookup = engine.store.promoted_policy("theory_prompt")?;
     let rolled_back = dispatch(
         &engine,
         Command::RollbackPolicy {
@@ -832,6 +833,13 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             passed: rolled_back["status"] == "rolled_back"
                 && rolled_back["notes"] == "regression on citation validity",
             detail: format!("{rolled_back}"),
+        },
+        CheckResult {
+            name: "promoted_policy_lookup".into(),
+            passed: promoted_lookup
+                .as_ref()
+                .is_some_and(|policy| policy.name == "v2"),
+            detail: format!("{promoted_lookup:?}"),
         },
     ])
 }

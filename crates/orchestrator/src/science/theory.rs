@@ -10,7 +10,12 @@ impl Engine {
         let selection = self.stage_one(task, "selected_topic")?;
         let primary: ObjectRef = serde_json::from_value(selection.body["primary"].clone())?;
         let idea = self.store.record(&task.project_id, &primary)?;
-        let reply:ScienceReply<TheoryPackage>=self.science_json(task,attempt,None,include_str!("../../../../resources/prompts/theory.txt"),
+        let policy = self.policy_prompt("theory_prompt")?;
+        let prompt = policy
+            .as_ref()
+            .map(|policy| policy.content.as_str())
+            .unwrap_or(include_str!("../../../../resources/prompts/theory.txt"));
+        let reply:ScienceReply<TheoryPackage>=self.science_json(task,attempt,None,prompt,
             json!({"context":self.science_context(task,&["research_context","research_landscape"] )?,"selected":compact_record(&selection),"idea":compact_record(&idea),"revision_reason":self.store.run(&task.run_id)?.reason,"novelty_reviews":self.store.stage_records(&task.project_id,"novelty_review",task.research_revision)?.iter().filter(|r|r.body["idea_ref"]==json!(primary)).map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
         let mut package = reply.value;
         package.validate()?;
@@ -36,6 +41,7 @@ impl Engine {
         refs.extend(files.values().cloned());
         let mut body = serde_json::to_value(&package)?;
         body["generator_model"] = json!(reply.identity);
+        body["policy_id"] = json!(policy.as_ref().map(|policy| policy.id.clone()));
         body["proposed_proof_statuses"] = json!(generator_status);
         body["files"] = json!(files);
         body["review_state"] = json!("unreviewed");
