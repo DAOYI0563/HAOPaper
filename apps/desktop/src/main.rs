@@ -52,6 +52,11 @@ fn main() {
     } else {
         directories.data_local_dir().join("credentials")
     };
+    #[cfg(windows)]
+    // SAFETY: set before any thread or WebView2 initialization.
+    unsafe {
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", root.join("webview"));
+    }
     if let Err(error) = init_logging(&root) {
         eprintln!("HAOPaper: 无法初始化日志：{error:#}");
     }
