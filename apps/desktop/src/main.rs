@@ -47,6 +47,11 @@ fn main() {
         }
     };
     let root = data_root(&directories);
+    let credential_directory = if custom_data_root() {
+        root.join("credentials")
+    } else {
+        directories.data_local_dir().join("credentials")
+    };
     if let Err(error) = init_logging(&root) {
         eprintln!("HAOPaper: 无法初始化日志：{error:#}");
     }
@@ -56,11 +61,27 @@ fn main() {
         data_directory = %root.display(),
         "HAOPaper starting"
     );
-    if let Err(error) = start(directories, root) {
+    if let Err(error) = start(root, credential_directory) {
         tracing::error!("{error:#}");
         eprintln!("HAOPaper: {error:#}");
         std::process::exit(1);
     }
+}
+
+fn portable_root() -> Option<std::path::PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    directory
+        .join("portable.txt")
+        .is_file()
+        .then(|| directory.join("data"))
+}
+
+fn custom_data_root() -> bool {
+    let args: Vec<_> = std::env::args().collect();
+    args.iter().any(|a| a == "--data-dir")
+        || std::env::var_os("HAOPAPER_DATA_DIR").is_some()
+        || portable_root().is_some()
 }
 
 fn data_root(directories: &directories::ProjectDirs) -> std::path::PathBuf {
@@ -70,6 +91,7 @@ fn data_root(directories: &directories::ProjectDirs) -> std::path::PathBuf {
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HAOPAPER_DATA_DIR").map(Into::into))
+        .or_else(portable_root)
         .unwrap_or_else(|| directories.data_local_dir().join("workspace"))
 }
 
@@ -128,9 +150,8 @@ fn install_panic_hook() {
     }));
 }
 
-fn start(directories: directories::ProjectDirs, root: std::path::PathBuf) -> Result<()> {
+fn start(root: std::path::PathBuf, credential_directory: std::path::PathBuf) -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let credential_directory = directories.data_local_dir().join("credentials");
     if args.iter().any(|a| a == "--import-settings-stdin") {
         let store = Arc::new(Store::open(&root)?);
         let credentials = Arc::new(CredentialStore::new(&credential_directory)?);

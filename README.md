@@ -116,3 +116,8 @@ npm run desktop:build
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
+
+
+## 便携模式
+
+将 `portable.txt` 放在 `haopaper.exe` 同目录时，工作区数据、日志和凭据写入同目录的 `data/`，不再写 `%LOCALAPPDATA%`。删除整个目录即可清理。未放 `portable.txt` 时仍使用系统数据目录。
