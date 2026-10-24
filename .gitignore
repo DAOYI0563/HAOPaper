@@ -16,3 +16,5 @@ apps/desktop/browser-extension/
 
 # Eval run outputs are local artifacts
 eval/runs/
+
+/release/

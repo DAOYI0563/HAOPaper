@@ -267,7 +267,10 @@ mod desktop {
         project_id: String,
         reference: ObjectRef,
     ) -> AppResult<()> {
-        let record = engine.store.record(&project_id, &reference)?;
+        let record = engine
+            .store
+            .record(&project_id, &reference)
+            .map_err(|error| AppError::new("artifact_missing", error.to_string()))?;
         let directory = record.body["directory"]
             .as_str()
             .ok_or_else(|| AppError::new("artifact_missing", "artifact 记录缺少目录"))?;
