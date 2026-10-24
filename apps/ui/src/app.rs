@@ -32,6 +32,7 @@ pub struct Ui {
     pub stream: RwSignal<String>,
     pub settings: RwSignal<Settings>,
     pub command_query: RwSignal<String>,
+    pub nav_open: RwSignal<bool>,
 }
 
 impl Ui {
@@ -102,6 +103,7 @@ impl Ui {
     }
     pub fn navigate(self, page: &str) {
         self.page.set(page.into());
+        self.nav_open.set(false);
         api::local_set("haopaper-page", page);
     }
     pub fn control(self, action: RunControl) {
@@ -165,7 +167,11 @@ pub fn Icon(#[prop(into)] name: String) -> impl IntoView {
         "plus" => "M12 4v16 M4 12h16",
         "arrow" => "M5 12h14 M13 6l6 6-6 6",
         "moon" => "M20 14A8 8 0 0 1 10 4a9 9 0 1 0 10 10",
+        "sun" => {
+            "M12 3v2 M12 19v2 M3 12h2 M19 12h2 M5.6 5.6l1.4 1.4 M17 17l1.4 1.4 M18.4 5.6L17 7 M7 17l-1.4 1.4 M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8"
+        }
         "search" => "M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14 M15 15l6 6",
+        "menu" => "M4 7h16 M4 12h16 M4 17h16",
         "send" => "M4 10l16-7-7 17-2-8z M11 12l9-9",
         "pause" => "M8 5v14 M16 5v14",
         "close" => "M6 6l12 12 M6 18L18 6",
@@ -198,6 +204,7 @@ pub fn App() -> impl IntoView {
         stream: RwSignal::new(String::new()),
         settings: RwSignal::new(Settings::default()),
         command_query: RwSignal::new(String::new()),
+        nav_open: RwSignal::new(false),
     };
     provide_context(ui);
     ui.refresh();
@@ -207,16 +214,32 @@ pub fn App() -> impl IntoView {
             ui.settings.set(settings);
         }
     });
-    Effect::new(move |_| {
+    let dark = Memo::new(move |_| {
         let theme = ui.settings.get().theme;
-        let dark = theme == "dark"
+        theme == "dark"
             || theme == "system"
                 && web_sys::window()
                     .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
-                    .is_some_and(|m| m.matches());
+                    .is_some_and(|m| m.matches())
+    });
+    Effect::new(move |_| {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             if let Some(root) = document.document_element() {
-                let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
+                let _ = root.set_attribute("data-theme", if dark.get() { "dark" } else { "light" });
+            }
+        }
+    });
+    Effect::new(move |_| {
+        let open = !ui.modal.get().is_empty() || ui.detail.get().is_some();
+        if let Some(body) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.body())
+        {
+            let style = body.style();
+            if open {
+                let _ = style.set_property("overflow", "hidden");
+            } else {
+                let _ = style.remove_property("overflow");
             }
         }
     });
@@ -267,27 +290,27 @@ pub fn App() -> impl IntoView {
     view! {
         <a class="skip-link" href="#workspace-main">"跳转到研究内容"</a>
         <div class="app">
-            <header class="topbar"><div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
+            <header class="topbar"><button class="icon-button mobile-menu" aria-label="打开导航" aria-controls="primary-navigation" aria-expanded=move||if ui.nav_open.get(){"true"}else{"false"} on:click=move |_|ui.nav_open.update(|open|*open=!*open)><Icon name="menu"/></button><div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
                 <div class="crumb"><span>"我的研究空间"</span><span>"/"</span><strong>{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"本地工作区".into())}</strong></div>
                 <div class="top-actions"><button class="search-button" on:click=move |_|ui.modal.set("commands".into())><Icon name="search"/><span>"搜索或跳转"</span><kbd>"Ctrl K"</kbd></button>
                     <button class="icon-button" aria-label="切换明暗主题" on:click=move |_|{
                         let mut settings=ui.settings.get_untracked();settings.theme=if settings.theme=="dark"{"light"}else{"dark"}.into();
                         spawn_local(async move{match api::rpc(Command::SaveSettings{settings}).await{Ok(settings)=>ui.settings.set(settings),Err(e)=>ui.error.set(e)}});
-                    }><Icon name="moon"/></button></div>
+                    }><Show when=move||dark.get() fallback=||view!{<Icon name="moon"/>}><Icon name="sun"/></Show></button></div>
             </header>
-            <div class="shell"><aside class="sidebar"><button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>"我的研究空间"</strong><small>{move||format!("{} 个科研项目",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
-                <nav aria-label="研究工作区"><div class="nav-label">"RESEARCH"</div><div class="nav-list">{PAGES[..6].iter().map(|(id,label,icon)|{
+            <div class="shell" class:nav-open=move||ui.nav_open.get()><Show when=move||ui.nav_open.get()><button class="nav-scrim" aria-label="关闭导航" on:click=move |_|ui.nav_open.set(false)></button></Show><aside class="sidebar"><button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>"我的研究空间"</strong><small>{move||format!("{} 个科研项目",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
+                <nav id="primary-navigation" aria-label="研究工作区"><div class="nav-label">"RESEARCH"</div><div class="nav-list">{PAGES[..6].iter().map(|(id,label,icon)|{
                     let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}
                 }).collect_view()}</div></nav>
                 <div class="sidebar-bottom"><div class="nav-list">{PAGES[6..].iter().map(|(id,label,icon)|{let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}}).collect_view()}</div>
                     <div class="connection-note"><span class="dot active"></span>"本地工作区 · 自动保存"</div></div>
             </aside>
             <div class="main-layout"><main class="workspace-main" id="workspace-main" tabindex="-1">
-                <div class="page-heading"><div><div class="eyebrow">"RESEARCH WORKSPACE"</div><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|format!("{} · 第 {} 次修订",p.project.title,p.project.revision)).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
+                <div class="page-heading"><div><div class="page-status"><span class="dot active"></span>{move||ui.project.get().map(|p|format!("{} · {} · 第 {} 次修订",p.run.stage.label(),p.run.status.label(),p.project.revision)).unwrap_or_else(||"本地工作区 · 尚未开始".into())}</div><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
                     <Show when=move||ui.project.get().is_some()><RunButtons/></Show>
                 </div>
                 <Show when=move||!ui.error.get().is_empty()><div class="alert error" role="alert"><Icon name="info"/><span>{move||ui.error.get()}</span><button class="text-link" on:click=move |_|ui.error.set(String::new())>"关闭"</button></div></Show>
-                <Show when=move||!ui.notice.get().is_empty()><div class="alert" role="status"><span>{move||ui.notice.get()}</span><button class="text-link" on:click=move |_|ui.notice.set(String::new())>"关闭"</button></div></Show>
+                <Show when=move||!ui.notice.get().is_empty()><div class="alert" role="status" aria-live="polite"><span>{move||ui.notice.get()}</span><button class="text-link" on:click=move |_|ui.notice.set(String::new())>"关闭"</button></div></Show>
                 <Show when=move||ui.loading.get()><p class="empty-note" role="status">"正在读取本地工作区…"</p></Show>
                 {move||match ui.page.get().as_str(){
                     "settings"=>view!{<crate::settings::SettingsPage/>}.into_any(),
@@ -340,7 +363,7 @@ fn RunButtons() -> impl IntoView {
         if matches!(status,RunStatus::Running|RunStatus::Queued){view!{<button class="button" on:click=move |_|ui.control(RunControl::Pause)><Icon name="pause"/>"暂停研究"</button>}.into_any()}
         else if !matches!(status,RunStatus::Closed|RunStatus::Cancelled|RunStatus::CancelRequested){view!{<button class="button primary" on:click=move |_|ui.control(RunControl::Resume)><Icon name="arrow"/>"继续研究"</button>}.into_any()}
         else{view!{<span class="tag neutral">{status.label()}</span>}.into_any()}
-    }}<button class="button" on:click=move |_|ui.navigate("reports")><Icon name="download"/>"成果资料"</button><button class="button quiet" disabled=move||ui.project.get().is_none_or(|p|!p.run.status.can_control(RunControl::Cancel)) on:click=move |_|ui.control(RunControl::Cancel)>"取消研究"</button></div>}
+    }}<button class="button" on:click=move |_|ui.navigate("reports")><Icon name="download"/>"成果资料"</button><button class="button danger" disabled=move||ui.project.get().is_none_or(|p|!p.run.status.can_control(RunControl::Cancel)) on:click=move |_|ui.control(RunControl::Cancel)>"取消研究"</button></div>}
 }
 
 #[component]
@@ -423,7 +446,17 @@ fn RecheckStage() -> impl IntoView {
 #[component]
 fn Overview() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    view! {<div class="view"><div class="stage-strip">{[Stage::ProjectIntake,Stage::PaperIngestion,Stage::IdeaGeneration,Stage::TheoryFormulation,Stage::SimulationExecution,Stage::ResearchPackage].into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage)><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector"></span>}).collect_view()}</div>
+    let current_index = Memo::new(move |_| {
+        ui.project
+            .get()
+            .and_then(|project| {
+                Stage::SIMULATION
+                    .iter()
+                    .position(|stage| *stage == project.run.stage)
+            })
+            .unwrap_or(0)
+    });
+    view! {<div class="view"><div class="stage-strip" aria-label="研究阶段进度">{[Stage::ProjectIntake,Stage::PaperIngestion,Stage::IdeaGeneration,Stage::TheoryFormulation,Stage::SimulationExecution,Stage::ResearchPackage].into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:done=move||{current_index.get()>i} class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) aria-current=move||ui.project.get().is_some_and(|p|p.run.stage==stage).then_some("step")><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector" class:done=move||{current_index.get()>i}></span>}).collect_view()}</div>
         <section class="panel question"><div class="panel-kicker">"当前研究问题"</div><h2>{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h2><p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p><div class="stats"><div class="stat"><small>"论文材料"</small><strong>{move||count(ui,"source_paper")}</strong><span>"篇"</span></div><div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div><div class="stat"><small>"研究迭代"</small><strong>{move||ui.project.get().map(|p|p.run.iteration_count).unwrap_or(0)}</strong><span>"次"</span></div></div>
             <div class="button-row mt-16"><button class="button quiet" on:click=move |_|ui.modal.set("revise".into())>"补充或修改研究条件"</button><button class="button quiet" on:click=move |_|ui.import(false)>"添加论文"</button><button class="button quiet" on:click=move |_|ui.modal.set("recheck".into())>"重审已执行阶段"</button></div>
         </section>
@@ -976,7 +1009,13 @@ fn record_preview(value: &Value) -> String {
 #[component]
 fn Commands() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    view! {<input class="command-input" aria-label="搜索页面" placeholder="输入文献、理论、仿真或设置…" prop:value=move||ui.command_query.get() on:input=move|e|ui.command_query.set(event_target_value(&e))/>{move||PAGES.iter().filter(|p|p.1.contains(&ui.command_query.get())||p.0.contains(&ui.command_query.get())).map(|(id,label,icon)|{let id=*id;view!{<button class="command-result" on:click=move |_|{ui.navigate(id);ui.modal.set(String::new());}><Icon name=*icon/>{*label}</button>}}).collect_view()}}
+    let input_ref = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(input) = input_ref.get() {
+            let _ = input.focus();
+        }
+    });
+    view! {<input node_ref=input_ref class="command-input" aria-label="搜索页面" autofocus placeholder="输入文献、理论、仿真或设置…" prop:value=move||ui.command_query.get() on:input=move|e|ui.command_query.set(event_target_value(&e))/>{move||PAGES.iter().filter(|p|p.1.contains(&ui.command_query.get())||p.0.contains(&ui.command_query.get())).map(|(id,label,icon)|{let id=*id;view!{<button class="command-result" on:click=move |_|{ui.navigate(id);ui.modal.set(String::new());}><Icon name=*icon/>{*label}</button>}}).collect_view()}}
 }
 
 #[component]

@@ -39,3 +39,29 @@
 }
 @media(max-width:1200px) {.provider-row {align-items:flex-start;flex-direction:column;}.stage-board {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:700px) {.form-grid {grid-template-columns:1fr;}.welcome {padding:28px 20px;}.modal-backdrop {padding:12px;}}
+@layer components {
+  .nav-scrim { display:none; }
+}
+@media(max-width:700px) {
+  .nav-scrim {
+    display:block;
+    position:fixed;
+    inset:64px 0 0;
+    z-index:49;
+    border:0;
+    border-radius:0;
+    background:rgb(8 20 25 / .38);
+    backdrop-filter:blur(1px);
+  }
+  .nav-open .sidebar {
+    z-index:52;
+    width:min(286px,86vw);
+    padding-top:18px;
+    border-right:1px solid var(--line);
+  }
+  .nav-open .sidebar .nav-item { padding-block:12px; }
+  .page-status { font-size:11px; }
+  .page-heading { gap:12px; margin-bottom:20px; }
+  .page-heading h1 { font-size:24px; }
+  .subtitle { font-size:12px; }
+}
