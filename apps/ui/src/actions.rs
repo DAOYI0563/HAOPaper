@@ -31,11 +31,24 @@ pub fn NextActions() -> impl IntoView {
             let tasks=r["tasks"].as_array().cloned().unwrap_or_default();
             let unknown=tasks.iter().filter(|t|t["status"]=="UNKNOWN").count();
             let failed=tasks.iter().filter(|t|t["status"]=="FAILED").count();
-            format!("当前：{} · {}。待决定 {} 项，结果待核对 {} 项，失败任务 {} 项，文献待修复 {} 篇。\n{}",r["stage_label"].as_str().unwrap_or(""),r["status_label"].as_str().unwrap_or(""),r["decisions"].as_array().map(Vec::len).unwrap_or(0),unknown,failed,r["repair_count"],r["reason"].as_str().unwrap_or(""))
+            let decisions=r["decisions"].as_array().map(Vec::len).unwrap_or(0);
+            let repairs=r["repair_count"].as_u64().unwrap_or(0);
+            let stage=r["stage_label"].as_str().unwrap_or("");
+            let status=r["status_label"].as_str().unwrap_or("");
+            let reason=r["reason"].as_str().unwrap_or("");
+            let prefix=if !stage.is_empty() || !status.is_empty() { format!("当前：{stage} · {status}。") } else { String::new() };
+            let suffix=if !reason.is_empty() { format!("\n{reason}") } else { String::new() };
+            format!("{prefix}待决定 {decisions} 项，结果待核对 {unknown} 项，失败任务 {failed} 项，文献待修复 {repairs} 篇。{suffix}")
         }).unwrap_or_else(||"正在汇总完整研究状态…".into())}</p>
-        <div class="button-row mt-16"><button class="button" on:click=move |_|ui.navigate("papers")>"修复文献与查看证据"</button><button class="button" on:click=move |_|ui.navigate("branches")>"处理研究决策"</button><button class="button" on:click=move |_|ui.navigate("simulation")>"核对实验与任务"</button><button class="button" on:click=move |_|ui.navigate("reports")>"查看审计问题"</button><button class="button" on:click=move |_|ui.navigate("backups")>"恢复预检"</button></div>
-        <p class="small muted mt-16">{move||report.get().and_then(|r|r["next_action"].as_str().map(str::to_owned)).unwrap_or_default()}</p>
-        <p class="small muted">{move||report.get().map(|r|format!("累计模型调用 {} 次 · 输入 {} tokens · 输出 {} tokens · 远端计算 {} 秒",r["usage"]["model_calls"],r["usage"]["input_tokens"],r["usage"]["output_tokens"],r["usage"]["compute_seconds"])).unwrap_or_default()}</p>
+        <div class="action-grid mt-16"><button class="button" on:click=move |_|ui.navigate("papers")>"修复文献与证据"</button><button class="button" on:click=move |_|ui.navigate("branches")>"处理研究决策"</button><button class="button" on:click=move |_|ui.navigate("simulation")>"核对实验与任务"</button><button class="button" on:click=move |_|ui.navigate("reports")>"查看审计问题"</button><button class="button" on:click=move |_|ui.navigate("backups")>"恢复预检"</button></div>
+        <Show when=move||report.get().and_then(|r|r["next_action"].as_str().map(|s|!s.is_empty())).unwrap_or(false)><p class="small muted mt-16">{move||report.get().and_then(|r|r["next_action"].as_str().map(str::to_owned)).unwrap_or_default()}</p></Show>
+        <div class="usage-line mt-16">{move||report.get().map(|r|{
+            let calls=r["usage"]["model_calls"].as_u64().unwrap_or(0);
+            let input=r["usage"]["input_tokens"].as_u64().unwrap_or(0);
+            let output=r["usage"]["output_tokens"].as_u64().unwrap_or(0);
+            let secs=r["usage"]["compute_seconds"].as_u64().unwrap_or(0);
+            format!("模型调用 {calls} 次 · 输入 {input} tokens · 输出 {output} tokens · 远端计算 {secs} 秒")
+        }).unwrap_or_else(||"累计用量统计读取中…".into())}</div>
         <details class="mt-16"><summary>"待处理任务与决策"</summary>{move||report.get().map(|r|{
             let mut items=r["tasks"].as_array().cloned().unwrap_or_default();items.extend(r["decisions"].as_array().cloned().unwrap_or_default());
             items.into_iter().map(|item|{let page=item["page"].as_str().unwrap_or("overview").to_owned();view!{<div class="activity-row"><div class="activity-copy"><strong>{format!("{} · {}",item["kind"].as_str().unwrap_or(""),item["id"].as_str().unwrap_or(""))}</strong><p>{item["reason"].as_str().unwrap_or("请核对原执行回执").to_owned()}</p></div><button class="button" on:click=move |_|ui.navigate(&page)>"打开"</button></div>}}).collect_view()

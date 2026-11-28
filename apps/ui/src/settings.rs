@@ -17,7 +17,7 @@ pub async fn persist(ui: Ui, settings: Settings) -> Result<(), String> {
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let tab = RwSignal::new("providers");
-    view! {<div class="view"><div class="tabs">{[("providers","生成模型"),("judgment","结构化判断"),("routes","阶段与角色"),("services","文献与解析"),("compute","计算目标"),("browser","浏览器"),("workspace","工作区")].into_iter().map(|(id,label)|view!{<button aria-pressed=move||tab.get()==id on:click=move |_|tab.set(id)>{label}</button>}).collect_view()}</div>{move||match tab.get(){
+    view! {<div class="view"><div class="tabs" role="group" aria-label="设置分组">{[("providers","生成模型"),("judgment","结构化判断"),("routes","阶段与角色"),("services","文献与解析"),("compute","计算目标"),("browser","浏览器"),("workspace","工作区")].into_iter().map(|(id,label)|view!{<button type="button" aria-pressed=move||if tab.get()==id{"true"}else{"false"} on:click=move |_|tab.set(id)>{label}</button>}).collect_view()}</div>{move||match tab.get(){
         "browser"=>view!{<crate::browser::BrowserSettings/>}.into_any(),
         "judgment"=>view!{<JudgmentSettings/>}.into_any(),
         "routes"=>view!{<Routes/>}.into_any(),"services"=>view!{<Services/>}.into_any(),"compute"=>view!{<crate::compute_settings::ComputeSettings/>}.into_any(),"workspace"=>view!{<WorkspaceSettings/>}.into_any(),_=>view!{<Providers/><ProtocolChecks/>}.into_any()
@@ -156,10 +156,15 @@ fn Providers() -> impl IntoView {
         syncing.set(true);
         spawn_local(async move {
             for provider in providers.into_iter().filter(|p| p.enabled) {
-                match api::rpc::<Value>(Command::SyncModels { provider_id: provider.id }).await {
+                match api::rpc::<Value>(Command::SyncModels {
+                    provider_id: provider.id,
+                })
+                .await
+                {
                     Ok(value) => {
                         if let Some(settings) = value.get("settings") {
-                            if let Ok(fresh) = serde_json::from_value::<Settings>(settings.clone()) {
+                            if let Ok(fresh) = serde_json::from_value::<Settings>(settings.clone())
+                            {
                                 if fresh.revision >= ui.settings.get_untracked().revision {
                                     ui.settings.set(fresh);
                                 }

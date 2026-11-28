@@ -149,8 +149,11 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         let project_id = project.get_value();
         let paper_id = artifact.get_value();
         spawn_local(async move {
-            match api::rpc::<Vec<Annotation>>(Command::AnnotationList { project_id, paper_id })
-                .await
+            match api::rpc::<Vec<Annotation>>(Command::AnnotationList {
+                project_id,
+                paper_id,
+            })
+            .await
             {
                 Ok(list) => annotations.set(list),
                 Err(e) => report_error(e),
@@ -237,10 +240,7 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
             {
                 Ok(value) => translation.set(Some(Translation {
                     quote: m.quote.clone(),
-                    text: value["translation"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    text: value["translation"].as_str().unwrap_or_default().to_owned(),
                     model: value["model"].as_str().unwrap_or_default().to_owned(),
                     route: value["route"].as_str().unwrap_or_default().to_owned(),
                     page: page_number,
@@ -346,9 +346,15 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         }
         let current = page.get();
         let scale = zoom.get();
-        let Some(canvas) = canvas_el_render.get() else { return };
-        let Some(text_div) = text_el_render.get() else { return };
-        let Some(page_div) = page_el_render.get() else { return };
+        let Some(canvas) = canvas_el_render.get() else {
+            return;
+        };
+        let Some(text_div) = text_el_render.get() else {
+            return;
+        };
+        let Some(page_div) = page_el_render.get() else {
+            return;
+        };
         let container: JsValue = page_div.clone().into();
         let _ = haoPdfClear(&container);
         let generation = render_gen.get_untracked() + 1;

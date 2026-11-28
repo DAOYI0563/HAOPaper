@@ -106,8 +106,8 @@ const artifact = (id, name, path, kind, size) => ({
   size, kind, attempt_id: null, source: 'MinerU', created_at: at(1, '09:30'),
 });
 const artifacts = [
-  artifact('a1', 'devaraj-2022.pdf', 'sources/devaraj-2022.pdf', 'pdf', 3_412_004),
-  artifact('a2', 'li-2023.pdf', 'sources/li-2023.pdf', 'pdf', 2_140_880),
+  artifact('a1', 'devaraj-2022.pdf', 'sources/devaraj-2022.pdf', 'source_pdf', 3_412_004),
+  artifact('a2', 'li-2023.pdf', 'sources/li-2023.pdf', 'source_pdf', 2_140_880),
   artifact('a3', 'shard-03-metrics.csv', 'sim/shard-03-metrics.csv', 'csv', 81_233),
   artifact('a4', 'segregation.py', 'code/segregation.py', 'code', 12_004),
 ];
@@ -134,7 +134,7 @@ const workspace = {
 const snapshot = {
   project, run, stage_progress: stageProgress, branches: [branch], pivot_decisions: [],
   tasks, records, artifacts, messages, last_event: 0,
-  record_counts: {prior_work: 128, evidence_claim: 412, candidate_idea: 9, idea_novelty: 9, idea_debate: 2,
+  record_counts: {source_paper: 24, prior_work: 128, evidence_claim: 412, candidate_idea: 9, idea_novelty: 9, idea_debate: 2,
     theory_package: 1, proof_obligation: 2, experiment_claim_map: 3, research_context: 1, simulation_job: 3},
 };
 const model = (id, caps, ctx) => ({id, identity: id, aliases: [], capabilities: caps, capability_checks: {}, context_limit: ctx, parameters: {}});
@@ -181,11 +181,23 @@ const fixtures = {
   workspace, project: snapshot, read_settings: settings, save_settings: settings,
   records: {items: records.slice(0, 5), total: 128, offset: 0, limit: 50}, record: records[0], policies: [],
   policy_evaluation_status: {state: 'idle', progress: 0, message: null},
-  branch_tree: [branch], project_actions: [], backups: [],
+  branch_tree: [branch],
+  project_actions: {
+    stage_label: '仿真运行', status_label: '运行中', repair_count: 1,
+    reason: '理论复核仍有 1 条证明义务待补充显式边界条件假设。',
+    next_action: '建议先在「理论工作台」补全证明义务 2，同时等待远程节点 shard-03 返回指标。',
+    tasks: [{id: 't3', kind: 'theory_review', status: 'FAILED', page: 'theory', reason: '证明义务 2 缺少边界条件显式假设'}],
+    decisions: [], audit_findings: [], usage,
+  },
+  paper_meta_list: [
+    {paper_id: 'a1', tags: ['核心基准', '三维原子探针'], favorite: true, is_read: true},
+    {paper_id: 'a2', tags: ['原位EBSD'], favorite: false, is_read: false},
+  ],
+  backups: [],
   recovery_state: {state: 'ready', detail: null},
   recovery_preflight: {ready: true, checks: [], message: '恢复预检通过'},
   browser_status: {installed: true, automation_ready: true, reason: null, default_browser: 'edge', host_version: '0.1.0', native_host_connected: true},
-  browser_actions: [], literature_repair_queue: [], research_unknown_actions: [],
+  browser_actions: [], literature_repair_queue: {failures: [], source_pdfs: artifacts.slice(0, 2)}, research_unknown_actions: [],
   experiment_summaries: [], policy_variants: [], export_result: {files: [], path: 'D:/HAOPaper/export'},
 };
 

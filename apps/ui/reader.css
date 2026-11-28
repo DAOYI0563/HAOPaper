@@ -1,64 +1,261 @@
-/* HAOPaper · 内置 PDF 阅读器：画布、文本层、批注高亮与浮动菜单。
-   与总谱工作台同源：细线、纸面令牌、单色测度。 */
+/* HAOPaper · Built-in PDF Annotation Reader
+   Aligned with the Alabaster & Cobalt Atelier language: soft rounded floating tools, crisp paper canvas, overscroll containment. */
 @layer components {
-  .pdf-reader { width: min(1280px, 96vw); height: 92dvh; max-height: 92dvh; display: flex; flex-direction: column; }
+  .pdf-reader {
+    width: min(1280px, 96vw);
+    height: 92dvh;
+    max-height: 92dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
   .pdf-reader .dialog-header { flex: none; }
-  .pdf-reader .dialog-content { padding: 0; max-height: none; overflow: hidden; display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  .hp-reader-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; min-height: 0; flex: 1; }
-  .hp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-  .hp-loading { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; background: var(--canvas); }
-  .hp-reader-alert { margin: 0; flex: none; }
-  .hp-toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex: none; background: var(--surface); }
-  .hp-toolbar .hp-page-input { width: 64px; padding: 4px 6px; text-align: center; }
-  .hp-toolbar .hp-sep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; flex: none; }
-  .hp-viewport { flex: 1; overflow: auto; padding: 20px; background: var(--canvas); }
-  .hp-page { position: relative; margin: 0 auto; background: #fff; border: 1px solid var(--line); box-shadow: 0 2px 10px rgb(10 22 30 / .07); }
-  .hp-page canvas { display: block; width: 100%; height: 100%; }
-  /* 文本层：透明文字，只为选择与定位服务 */
+
+  .pdf-reader .dialog-content {
+    padding: 0;
+    max-height: none;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .hp-reader-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 312px;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .hp-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+  }
+
+  .hp-loading {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    background: var(--canvas);
+  }
+
+  .hp-reader-alert { margin: 0; flex: none; border-radius: 0; }
+
+  .hp-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    background: var(--shell);
+  }
+
+  .hp-toolbar .hp-page-input {
+    width: 64px;
+    padding: 5px 8px;
+    text-align: center;
+    font-family: var(--mono);
+  }
+
+  .hp-toolbar .hp-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    margin: 0 4px;
+    flex: none;
+  }
+
+  .hp-viewport {
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 24px;
+    background: var(--canvas);
+  }
+
+  .hp-page {
+    position: relative;
+    margin: 0 auto;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: var(--micro-radius);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .hp-page canvas { display: block; width: 100%; height: 100%; border-radius: var(--micro-radius); }
+
   .hp-text-layer { position: absolute; inset: 0; overflow: hidden; line-height: 1; }
   .hp-text-layer span { position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; color: transparent; }
-  .hp-text-layer ::selection { background: color-mix(in srgb, var(--primary) 28%, transparent); }
-  /* 批注高亮层：纯装饰，不拦选择 */
+  .hp-text-layer ::selection { background: color-mix(in oklch, var(--primary) 28%, transparent); }
+
   .hp-highlights { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-  .hp-hl { position: absolute; opacity: .34; }
-  .hp-hl.hp-flash { opacity: .6; outline: 2px solid var(--primary); }
-  .hp-sidebar { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
-  .hp-sidebar-head { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex: none; }
-  .hp-annotations { overflow: auto; flex: 1; }
-  .hp-anno { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-  .hp-anno:hover { background: var(--subtle); }
-  .hp-anno-meta { display: flex; gap: 8px; align-items: center; font: 10.5px var(--mono); color: var(--faint); }
-  .hp-anno-quote { font-size: 12px; color: var(--text); margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-  .hp-anno-text { font-size: 11.5px; color: var(--muted); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .hp-hl { position: absolute; opacity: .36; border-radius: var(--micro-radius); }
+  .hp-hl.hp-flash { opacity: .65; outline: 2px solid var(--primary); }
+
+  .hp-sidebar {
+    border-left: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface);
+  }
+
+  .hp-sidebar-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    background: var(--shell);
+  }
+
+  .hp-annotations {
+    overflow: auto;
+    overscroll-behavior: contain;
+    flex: 1;
+  }
+
+  .hp-anno {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .hp-anno:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--tint) 38%, var(--surface));
+  }
+
+  .hp-anno-meta { display: flex; gap: 8px; align-items: center; font: 11px var(--mono); color: var(--faint); }
+  .hp-anno-quote { font-size: 12.5px; color: var(--text); margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .hp-anno-text { font-size: 12px; color: var(--muted); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .hp-anno-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
-  .hp-color-dot { width: 9px; height: 9px; border-radius: 2px; flex: none; }
-  /* 划选浮动菜单 */
-  .hp-menu { position: fixed; z-index: 130; display: flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); border-radius: var(--control-radius); transform: translate(0, 12px); }
-  .hp-swatch { width: 22px; height: 22px; border: 1px solid var(--line); border-radius: 3px; padding: 0; }
+  .hp-color-dot { width: 9px; height: 9px; border-radius: var(--pill-radius); flex: none; }
+
+  /* Floating selection & translation popovers */
+  .hp-menu {
+    position: fixed;
+    z-index: 130;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow);
+    border-radius: var(--radius);
+    transform: translate(0, 10px);
+  }
+
+  .hp-swatch {
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--line);
+    border-radius: var(--pill-radius);
+    padding: 0;
+  }
+
   .hp-menu .hp-menu-sep { width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
-  .hp-note { position: fixed; z-index: 130; width: 300px; padding: 10px; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); border-radius: var(--control-radius); display: grid; gap: 8px; }
-  .hp-note textarea { min-height: 84px; }
-  /* 翻译浮层 */
-  .hp-translate { position: fixed; z-index: 131; top: 96px; right: 32px; width: min(430px, 86vw); max-height: 72dvh; overflow: auto; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); border-radius: var(--float-radius); padding: 14px 16px; display: grid; gap: 10px; }
+
+  .hp-note {
+    position: fixed;
+    z-index: 130;
+    width: 310px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow);
+    border-radius: var(--radius);
+    display: grid;
+    gap: 10px;
+  }
+
+  .hp-note textarea { min-height: 84px; field-sizing: content; }
+
+  .hp-translate {
+    position: fixed;
+    z-index: 131;
+    top: 92px;
+    right: 32px;
+    width: min(440px, 86vw);
+    max-height: 72dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow);
+    border-radius: var(--float-radius);
+    padding: 16px 18px;
+    display: grid;
+    gap: 12px;
+  }
+
   .hp-translate-head { display: flex; justify-content: space-between; align-items: center; }
-  .hp-translate blockquote { border-left: 1px solid var(--primary); padding: 8px 12px; background: var(--tint); font-size: 12.5px; max-height: 130px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .hp-translate-body { font-size: 13px; line-height: 1.9; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  .hp-translate blockquote {
+    border: 1px solid color-mix(in oklch, var(--primary) 24%, var(--line));
+    border-radius: var(--control-radius);
+    padding: 10px 12px;
+    background: var(--tint);
+    font-size: 12.5px;
+    max-height: 130px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .hp-translate-body { font-size: 13px; line-height: 1.85; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
   .hp-reader-error { color: var(--red); }
-  /* Papers 视图：标签与收藏 */
-  .hp-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; align-items: center; }
-  .hp-tags .tag { border: 0; cursor: pointer; }
-  .hp-tags .tag:hover { background: var(--red-bg); color: var(--red); }
-  .hp-tag-input { width: 150px; padding: 2px 7px; font-size: 11px; border-style: dashed; }
-  .hp-star { border: 0; background: transparent; font-size: 15px; color: var(--faint); padding: 0 3px; line-height: 1; }
+
+  /* Papers view: tags & favorites */
+  .hp-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .hp-tags .tag { border: 1px solid var(--line); cursor: pointer; }
+  .hp-tags .tag:hover { background: var(--red-bg); color: var(--red); border-color: color-mix(in oklch, var(--red) 30%, transparent); }
+  .hp-tag-input { width: 148px; padding: 3px 9px; font-size: 11.5px; border-style: dashed; border-radius: var(--pill-radius); }
+
+  .hp-star {
+    border: 0;
+    background: transparent;
+    font-size: 16px;
+    color: var(--faint);
+    padding: 2px 5px;
+    line-height: 1;
+    border-radius: var(--micro-radius);
+  }
+
   .hp-star.active { color: var(--amber); }
-  .hp-read-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .hp-read-toggle input { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; }
-  /* 标签管理 */
-  .hp-tag-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+
+  .hp-read-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .hp-read-toggle input { accent-color: var(--primary); width: 15px; height: 15px; margin: 0; }
+
+  .hp-tag-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .hp-tag-row:last-child { border-bottom: 0; }
-  .hp-tag-row input { padding: 4px 8px; font-size: 12px; flex: 1; min-width: 0; }
+  .hp-tag-row input { padding: 5px 10px; font-size: 12.5px; flex: 1; min-width: 0; }
 }
+
 @media (max-width: 900px) {
   .hp-reader-body { grid-template-columns: 1fr; }
-  .hp-sidebar { border-left: 0; border-top: 1px solid var(--line); max-height: 220px; }
+  .hp-sidebar { border-left: 0; border-top: 1px solid var(--line); max-height: 240px; }
 }
