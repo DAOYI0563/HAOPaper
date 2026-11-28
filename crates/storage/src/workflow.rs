@@ -58,6 +58,9 @@ impl Store {
                     decision.record_ref.revision
                 ],
             )?;
+            if source.branch_id != task.branch_id {
+                bail!("修订影响分析不能复用其他分支记录");
+            }
             if source.research_revision >= task.research_revision {
                 bail!("影响分析只能评估本次修订之前的结果");
             }
@@ -115,7 +118,7 @@ impl Store {
             id: new_id(),
             project_id: task.project_id.clone(),
             run_id: Some(task.run_id.clone()),
-            branch_id: None,
+            branch_id: task.branch_id.clone(),
             revision: 1,
             research_revision: task.research_revision,
             kind: "research_revision".into(),
@@ -426,11 +429,104 @@ impl Store {
     }
 
     pub fn stage_records(&self, project: &str, kind: &str, revision: u32) -> Result<Vec<Record>> {
-        read_many(
-            &*self.lock()?,
-            "SELECT r.data FROM records r WHERE r.project_id=?1 AND r.kind=?2 AND r.research_revision=?3 AND r.revision=(SELECT max(v.revision) FROM records v WHERE v.id=r.id AND v.research_revision=?3) ORDER BY r.created_at",
-            params![project, kind, revision],
-        )
+        self.stage_records_for_branch(project, kind, revision, None)
+    }
+
+    /// Branch inputs consist only of owned records and explicitly frozen inherited versions.
+    pub fn stage_records_for_branch(
+        &self,
+        project: &str,
+        kind: &str,
+        revision: u32,
+        branch: Option<&str>,
+    ) -> Result<Vec<Record>> {
+        let conn = self.lock()?;
+        let inherited = if let Some(id) = branch {
+            let b: ResearchBranch = read_one(
+                &conn,
+                "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                params![project, id],
+            )?;
+            b.execution.map(|p| p.inherited_refs).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let records: Vec<Record> = read_many(
+            &conn,
+            "SELECT r.data FROM records r WHERE r.project_id=?1 AND r.kind=?2 ORDER BY r.created_at,r.rowid",
+            params![project, kind],
+        )?;
+        let root: Option<String> = conn
+            .query_row(
+                "SELECT id FROM branches WHERE project_id=?1 AND parent_id IS NULL",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let owned = |r: &Record| {
+            (r.branch_id.as_deref() == branch || (branch.is_none() && r.branch_id == root))
+                && r.research_revision == revision
+        };
+        Ok(records
+            .iter()
+            .filter(|r| {
+                inherited.contains(&ObjectRef {
+                    id: r.id.clone(),
+                    revision: r.revision,
+                }) || (owned(r)
+                    && !records
+                        .iter()
+                        .any(|v| v.id == r.id && owned(v) && v.revision > r.revision))
+            })
+            .cloned()
+            .collect())
+    }
+
+    pub fn validate_branch_refs(
+        &self,
+        project: &str,
+        branch: Option<&str>,
+        refs: &[ObjectRef],
+    ) -> Result<()> {
+        self.validate_refs(project, refs)?;
+        let inherited = branch
+            .map(|id| self.branch(project, id))
+            .transpose()?
+            .and_then(|b| b.execution)
+            .map(|p| p.inherited_refs)
+            .unwrap_or_default();
+        for reference in refs {
+            if inherited.contains(reference) {
+                continue;
+            }
+            let conn = self.lock()?;
+            let owner: Option<Option<String>> = conn.query_row("SELECT json_extract(data,'$.branch_id') FROM records WHERE project_id=?1 AND id=?2 AND revision=?3 UNION ALL SELECT json_extract(data,'$.branch_id') FROM artifacts WHERE project_id=?1 AND id=?2 AND revision=?3 LIMIT 1",params![project,reference.id,reference.revision],|r|r.get(0)).optional()?;
+            let owner = owner.flatten();
+            let root: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM branches WHERE project_id=?1 AND parent_id IS NULL",
+                    [project],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if owner.as_deref() != branch && !(branch.is_none() && owner == root) {
+                let mappings: Vec<Record> = read_many(
+                    &conn,
+                    "SELECT data FROM records WHERE project_id=?1 AND kind IN ('paper_source_mapping','paper_source_binding')",
+                    [project],
+                )?;
+                let mapped = mappings.iter().filter(|m|m.branch_id.as_deref()==branch).any(|m| {
+                    let source=serde_json::from_value::<ObjectRef>(m.body["source_ref"].clone()).ok();
+                    if source.as_ref()==Some(reference) { return owner.is_none() || owner==root; }
+                    let document: Option<Record> = read_one(&conn,"SELECT data FROM records WHERE project_id=?1 AND id=?2 AND revision=?3",params![project,reference.id,reference.revision]).ok();
+                    document.is_some_and(|d|d.kind=="canonical_document" && (d.branch_id.is_none() || d.branch_id==root) && source.as_ref().is_some_and(|s|d.source_refs.contains(s) && d.body["source_pdf"]==s.id))
+                });
+                if !mapped {
+                    bail!("引用不属于当前分支且未显式继承");
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn latest_records(&self, project: &str, kind: &str) -> Result<Vec<Record>> {
@@ -498,6 +594,7 @@ impl Store {
             if child.project_id != parent.project_id
                 || child.run_id != parent.run_id
                 || child.research_revision != parent.research_revision
+                || child.branch_id != parent.branch_id
                 || child.dependencies.contains(&parent.id)
             {
                 bail!("子任务归属或依赖不合法");
@@ -507,9 +604,9 @@ impl Store {
                 "SELECT data FROM tasks WHERE run_id=?1 AND revision=?2 AND kind=?3 AND status NOT IN ('SUPERSEDED','CANCELLED') ORDER BY created_at,rowid",
                 params![child.run_id, child.research_revision, child.kind],
             )?;
-            let existing = candidates
-                .into_iter()
-                .find(|candidate| candidate.input == child.input);
+            let existing = candidates.into_iter().find(|candidate| {
+                candidate.branch_id == child.branch_id && candidate.input == child.input
+            });
             let dependency_id = if let Some(existing) = existing {
                 existing.id
             } else {
@@ -575,9 +672,27 @@ impl Store {
         reuse_kinds: &BTreeSet<String>,
         usage: Usage,
     ) -> Result<u32> {
-        self.validate_refs(&task.project_id, evidence)?;
+        self.validate_branch_refs(&task.project_id, task.branch_id.as_deref(), evidence)?;
         if reason.trim().is_empty() || evidence.is_empty() {
             bail!("科研路线修订必须说明原因与触发证据");
+        }
+        if task.branch_id.is_some() {
+            self.complete_task(
+                &task.id,
+                &attempt.id,
+                serde_json::json!({"branch_iteration":true,"next_stage":next,"reason":reason}),
+                vec![],
+                vec![GateCheck {
+                    name: "分支科研迭代".into(),
+                    passed: true,
+                    reason: reason.into(),
+                    evidence: evidence.to_vec(),
+                    reviewer: "branch route decision".into(),
+                }],
+                Some(next),
+                usage,
+            )?;
+            return Ok(task.research_revision);
         }
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
@@ -638,7 +753,7 @@ impl Store {
         )?;
         let reusable = records
             .into_iter()
-            .filter(|r| reuse_kinds.contains(&r.kind))
+            .filter(|r| r.branch_id == task.branch_id && reuse_kinds.contains(&r.kind))
             .collect::<Vec<_>>();
         let rebindings = reusable
             .iter()

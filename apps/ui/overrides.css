@@ -1,44 +1,80 @@
+/* HAOPaper · 总谱工作台 patches: forms, records, staff board, drawer.
+   Same rule as reference.css: hairline seams, square surfaces, mono for measurement. */
+:root {color-scheme:light;}
+[data-theme="dark"] {color-scheme:dark;}
 @layer components {
-  button:disabled { cursor: not-allowed; opacity:.52; }
-  .alert {display:flex;align-items:flex-start;gap:10px;padding:13px 16px;border:1px solid var(--line);background:var(--tint);border-radius:9px;color:var(--tint-text);font-size:13px;margin-bottom:16px;overflow-wrap:anywhere;}
-  .alert>span {flex:1;}
-  .alert.error {color:var(--red);background:var(--red-bg);border-color:var(--red);}
+  button:disabled { cursor: not-allowed; opacity:.5; border-color:var(--line); }
+  /* 提示 · 待办是赭色（等你回头看），错误才是朱批（现在就要你管） */
+  .alert {display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border:1px solid color-mix(in srgb,var(--amber) 40%,transparent);background:var(--amber-bg);border-radius:0;color:var(--amber);font-size:12.5px;margin-bottom:14px;overflow-wrap:anywhere;}
+  .alert>span {flex:1;line-height:1.75;}
+  .alert .icon {color:var(--amber);margin-top:2px;}
+  .alert .text-link {color:inherit;border-bottom:1px solid currentColor;padding:0;white-space:nowrap;}
+  .alert.error {color:var(--red);background:var(--red-bg);border-color:color-mix(in srgb,var(--red) 38%,transparent);}
+  .alert.error .icon {color:var(--red);}
   .form-error {color:var(--red)!important;margin-top:12px!important;}
-  .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
+  .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
   .form-grid .field {min-width:0;}
   .field input,.field select,.field textarea {width:100%;border-color:var(--control-line);}
-  .check-field {display:flex;align-items:center;gap:9px;margin-top:16px;font-size:13px;}
-  .check-field input {accent-color:var(--primary);width:16px;height:16px;}
-  .provider-row {display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px 0;overflow-wrap:anywhere;}
+  .check-field {display:flex;align-items:center;gap:9px;margin-top:15px;font-size:13px;}
+  .check-field input {accent-color:var(--primary);width:15px;height:15px;}
+  /* 配置行 · settings rows ride the same 44px grid as data rows */
+  .provider-row {display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:52px;padding:12px 0;overflow-wrap:anywhere;}
   .provider-row+.provider-row {border-top:1px solid var(--line);}
   .provider-row>div:first-child {min-width:0;}
-  .record-row {display:flex;width:100%;gap:20px;align-items:center;justify-content:space-between;padding:18px 20px;text-align:left;border:0;border-radius:0;}
+  .sync-switch {display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--shell-muted);font-weight:400;}
+  /* 记录行 · one line per entry */
+  .record-row {display:flex;width:100%;gap:20px;align-items:center;justify-content:space-between;padding:11px 18px;min-height:58px;text-align:left;border:0;border-radius:0;}
+  .record-row:not(:disabled):hover {background:var(--subtle);}
   .record-row+.record-row {border-top:1px solid var(--line);}
   .record-row>div {min-width:0;}
-  .record-row p {font-size:12px;color:var(--muted);margin-top:7px;overflow-wrap:anywhere;}
-  .record-meta {display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;font-size:11px;color:var(--faint);}
-  .search-field {display:flex;align-items:center;gap:12px;margin-bottom:16px;}
+  .record-row p {font-size:12px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere;max-width:74ch;}
+  .record-meta {display:flex;flex-wrap:wrap;gap:12px;margin-top:9px;font:10.5px var(--mono);color:var(--faint);}
+  .search-field {display:flex;align-items:center;gap:12px;margin-bottom:14px;}
   .search-field input {flex:1;}
-  .pagination {display:flex;align-items:center;justify-content:flex-end;gap:14px;margin-top:14px;}
-  .stage-board {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);}
-  .stage-card {display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:15px 18px;border:0;border-radius:0;font-size:12px;}
-  .welcome {padding:48px 36px;margin-top:24px;}
-  .welcome h2 {font-size:25px;margin-bottom:16px;}
-  .welcome>p {color:var(--muted);max-width:54ch;font-size:15px;line-height:1.9;margin-bottom:26px;}
-  .welcome-steps {display:flex;gap:24px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:40px;padding-top:22px;font-size:12px;color:var(--muted);}
-  .empty-state {padding:36px 24px;text-align:center;}
-  .empty-state .icon {width:30px;height:30px;color:var(--faint);margin-bottom:12px;}
+  .pagination {display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:12px;font:10.5px var(--mono);color:var(--faint);}
+  /* 阶段谱表 · the full 20-stage staff: hairline cells, cue on the live one */
+  .stage-board {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border-top:1px solid var(--line);}
+  /* 谱表直接接在面板标题下时，两条 1px 会叠成 2px */
+  .panel>.stage-board {border-top:0;}
+  .stage-card {display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:11px 14px;min-height:52px;border:0;border-radius:0;font-size:12px;background:var(--surface);text-align:left;}
+  .stage-card:not(:disabled):hover {background:var(--tint);}
+  /* 谱表的状态 · 走完的压暗，正在跑的抬一条现行拍线，要你管的抬朱批拍线 */
+  .stage-card.done {background:var(--canvas);color:var(--muted);}
+  .stage-card.done .small {color:var(--faint);}
+  .stage-card.now {background:var(--tint);color:var(--tint-text);font-weight:620;box-shadow:inset 0 2px 0 var(--primary);}
+  .stage-card.now .small {color:var(--tint-text);}
+  .stage-card.cue {box-shadow:inset 0 2px 0 var(--red);}
+  .stage-card.cue .small {color:var(--red);font-weight:600;}
+  .stage-card .small {font-family:var(--mono);font-size:10.5px;letter-spacing:.02em;}
+  .welcome {padding:40px 32px;margin-top:20px;}
+  .welcome h2 {font-size:24px;margin-bottom:14px;letter-spacing:-.015em;}
+  .welcome>p {color:var(--muted);max-width:56ch;font-size:14.5px;line-height:1.9;margin-bottom:24px;}
+  .welcome-steps {display:flex;gap:0;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:32px;padding-top:0;font:11px var(--mono);color:var(--muted);}
+  .welcome-steps span {padding:12px 18px 12px 0;border-right:1px solid var(--line);margin-right:18px;}
+  .welcome-steps span:last-child {border-right:0;}
+  .empty-state {padding:32px 22px;text-align:center;}
+  .empty-state .icon {width:28px;height:28px;color:var(--faint);margin-bottom:11px;}
   .empty-state p {color:var(--muted);font-size:12px;line-height:1.8;margin-top:10px;}
-  .modal-backdrop {position:fixed;inset:0;z-index:90;background:rgb(8 20 25/.45);display:flex;align-items:center;justify-content:center;padding:24px;}
-  .app-dialog {width:min(760px,100%);max-height:90dvh;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden;}
+  /* 浮层 · one elevation layer */
+  .modal-backdrop {position:fixed;inset:0;z-index:90;background:rgb(8 20 25/.5);display:flex;align-items:center;justify-content:center;padding:24px;}
+  .app-dialog {width:min(760px,100%);max-height:90dvh;border:1px solid var(--line);border-radius:var(--float-radius);background:var(--surface);box-shadow:var(--shadow);overflow:hidden;}
   .document-content {font:14px/1.9 var(--font);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);}
+  .app-dialog:has(.evidence-columns) {width:min(1120px,100%);}
+  .evidence-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;align-items:start;}
+  .evidence-columns>div {min-width:0;}
+  .evidence-columns blockquote {border-left:1px solid var(--primary);padding:11px 14px;background:var(--tint);white-space:pre-wrap;}
+  .panel-body>form {display:grid;gap:11px;}
+  .panel-body>form label {display:grid;gap:7px;}
+  .panel-body>form select,.panel-body>form textarea {width:100%;min-width:0;}
+  .panel-body svg {max-width:100%;}
+  @media(max-width:900px) {.evidence-columns {grid-template-columns:1fr;}}
   .preserve-lines {white-space:pre-wrap;overflow-wrap:anywhere;}
   .stage-strip>.stage-connector:last-child {display:none;}
   .view>.tabs {margin-bottom:0;}
   .button-row select {flex:1;min-width:120px;}
 }
 @media(max-width:1200px) {.provider-row {align-items:flex-start;flex-direction:column;}.stage-board {grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media(max-width:700px) {.form-grid {grid-template-columns:1fr;}.welcome {padding:28px 20px;}.modal-backdrop {padding:12px;}}
+@media(max-width:700px) {.form-grid {grid-template-columns:1fr;}.welcome {padding:24px 16px;}.modal-backdrop {padding:12px;}.stage-board {grid-template-columns:1fr;}.welcome-steps {flex-direction:column;}.welcome-steps span {border-right:0;border-bottom:1px solid var(--line);margin-right:0;padding-right:0;}}
 @layer components {
   .nav-scrim { display:none; }
 }
@@ -46,22 +82,19 @@
   .nav-scrim {
     display:block;
     position:fixed;
-    inset:64px 0 0;
+    inset:56px 0 0;
     z-index:49;
     border:0;
     border-radius:0;
-    background:rgb(8 20 25 / .38);
-    backdrop-filter:blur(1px);
+    background:rgb(8 20 25 / .46);
   }
   .nav-open .sidebar {
     z-index:52;
-    width:min(286px,86vw);
-    padding-top:18px;
-    border-right:1px solid var(--line);
+    width:min(280px,86vw);
+    padding-top:14px;
+    border-right:1px solid var(--shell-line);
   }
-  .nav-open .sidebar .nav-item { padding-block:12px; }
-  .page-status { font-size:11px; }
-  .page-heading { gap:12px; margin-bottom:20px; }
-  .page-heading h1 { font-size:24px; }
-  .subtitle { font-size:12px; }
+  .nav-open .sidebar .nav-item { padding-block:11px; }
+  /* 题头在窄屏要松一点行距；字号与提示行大小已由 reference.css 的 ≤700 规则负责 */
+  .page-heading { gap:12px; }
 }

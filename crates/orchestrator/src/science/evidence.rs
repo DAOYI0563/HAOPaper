@@ -52,10 +52,11 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
         }
-        let reviews = self.store.stage_records(
+        let reviews = self.store.stage_records_for_branch(
             &task.project_id,
             "document_review",
             task.research_revision,
+            task.branch_id.as_deref(),
         )?;
         let mut review_refs = vec![];
         for document in &selected {
@@ -153,9 +154,12 @@ impl Engine {
     ) -> Result<()> {
         let set = self.stage_one(task, "document_set")?;
         let documents: Vec<ObjectRef> = serde_json::from_value(set.body["documents"].clone())?;
-        let done =
-            self.store
-                .stage_records(&task.project_id, "evidence_chunk", task.research_revision)?;
+        let done = self.store.stage_records_for_branch(
+            &task.project_id,
+            "evidence_chunk",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let mut children = vec![];
         for reference in documents {
             let document = self.store.record(&task.project_id, &reference)?;
@@ -197,9 +201,23 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
         }
-        let claims =
-            self.store
-                .stage_records(&task.project_id, "evidence_claim", task.research_revision)?;
+        let claims = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "evidence_claim",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .into_iter()
+            .filter(|r| {
+                r.applicability == Applicability::Current
+                    && self
+                        .store
+                        .validate_evidence_usage(&task.project_id, &[reference(r)])
+                        .is_ok()
+            })
+            .collect::<Vec<_>>();
         let located = claims
             .iter()
             .filter(|r| r.body["quote_located"] == true)
@@ -486,6 +504,7 @@ impl Engine {
         }
         let mut refs = self.validate_model_refs(task, &reply.value)?;
         refs.push(reply.trace);
+        let problems = reply.value.problems.clone();
         let record = self.science_record(
             task,
             attempt,
@@ -496,10 +515,28 @@ impl Engine {
             refs,
         )?;
         let gate = vec![reference(&record)];
+        let mut records = vec![record.clone()];
+        for (index, problem) in problems.into_iter().enumerate() {
+            let mut sources = problem.evidence_refs.clone();
+            sources.push(reference(&record));
+            sources.sort();
+            sources.dedup();
+            records.push(Record {
+                id: new_id(), project_id: task.project_id.clone(), run_id: Some(task.run_id.clone()),
+                branch_id: task.branch_id.clone(), revision: 1, research_revision: task.research_revision,
+                kind: "research_limitation".into(), title: format!("{} · 已识别瓶颈", problem.title),
+                body: json!({"problem_map_ref":reference(&record),"problem_index":index,"importance":problem.importance,
+                    "bottleneck":problem.bottleneck,"current_methods":problem.current_methods,"conditions":problem.conditions,
+                    "open_questions":problem.open_questions,"evidence_refs":problem.evidence_refs,
+                    "status":if problem.evidence_refs.is_empty() {"evidence_missing"} else {"evidence_grounded_inference"},"root_cause_status":"unverified"}),
+                evidence_kind: EvidenceKind::Inference, applicability: Applicability::Current,
+                source_refs:sources, attempt_id:Some(attempt.id.clone()), created_at:now(),
+            });
+        }
         self.finish_science_stage(
             task,
             attempt,
-            vec![record],
+            records,
             Stage::IdeaGeneration,
             "具体问题已保存其重要性、瓶颈、条件与依据",
             gate,

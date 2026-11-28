@@ -22,7 +22,7 @@ mod tests {
 
     #[tokio::test]
     async fn existing_pdf_evidence_is_reused_only_after_identity_quality_and_quote_checks() {
-        for located in [true, false] {
+        for (located, replacement_matches) in [(true, true), (false, true), (true, false)] {
             let root = tempfile::tempdir().unwrap();
             let store = Arc::new(Store::open(root.path().join("workspace")).unwrap());
             let engine = Engine::new(
@@ -120,13 +120,50 @@ mod tests {
                     })
                     .unwrap();
             }
+            let mut input = json!({"work_ref":reference(&work),"language":"en"});
+            if !replacement_matches {
+                let replacement_pdf = store
+                    .write_artifact(
+                        &project.id,
+                        Some(&project.active_run_id),
+                        1,
+                        "source_pdf",
+                        "wrong.pdf",
+                        "application/pdf",
+                        b"%PDF-1.7\n%%EOF",
+                        None,
+                    )
+                    .unwrap();
+                let replacement_doc = Record {
+                    id: new_id(),
+                    kind: "canonical_document".into(),
+                    body: json!({"source_pdf":replacement_pdf.id,"blocks":[{"id":"wrong-block","page":1,"kind":"text","text":"A different unrelated paper","raw":{}}]}),
+                    ..base.clone()
+                };
+                store.insert_record(&replacement_doc).unwrap();
+                let replacement_review = Record {
+                    id: new_id(),
+                    kind: "document_review".into(),
+                    body: json!({"document_ref":reference(&replacement_doc),"usable_for_extraction":true,"observed_title":"A different unrelated paper"}),
+                    ..base.clone()
+                };
+                store.insert_record(&replacement_review).unwrap();
+                let source = ObjectRef {
+                    id: replacement_pdf.id,
+                    revision: 1,
+                };
+                let mapping = Record {
+                    id: new_id(),
+                    kind: "paper_source_mapping".into(),
+                    body: json!({"work_ref":reference(&work),"source_ref":source}),
+                    ..base.clone()
+                };
+                store.insert_record(&mapping).unwrap();
+                input["retry"] = json!({"action":"locate","replacement_source":source});
+                input["replacement_mapping_ref"] = json!(reference(&mapping));
+            }
             store
-                .enqueue_manual_task(
-                    &new_id(),
-                    &project.id,
-                    "paper_full_text",
-                    json!({"work_ref":reference(&work),"language":"en"}),
-                )
+                .enqueue_manual_task(&new_id(), &project.id, "paper_full_text", input)
                 .unwrap();
             let (task, attempt) = store.claim_task().unwrap().unwrap();
             engine
@@ -136,7 +173,11 @@ mod tests {
             let current = store.latest_record(&project.id, &work.id).unwrap();
             assert_eq!(
                 current.body["evidence_scope"],
-                if located { "full_text" } else { "metadata" }
+                if located && replacement_matches {
+                    "full_text"
+                } else {
+                    "metadata"
+                }
             );
             assert_eq!(
                 store.record(&project.id, &reference(&work)).unwrap().body["evidence_scope"],
@@ -154,7 +195,18 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
-            if located {
+            if !replacement_matches {
+                assert_eq!(
+                    store
+                        .latest_records(&project.id, "prior_work_reading")
+                        .unwrap()
+                        .last()
+                        .unwrap()
+                        .body["state"],
+                    "identity_needs_review"
+                );
+            }
+            if located && replacement_matches {
                 assert_eq!(
                     current.body["full_text"]["evidence"][0]["body"]["extraction"]["quote"],
                     "The comparison has a negative result."
@@ -184,6 +236,40 @@ struct SourcePlan {
 }
 
 impl Engine {
+    pub fn retry_literature(
+        &self,
+        request: &str,
+        project: &str,
+        reference: &ObjectRef,
+        action: &str,
+        replacement: Option<&ObjectRef>,
+    ) -> Result<Value> {
+        self.store
+            .retry_literature(request, project, reference, action, replacement)
+    }
+
+    fn source_records(&self, task: &ResearchTask, kind: &str) -> Result<Vec<Record>> {
+        let mut records = self.store.literature_owned_records(
+            &task.project_id,
+            kind,
+            task.branch_id.as_deref(),
+        )?;
+        if let Some(branch) = &task.branch_id {
+            if let Some(execution) = self.store.branch(&task.project_id, branch)?.execution {
+                for inherited in execution.inherited_refs {
+                    if let Ok(record) = self.store.record(&task.project_id, &inherited) {
+                        if record.kind == kind && !records.iter().any(|r| reference(r) == inherited)
+                        {
+                            records.push(record);
+                        }
+                    }
+                }
+            }
+        }
+        records.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(records)
+    }
+
     fn paper_service(
         &self,
         task: &ResearchTask,
@@ -200,7 +286,7 @@ impl Engine {
                 keys.insert(service.kind.clone(), key);
             }
         }
-        PaperSearchService::new(settings.services, keys)
+        PaperSearchService::new_with_proxy(settings.services, keys, settings.proxy.url().as_deref())
     }
 
     pub(super) async fn acquire_paper(
@@ -210,6 +296,11 @@ impl Engine {
         usage: &mut Usage,
     ) -> Result<()> {
         let work_ref: ObjectRef = serde_json::from_value(task.input["work_ref"].clone())?;
+        self.store.validate_branch_refs(
+            &task.project_id,
+            task.branch_id.as_deref(),
+            &[work_ref.clone()],
+        )?;
         let work = self.store.record(&task.project_id, &work_ref)?;
         if work.kind != "prior_work" {
             bail!("下载对象不是已核验文献");
@@ -217,12 +308,11 @@ impl Engine {
         let paper: Paper = serde_json::from_value(work.body.clone())?;
         let key = identity(&paper);
         let existing = self
-            .store
-            .latest_records(&task.project_id, "paper_download")?
+            .source_records(task, "paper_download")?
             .into_iter()
             .rev()
             .find(|r| r.body["identity"] == key && r.body["state"] == "downloaded");
-        if let Some(existing) = existing {
+        if let Some(existing) = existing.filter(|_| task.input["retry_token"].is_null()) {
             return self.store.complete_task(
                 &task.id,
                 &attempt.id,
@@ -330,10 +420,11 @@ impl Engine {
         }
         let saved = self
             .store
-            .stage_records(
+            .stage_records_for_branch(
                 &task.project_id,
                 "source_acquisition_plan",
                 task.research_revision,
+                task.branch_id.as_deref(),
             )?
             .into_iter()
             .find(|r| r.body["task_id"] == task.id);
@@ -360,16 +451,14 @@ impl Engine {
             self.store.insert_record(&record)?;
             reply.value
         };
-        let readings = self.store.stage_records(
-            &task.project_id,
-            "prior_work_reading",
-            task.research_revision,
-        )?;
+        let readings = self.source_records(task, "prior_work_reading")?;
         let mut children = vec![];
         for choice in plan.papers {
             let work = self
-                .store
-                .latest_record(&task.project_id, &choice.work_ref.id)?;
+                .source_records(task, "prior_work")?
+                .into_iter()
+                .find(|r| r.id == choice.work_ref.id)
+                .context("计划文献不属于本分支")?;
             if work.body["evidence_scope"] == "full_text"
                 || readings.iter().any(|r| r.body["work_ref"]["id"] == work.id)
             {
@@ -392,8 +481,17 @@ impl Engine {
         usage: &mut Usage,
     ) -> Result<()> {
         let work_ref: ObjectRef = serde_json::from_value(task.input["work_ref"].clone())?;
-        let work = self.store.latest_record(&task.project_id, &work_ref.id)?;
-        if work.body["evidence_scope"] == "full_text" {
+        let work = self
+            .source_records(task, "prior_work")?
+            .into_iter()
+            .find(|r| r.id == work_ref.id)
+            .context("文献不属于本分支且未显式继承")?;
+        let retry_action = task.input["retry"]["action"].as_str();
+        let replacement: Option<ObjectRef> = task.input["retry"]["replacement_source"]
+            .as_object()
+            .map(|_| serde_json::from_value(task.input["retry"]["replacement_source"].clone()))
+            .transpose()?;
+        if work.body["evidence_scope"] == "full_text" && retry_action.is_none() {
             return self.store.complete_task(
                 &task.id,
                 &attempt.id,
@@ -406,10 +504,43 @@ impl Engine {
         }
         let paper: Paper = serde_json::from_value(work.body.clone())?;
         let key = identity(&paper);
-        let docs = self
-            .store
-            .latest_records(&task.project_id, "canonical_document")?;
-        let local = docs.iter().find(|doc| {
+        let mut docs = self.source_records(task, "canonical_document")?;
+        if let Some(source) = &replacement {
+            if let Some(doc) = self
+                .store
+                .literature_source_document(&task.project_id, source)?
+            {
+                if self
+                    .store
+                    .validate_branch_refs(
+                        &task.project_id,
+                        task.branch_id.as_deref(),
+                        &[reference(&doc)],
+                    )
+                    .is_ok()
+                    && !docs.iter().any(|d| reference(d) == reference(&doc))
+                {
+                    docs.push(doc);
+                }
+            }
+        }
+        // A replacement binding is authoritative: never fall back to another PDF.
+        if let Some(source) = &replacement {
+            let artifact = self.store.artifact(&task.project_id, &source.id)?;
+            if artifact.revision != source.revision || artifact.kind != "source_pdf" {
+                bail!("替换 PDF 引用无效");
+            }
+            let mapping_ref: ObjectRef =
+                serde_json::from_value(task.input["replacement_mapping_ref"].clone())?;
+            let mapping = self.store.record(&task.project_id, &mapping_ref)?;
+            if mapping.kind != "paper_source_mapping"
+                || mapping.body["source_ref"] != json!(source)
+                || mapping.body["work_ref"]["id"] != work.id
+            {
+                bail!("替换 PDF 未绑定到当前文献");
+            }
+        }
+        let local = docs.iter().rev().find(|doc| {
             let Some(blocks) = doc.body["blocks"].as_array() else {
                 return false;
             };
@@ -422,19 +553,55 @@ impl Engine {
             !title_key(&paper.title).is_empty()
                 && title_key(&head).contains(&title_key(&paper.title))
         });
-        let downloads = self
-            .store
-            .latest_records(&task.project_id, "paper_download")?;
+        let downloads = self.source_records(task, "paper_download")?;
         let download = downloads
             .iter()
             .rev()
-            .find(|r| r.body["identity"] == key && r.body["state"] == "downloaded")
+            .find(|r| {
+                r.body["identity"] == key
+                    && (retry_action == Some("download") || r.body["state"] == "downloaded")
+            })
             .or_else(|| {
                 downloads.iter().rev().find(|r| {
                     r.body["identity"] == key && r.research_revision == task.research_revision
                 })
             });
-        let source_ref = if let Some(doc) = local {
+        if retry_action == Some("download")
+            && replacement.is_none()
+            && self
+                .store
+                .literature_retry_child(&task.project_id, &task.id, "paper_acquire")?
+                .is_none()
+        {
+            return self.store.defer_to_children(
+                &task.id,
+                &attempt.id,
+                vec![self.science_child(
+                    task,
+                    "paper_acquire",
+                    task.stage,
+                    json!({"work_ref":reference(&work),"retry_token":task.id}),
+                )],
+                usage.clone(),
+            );
+        }
+        if retry_action == Some("download")
+            && replacement.is_none()
+            && download.is_none_or(|d| d.created_at < task.created_at)
+        {
+            return self.finish_source_reading(
+                task,
+                attempt,
+                &work,
+                "unavailable",
+                json!({"reason":"本次下载未产生可用回执，请显式重试"}),
+                vec![],
+                usage,
+            );
+        }
+        let source_ref = if let Some(source) = replacement.clone() {
+            source
+        } else if let Some(doc) = local.filter(|_| retry_action != Some("download")) {
             ObjectRef {
                 id: doc.body["source_pdf"]
                     .as_str()
@@ -444,6 +611,21 @@ impl Engine {
             }
         } else {
             let Some(download) = download else {
+                if self
+                    .store
+                    .literature_retry_child(&task.project_id, &task.id, "paper_acquire")?
+                    .is_some()
+                {
+                    return self.finish_source_reading(
+                        task,
+                        attempt,
+                        &work,
+                        "unavailable",
+                        json!({"reason":"获取任务未产生可用回执，请显式重试"}),
+                        vec![],
+                        usage,
+                    );
+                }
                 return self.store.defer_to_children(
                     &task.id,
                     &attempt.id,
@@ -451,7 +633,7 @@ impl Engine {
                         task,
                         "paper_acquire",
                         task.stage,
-                        json!({"work_ref":reference(&work)}),
+                        json!({"work_ref":reference(&work),"retry_token":task.id}),
                     )],
                     usage.clone(),
                 );
@@ -469,7 +651,41 @@ impl Engine {
             }
             serde_json::from_value::<ObjectRef>(download.body["source_ref"].clone())?
         };
-        let Some(doc) = docs.iter().find(|d| d.body["source_pdf"] == source_ref.id) else {
+        let force_parse = retry_action == Some("parse");
+        let parsed_retry =
+            self.store
+                .literature_retry_child(&task.project_id, &task.id, "parse_paper")?;
+        if let Some(child) = &parsed_retry {
+            if child.status != TaskStatus::Succeeded {
+                return self.finish_source_reading(
+                    task,
+                    attempt,
+                    &work,
+                    "parse_needs_review",
+                    json!({"reason":"本次解析未成功，请检查解析任务后显式重试","task_id":child.id}),
+                    vec![source_ref.clone()],
+                    usage,
+                );
+            }
+        }
+        let Some(doc) = docs.iter().rev().find(|d| {
+            d.body["source_pdf"] == source_ref.id
+                && (!force_parse
+                    || parsed_retry.as_ref().is_some_and(|child| {
+                        d.attempt_id == child.attempt_id && d.created_at >= task.created_at
+                    }))
+        }) else {
+            if parsed_retry.is_some() {
+                return self.finish_source_reading(
+                    task,
+                    attempt,
+                    &work,
+                    "parse_needs_review",
+                    json!({"reason":"解析任务没有生成可用文档，请显式修复"}),
+                    vec![source_ref.clone()],
+                    usage,
+                );
+            }
             let service = self
                 .execution_settings(task, attempt)?
                 .services
@@ -485,15 +701,29 @@ impl Engine {
             let language = task.input["language"]
                 .as_str()
                 .context("近邻论文语言缺失")?;
-            return self.store.defer_to_children(&task.id,&attempt.id,vec![self.science_child(task,"parse_paper",task.stage,json!({"artifact_id":source_ref.id,"model":model,"language":language,"service_config":service}))],usage.clone());
+            return self.store.defer_to_children(&task.id,&attempt.id,vec![self.science_child(task,"parse_paper",task.stage,json!({"artifact_id":source_ref.id,"model":model,"language":language,"service_config":service,"retry_token":task.id}))],usage.clone());
         };
-        let reviews = self
-            .store
-            .latest_records(&task.project_id, "document_review")?;
+        let reviews = self.source_records(task, "document_review")?;
         let Some(review) = reviews
             .iter()
+            .rev()
             .find(|r| r.body["document_ref"] == json!(reference(doc)))
         else {
+            if self
+                .store
+                .literature_retry_child(&task.project_id, &task.id, "document_review")?
+                .is_some()
+            {
+                return self.finish_source_reading(
+                    task,
+                    attempt,
+                    &work,
+                    "parse_needs_review",
+                    json!({"reason":"文档核查未生成可用结果，请显式重试"}),
+                    vec![reference(doc)],
+                    usage,
+                );
+            }
             return self.store.defer_to_children(
                 &task.id,
                 &attempt.id,
@@ -501,7 +731,7 @@ impl Engine {
                     task,
                     "document_review",
                     task.stage,
-                    json!({"document_ref":reference(doc)}),
+                    json!({"document_ref":reference(doc),"retry_token":task.id}),
                 )],
                 usage.clone(),
             );
@@ -532,8 +762,10 @@ impl Engine {
             return self.finish_source_reading(task,attempt,&work,"identity_needs_review",json!({"reason":"下载文档标题尚未与文献元数据匹配，未将其用于该论文的全文证据","expected_title":paper.title,"observed_title":observed}),vec![reference(doc),reference(review)],usage);
         }
         let done = self
-            .store
-            .latest_records(&task.project_id, "evidence_chunk")?;
+            .source_records(task, "evidence_chunk")?
+            .into_iter()
+            .filter(|r| retry_action != Some("locate") || r.created_at >= task.created_at)
+            .collect::<Vec<_>>();
         let mut chunks = vec![];
         let mut chunk = vec![];
         let mut size = 0;
@@ -553,6 +785,12 @@ impl Engine {
         }
         let mut children = vec![];
         for (index, blocks) in chunks.iter().enumerate() {
+            if self
+                .store
+                .literature_chunk_attempted(&task.project_id, &task.id, index)?
+            {
+                continue;
+            }
             if !done.iter().any(|r| {
                 r.body["document_ref"] == json!(reference(doc))
                     && r.body["chunk_index"] == json!(index)
@@ -561,7 +799,7 @@ impl Engine {
                     task,
                     "evidence_extract",
                     task.stage,
-                    json!({"document_ref":reference(doc),"chunk_index":index,"blocks":blocks}),
+                    json!({"document_ref":reference(doc),"chunk_index":index,"blocks":blocks,"retry_token":task.id}),
                 ));
             }
         }
@@ -571,11 +809,16 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone());
         }
         let claims = self
-            .store
-            .latest_records(&task.project_id, "evidence_claim")?
+            .source_records(task, "evidence_claim")?
             .into_iter()
             .filter(|r| {
-                r.body["document_ref"] == json!(reference(doc)) && r.body["quote_located"] == true
+                r.body["document_ref"] == json!(reference(doc))
+                    && r.body["quote_located"] == true
+                    && (retry_action != Some("locate") || r.created_at >= task.created_at)
+                    && self
+                        .store
+                        .validate_evidence_usage(&task.project_id, &[reference(r)])
+                        .is_ok()
             })
             .collect::<Vec<_>>();
         if claims.is_empty() {
@@ -614,6 +857,12 @@ impl Engine {
     ) -> Result<()> {
         body["work_ref"] = json!(reference(work));
         body["state"] = json!(state);
+        body["language"] = task.input["language"].clone();
+        if let Ok(mapping) =
+            serde_json::from_value::<ObjectRef>(task.input["replacement_mapping_ref"].clone())
+        {
+            refs.push(mapping);
+        }
         refs.push(reference(work));
         let reading = self.science_record(
             task,
@@ -627,7 +876,12 @@ impl Engine {
         let mut records = vec![reading.clone()];
         if state == "ready" {
             let mut enriched = work.clone();
-            enriched.revision += 1;
+            enriched.revision = self
+                .store
+                .latest_record(&task.project_id, &work.id)?
+                .revision
+                + 1;
+            enriched.branch_id = task.branch_id.clone();
             enriched.research_revision = task.research_revision;
             enriched.attempt_id = Some(attempt.id.clone());
             enriched.created_at = now();

@@ -18,3 +18,11 @@ apps/desktop/browser-extension/
 eval/runs/
 
 /release/
+
+# Local Impeccable review screenshots, temporary mocks and decision sessions
+/.impeccable/review/
+/.impeccable/mocks/
+/.impeccable/decision/
+/.impeccable/questions/
+/.impeccable/tmp-*.py
+/.impeccable/*.log

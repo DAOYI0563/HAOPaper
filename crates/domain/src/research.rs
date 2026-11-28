@@ -246,6 +246,38 @@ impl BranchStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchExecutionProvenance {
+    pub research_revision: u32,
+    pub start_stage: Stage,
+    pub inherited_refs: Vec<ObjectRef>,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchEvaluationBinding {
+    pub held_out_ref: ObjectRef,
+    pub trunk_ref: ObjectRef,
+    pub metric: String,
+    pub direction: String,
+    pub unit: String,
+    pub conditions: Value,
+    pub seeds: Vec<u64>,
+    pub held_out_shards: Vec<ObjectRef>,
+    pub trunk_shards: Vec<ObjectRef>,
+    pub bound_at: String,
+}
+
+/// An exploratory branch is anchored to an exact candidate and stops after review.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CandidatePilot {
+    pub candidate_ref: ObjectRef,
+    pub max_revision_rounds: u32,
+    pub revision_rounds: u32,
+    pub max_experiment_shards: u32,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResearchBranch {
     pub id: String,
     pub project_id: String,
@@ -272,6 +304,14 @@ pub struct ResearchBranch {
     pub test_locked_at: Option<String>,
     #[serde(default)]
     pub evidence_refs: Vec<ObjectRef>,
+    #[serde(default)]
+    pub execution: Option<BranchExecutionProvenance>,
+    /// None denotes legacy/manual metrics, never validated result provenance.
+    #[serde(default)]
+    pub evaluation: Option<BranchEvaluationBinding>,
+    /// None denotes a regular branch or one created before candidate pilots existed.
+    #[serde(default)]
+    pub pilot: Option<CandidatePilot>,
     pub merge_reason: Option<String>,
     pub prune_reason: Option<String>,
     pub created_at: String,
@@ -381,6 +421,32 @@ pub struct Record {
     pub source_refs: Vec<ObjectRef>,
     pub attempt_id: Option<String>,
     pub created_at: String,
+}
+
+/// 论文级元数据（kind="paper_meta"）：标签、收藏、已读状态。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaperMeta {
+    pub paper_id: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub is_read: bool,
+}
+
+/// PDF 批注（kind="annotation"）：划选高亮与文字批注。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub paper_id: String,
+    /// 1-based 页码。
+    pub page: u32,
+    /// [x, y, w, h]，0–1 页相对坐标。
+    pub rect: [f32; 4],
+    pub quote: String,
+    pub text: String,
+    pub color: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

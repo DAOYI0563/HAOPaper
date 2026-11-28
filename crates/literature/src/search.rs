@@ -62,18 +62,28 @@ pub struct PaperSearchService {
     http: reqwest::Client,
     pub(crate) services: BTreeMap<String, ServiceConfig>,
     keys: BTreeMap<String, String>,
+    proxy: Option<String>,
 }
 
 impl PaperSearchService {
     pub fn new(services: Vec<ServiceConfig>, keys: BTreeMap<String, String>) -> Result<Self> {
+        Self::new_with_proxy(services, keys, None)
+    }
+
+    pub fn new_with_proxy(
+        services: Vec<ServiceConfig>,
+        keys: BTreeMap<String, String>,
+        proxy: Option<&str>,
+    ) -> Result<Self> {
         Ok(Self {
-            http: crate::client()?,
+            http: crate::client_with_proxy(proxy)?,
             services: services
                 .into_iter()
                 .filter(|s| s.enabled)
                 .map(|s| (s.kind.clone(), s))
                 .collect(),
             keys,
+            proxy: proxy.map(str::to_owned),
         })
     }
     pub(crate) fn base<'a>(&'a self, source: &str, default: &'a str) -> &'a str {
@@ -343,7 +353,9 @@ impl PaperSearchService {
             .keys
             .get("sciverse")
             .context("SciVerse 服务凭据尚未绑定")?;
-        let raw = SciVerseClient::new(config)?.semantic(query, key).await?;
+        let raw = SciVerseClient::new_with_proxy(config, self.proxy.as_deref())?
+            .semantic(query, key)
+            .await?;
         let papers = sciverse_items(&raw)
             .into_iter()
             .filter_map(|item| normalize("sciverse", item).transpose())

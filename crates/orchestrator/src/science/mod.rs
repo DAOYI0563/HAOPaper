@@ -41,6 +41,7 @@ impl Engine {
             "idea_search" => self.search_idea(task, attempt, usage).await?,
             "idea_novelty" => self.review_idea_novelty(task, attempt, usage).await?,
             "idea_debate" => self.debate_idea(task, attempt, usage).await?,
+            "idea_evolution" => self.evolve_candidate_pilot(task, attempt, usage).await?,
             "stage" => match task.stage {
                 Stage::PaperIngestion => self.ingestion_stage(task, attempt, usage).await?,
                 Stage::EvidenceMapping => self.evidence_stage(task, attempt, usage).await?,
@@ -98,9 +99,12 @@ impl Engine {
             Stage::SimulationExecution => "simulation_result",
             _ => return Ok(false),
         };
-        let current = self
-            .store
-            .stage_records(&task.project_id, kind, task.research_revision)?;
+        let current = self.store.stage_records_for_branch(
+            &task.project_id,
+            kind,
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         if current.is_empty() || current.iter().any(|r| r.body.get("reuse_basis").is_none()) {
             return Ok(false);
         }
@@ -108,7 +112,11 @@ impl Engine {
         let expected = archive
             .records
             .iter()
-            .filter(|r| r.kind == kind && r.research_revision < task.research_revision)
+            .filter(|r| {
+                r.kind == kind
+                    && r.branch_id == task.branch_id
+                    && r.research_revision < task.research_revision
+            })
             .map(|r| r.id.clone())
             .collect::<BTreeSet<_>>();
         if current
@@ -120,8 +128,13 @@ impl Engine {
             return Ok(false);
         }
         for record in &current {
+            self.store.validate_branch_refs(
+                &task.project_id,
+                task.branch_id.as_deref(),
+                &record.source_refs,
+            )?;
             self.store
-                .validate_refs(&task.project_id, &record.source_refs)?;
+                .validate_evidence_usage(&task.project_id, &[reference(record)])?;
         }
         self.finish_science_stage(
             task,
@@ -173,6 +186,11 @@ impl Engine {
         usage: &mut Usage,
         contract: F,
     ) -> Result<ScienceReply<T>> {
+        input["branch_id"] = json!(task.branch_id);
+        if let Some(id) = task.branch_id.as_deref() {
+            let branch = self.store.branch(&task.project_id, id)?;
+            input["branch_context"] = json!({"title":branch.title,"hypothesis":branch.hypothesis,"falsifier":branch.falsifier,"execution":branch.execution,"pilot":branch.pilot});
+        }
         self.prepare_reference_context(task, &mut input)?;
         let mut input_refs = vec![];
         collect_refs(&input, &mut input_refs);
@@ -225,7 +243,8 @@ impl Engine {
             canonicalize_scientific_value::<T>(&mut value)?;
             let mut refs = vec![];
             collect_refs(&value, &mut refs);
-            self.store.validate_refs(&task.project_id, &refs)?;
+            self.store
+                .validate_branch_refs(&task.project_id, task.branch_id.as_deref(), &refs)?;
             let typed = serde_json::from_value(value)?;
             contract(&typed)?;
             Ok((typed, repaired))
@@ -307,16 +326,28 @@ impl Engine {
             .store
             .brief_at_revision(&task.project_id, task.research_revision)?;
         let mut materials = vec![];
+        let mut excluded = vec![];
         for kind in kinds {
-            for record in
-                self.store
-                    .stage_records(&task.project_id, kind, task.research_revision)?
-            {
+            for record in self.store.stage_records_for_branch(
+                &task.project_id,
+                kind,
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )? {
+                if record.applicability != Applicability::Current
+                    || self
+                        .store
+                        .validate_evidence_usage(&task.project_id, &[reference(&record)])
+                        .is_err()
+                {
+                    excluded.push(reference(&record));
+                    continue;
+                }
                 materials.push(compact_record(&record));
             }
         }
         Ok(
-            json!({"user_brief":brief,"research_revision":task.research_revision,"materials":materials}),
+            json!({"user_brief":brief,"research_revision":task.research_revision,"materials":materials,"excluded_pending_review":excluded}),
         )
     }
 
@@ -337,16 +368,13 @@ impl Engine {
         evidence_kind: EvidenceKind,
         refs: Vec<ObjectRef>,
     ) -> Result<Record> {
-        self.store.validate_refs(&task.project_id, &refs)?;
+        self.store
+            .validate_branch_refs(&task.project_id, task.branch_id.as_deref(), &refs)?;
         Ok(Record {
             id: new_id(),
             project_id: task.project_id.clone(),
             run_id: Some(task.run_id.clone()),
-            branch_id: task
-                .input
-                .get("branch_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
+            branch_id: task.branch_id.clone(),
             revision: 1,
             research_revision: task.research_revision,
             kind: kind.into(),
@@ -380,7 +408,8 @@ impl Engine {
                 .iter()
                 .any(|v| v.id == r.id && v.revision == r.revision)
         });
-        self.store.validate_refs(&task.project_id, &valid)?;
+        self.store
+            .validate_branch_refs(&task.project_id, task.branch_id.as_deref(), &valid)?;
         self.store.complete_task(
             &task.id,
             &attempt.id,
@@ -406,6 +435,9 @@ impl Engine {
         mut input: Value,
     ) -> ResearchTask {
         input["automatic"] = json!(true);
+        if parent.input["manual_candidate_review"] == true {
+            input["manual_candidate_review"] = json!(true);
+        }
         ResearchTask {
             id: new_id(),
             project_id: parent.project_id.clone(),
@@ -425,11 +457,21 @@ impl Engine {
     }
 
     fn stage_one(&self, task: &ResearchTask, kind: &str) -> Result<Record> {
-        self.store
-            .stage_records(&task.project_id, kind, task.research_revision)?
+        let record = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                kind,
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
             .into_iter()
+            .filter(|r| r.applicability == Applicability::Current)
             .last()
-            .context(format!("缺少当前修订下的 {kind}"))
+            .context(format!("缺少当前修订下可用的 {kind}"))?;
+        self.store
+            .validate_evidence_usage(&task.project_id, &[reference(&record)])?;
+        Ok(record)
     }
 
     fn validate_model_refs<T: Serialize>(
@@ -441,7 +483,10 @@ impl Engine {
         collect_refs(&serde_json::to_value(value)?, &mut refs);
         refs.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
         refs.dedup();
-        self.store.validate_refs(&task.project_id, &refs)?;
+        self.store
+            .validate_branch_refs(&task.project_id, task.branch_id.as_deref(), &refs)?;
+        self.store
+            .validate_evidence_usage(&task.project_id, &refs)?;
         Ok(refs)
     }
 }

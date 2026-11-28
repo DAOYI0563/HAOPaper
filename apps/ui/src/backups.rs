@@ -38,7 +38,7 @@ pub fn BackupsView() -> impl IntoView {
             }
         });
     });
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"恢复点与迁移"</h2><button class="button" disabled=move||busy.get() on:click=move |_|{
+    view! {<div class="view"><crate::recovery_preflight::RecoveryPreflightPanel/><section class="panel"><div class="panel-top"><h2>"恢复点与迁移"</h2><button class="button" disabled=move||busy.get() on:click=move |_|{
         busy.set(true);spawn_local(async move{let result=async{let path:Option<String>=api::invoke("pick_backup_path",&json!({"mode":"restore"})).await?;if let Some(path)=path{let value:Value=api::rpc(Command::RestoreProject{path}).await?;if let Some(id)=value["project"]["id"].as_str(){ui.select(id.into());}ui.notice.set("项目资料已恢复，请完成凭据、执行环境与调度权核对后接续研究。".into());}Ok::<(),String>(())}.await;if let Err(e)=result{ui.error.set(e);}let _=busy.try_set(false);});}>"从迁移包恢复"</button></div>
         <div class="panel-body"><p class="muted">"恢复点保留研究状态、历史和已有材料。迁移包包含所选恢复点需要的全部文件；服务凭据在目标电脑重新绑定。"</p>
         <Show when=move||!ui.selected.get().is_empty()><div class="button-row mt-16"><button class="button primary" disabled=move||busy.get() on:click=move |_|{

@@ -172,14 +172,13 @@ fn root_branch_and_human_decisions_are_persisted() {
             .to_string()
             .contains("已锁定")
     );
-    let merged: ResearchBranch = serde_json::from_value(
+    assert!(
         store
             .merge_branch(&new_id(), &project.id, &second.id, "held-out passed")
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(merged.status, BranchStatus::Merged);
-    assert_eq!(merged.merge_reason.as_deref(), Some("held-out passed"));
+            .unwrap_err()
+            .to_string()
+            .contains("真实结果绑定")
+    );
 
     let weak: ResearchBranch = serde_json::from_value(
         store
@@ -216,7 +215,7 @@ fn root_branch_and_human_decisions_are_persisted() {
             .merge_branch(&new_id(), &project.id, &weak.id, "below margin")
             .unwrap_err()
             .to_string()
-            .contains("未超过主线")
+            .contains("真实结果绑定")
     );
 
     let export_request = store
@@ -247,11 +246,17 @@ fn root_branch_and_human_decisions_are_persisted() {
 
     let snapshot = store.snapshot(&project.id).unwrap();
     assert_eq!(snapshot.branches.len(), 4);
-    assert_eq!(
+    store
+        .prune_branch(
+            &new_id(),
+            &project.id,
+            &second.id,
+            "manual evaluation remains pruneable",
+        )
+        .unwrap();
+    assert!(
         store
             .prune_branch(&new_id(), &project.id, &second.id, "late")
-            .unwrap_err()
-            .to_string(),
-        "当前分支状态不能剪枝"
+            .is_err()
     );
 }

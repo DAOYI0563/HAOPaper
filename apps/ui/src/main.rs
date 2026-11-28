@@ -1,8 +1,16 @@
+mod actions;
 mod api;
 mod app;
 mod backups;
+mod branch_tools;
 mod browser;
+mod chat_sources;
 mod compute_settings;
+mod evidence;
+mod experiments;
+mod policy_eval;
+mod reader;
+mod recovery_preflight;
 mod settings;
 use leptos::prelude::*;
 

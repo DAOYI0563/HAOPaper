@@ -150,13 +150,22 @@ pub struct ModelGateway {
 
 impl ModelGateway {
     pub fn new() -> anyhow::Result<Self> {
-        let client = reqwest::Client::builder()
+        Self::with_proxy(None)
+    }
+
+    /// 以指定 HTTP 代理重建客户端（`http://host:port`；None 表示直连）。
+    pub fn with_proxy(proxy_url: Option<&str>) -> anyhow::Result<Self> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(180))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("HAOPaper/0.1")
-            .build()?;
-        Ok(Self { client })
+            .user_agent("HAOPaper/0.1");
+        if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
+            builder = builder.proxy(reqwest::Proxy::all(url)?);
+        }
+        Ok(Self {
+            client: builder.build()?,
+        })
     }
 
     pub async fn call<F>(
@@ -386,6 +395,51 @@ impl ModelGateway {
             .map(Into::into)
             .collect())
     }
+
+    /// 划词翻译：单轮 Chat 调用，返回纯译文。
+    pub async fn translate(
+        &self,
+        provider: &ModelProvider,
+        model: &ModelDefinition,
+        text: &str,
+        target: &str,
+        secret: Option<&str>,
+        secret_headers: &BTreeMap<String, String>,
+    ) -> Result<String, GatewayError> {
+        if text.trim().is_empty() {
+            return Err(GatewayError::config("翻译文本为空"));
+        }
+        if target.trim().is_empty() {
+            return Err(GatewayError::config("目标语言为空"));
+        }
+        let output = self
+            .call(
+                provider,
+                model,
+                &translate_request(text, target),
+                secret,
+                secret_headers,
+                |_| {},
+            )
+            .await?;
+        let translation = output.text.trim();
+        if translation.is_empty() {
+            return Err(GatewayError::config("翻译结果为空，请检查模型配置"));
+        }
+        Ok(translation.to_string())
+    }
+}
+
+/// 划词翻译请求模板：单轮 Chat，只输出译文本身。
+pub fn translate_request(text: &str, target: &str) -> ModelRequest {
+    ModelRequest {
+        system: format!(
+            "你是严谨的学术翻译。把用户给出的文本翻译为{target}。只输出译文本身，不要任何解释、注释或引号；公式、变量与引文保持原样。"
+        ),
+        messages: vec![Message::text("user", text)],
+        stream: false,
+        ..Default::default()
+    }
 }
 
 fn authenticate(
@@ -428,4 +482,23 @@ fn authenticate(
         call = call.header(name, value);
     }
     Ok(call)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translate_request_prompts_pure_translation() {
+        let request = translate_request("Attention is all you need.", "中文");
+        assert!(!request.stream);
+        assert!(request.system.contains("中文"));
+        assert!(request.system.contains("只输出译文"));
+        assert_eq!(request.messages.len(), 1);
+        let Message { content, .. } = &request.messages[0];
+        match &content[0] {
+            Content::Text { text } => assert_eq!(text, "Attention is all you need."),
+            other => panic!("expected text content, got {other:?}"),
+        }
+    }
 }

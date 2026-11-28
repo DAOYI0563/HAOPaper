@@ -10,7 +10,41 @@ impl Engine {
         usage: &mut Usage,
     ) -> Result<()> {
         let run = self.store.run(&task.run_id)?;
-        let no_direction = run.outcome.as_deref() == Some("no_viable_direction");
+        let no_direction = if task.branch_id.is_none() {
+            run.outcome.as_deref() == Some("no_viable_direction")
+        } else {
+            let ideas = self.store.stage_records_for_branch(
+                &task.project_id,
+                "candidate_idea",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?;
+            let reviews = self.store.stage_records_for_branch(
+                &task.project_id,
+                "novelty_review",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?;
+            let debates = self.store.stage_records_for_branch(
+                &task.project_id,
+                "debate",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?;
+            !ideas.is_empty()
+                && ideas.iter().all(|idea| {
+                    reviews.iter().any(|r| {
+                        r.body["idea_ref"] == json!(reference(idea))
+                            && r.body["status"] == "rejected"
+                    }) || debates.iter().any(|r| {
+                        r.body["idea_ref"] == json!(reference(idea))
+                            && matches!(
+                                r.body["judgment"]["verdict"].as_str(),
+                                Some("reject" | "overlap_found")
+                            )
+                    })
+                })
+        };
         let archive = self.store.export_snapshot(&task.project_id)?;
         if archive
             .tasks
@@ -20,19 +54,24 @@ impl Engine {
             bail!("仍有外部执行状态未核实，不能关闭运行");
         }
         if no_direction {
-            let ideas = self.store.stage_records(
+            let ideas = self.store.stage_records_for_branch(
                 &task.project_id,
                 "candidate_idea",
                 task.research_revision,
+                task.branch_id.as_deref(),
             )?;
-            let reviews = self.store.stage_records(
+            let reviews = self.store.stage_records_for_branch(
                 &task.project_id,
                 "novelty_review",
                 task.research_revision,
+                task.branch_id.as_deref(),
             )?;
-            let debates =
-                self.store
-                    .stage_records(&task.project_id, "debate", task.research_revision)?;
+            let debates = self.store.stage_records_for_branch(
+                &task.project_id,
+                "debate",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?;
             if ideas.is_empty() {
                 bail!("没有已核查候选，不能将系统空输出记为无可行方向");
             }
@@ -160,6 +199,7 @@ impl Engine {
                     "evidence_chunk",
                     "research_landscape",
                     "problem_map",
+                    "research_limitation",
                     "candidate_idea",
                     "idea_search",
                     "prior_work",
@@ -187,8 +227,10 @@ impl Engine {
             )?;
             return Ok(());
         }
-        self.store
-            .set_outcome(&task.run_id, "research_completed", &reason)?;
+        if task.branch_id.is_none() {
+            self.store
+                .set_outcome(&task.run_id, "research_completed", &reason)?;
+        }
         self.finish_science_stage(
             task,
             attempt,

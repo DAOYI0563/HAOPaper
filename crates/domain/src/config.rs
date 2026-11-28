@@ -107,6 +107,7 @@ pub enum JudgmentProtocol {
     VercelEvaluation,
     OpenrouterDecisions,
     LayaPredict,
+    GeminiDecisions,
 }
 
 impl JudgmentProtocol {
@@ -116,6 +117,7 @@ impl JudgmentProtocol {
             Self::VercelEvaluation => "v1/evaluate",
             Self::OpenrouterDecisions => "api/alpha/decisions",
             Self::LayaPredict => "laya/predict",
+            Self::GeminiDecisions => "v1beta/decisions",
         }
     }
 
@@ -124,6 +126,8 @@ impl JudgmentProtocol {
             Self::TypesafeSystemone | Self::VercelEvaluation => "v1/models",
             Self::OpenrouterDecisions => "api/v1/models",
             Self::LayaPredict => "models",
+            // Decisions API 仅支持 gemini-decision-1：模型列表离线固定，不请求远端。
+            Self::GeminiDecisions => "",
         }
     }
 }
@@ -178,6 +182,31 @@ impl Default for JudgmentProvider {
     }
 }
 
+/// 新工作区种子预设：Google decision（Gemini Decisions API，gemini-decision-1）。
+pub fn google_decision_provider() -> JudgmentProvider {
+    JudgmentProvider {
+        id: "google-decision".into(),
+        name: "Google decision".into(),
+        preset: "google_decision".into(),
+        revision: 1,
+        enabled: false,
+        protocol: JudgmentProtocol::GeminiDecisions,
+        base_url: "https://generativelanguage.googleapis.com".into(),
+        endpoint: Some("v1beta/decisions".into()),
+        model: "gemini-decision-1".into(),
+        credential_ref: None,
+        auth_header: Some("x-goog-api-key".into()),
+        auth_scheme: "Bearer".into(),
+        extra_headers: BTreeMap::new(),
+        secret_headers: BTreeMap::new(),
+        provider_options: BTreeMap::new(),
+        models_endpoint: None,
+        models_format: "data".into(),
+        literature_ranking: false,
+        evidence_prescreen: false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComputeTarget {
     pub id: String,
@@ -220,6 +249,35 @@ pub struct RuntimeProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ProxyConfig {
+    pub enabled: bool,
+    /// 主机名或 IP，不含协议与路径。
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "127.0.0.1".into(),
+            port: 7890,
+        }
+    }
+}
+
+impl ProxyConfig {
+    /// HTTP 代理地址（启用时），供 reqwest::Proxy::all 使用。
+    pub fn url(&self) -> Option<String> {
+        if !self.enabled || self.host.trim().is_empty() || self.port == 0 {
+            return None;
+        }
+        Some(format!("http://{}:{}", self.host.trim(), self.port))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub revision: u32,
     pub max_active_projects: usize,
@@ -230,6 +288,7 @@ pub struct Settings {
     pub automatic_backup: bool,
     pub git_mode: String,
     pub browser: crate::BrowserConfig,
+    pub proxy: ProxyConfig,
     pub providers: Vec<ModelProvider>,
     pub routes: Vec<ModelRoute>,
     pub services: Vec<ServiceConfig>,
@@ -251,6 +310,7 @@ impl Default for Settings {
             automatic_backup: true,
             git_mode: "auto_checkpoint".into(),
             browser: crate::BrowserConfig::default(),
+            proxy: ProxyConfig::default(),
             providers: vec![],
             routes: vec![],
             services: vec![],
@@ -273,6 +333,16 @@ impl Settings {
         }
         if !["light", "dark", "system"].contains(&self.theme.as_str()) {
             return Err(AppError::new("invalid_theme", "主题配置无效"));
+        }
+        let host = self.proxy.host.trim();
+        if host.is_empty() || host.len() > 253 || host.chars().any(|c| c.is_whitespace() || c == '/' || c == ':') {
+            return Err(AppError::new(
+                "invalid_proxy_host",
+                "代理主机必须是有效的主机名或 IP（不含协议与路径）",
+            ));
+        }
+        if self.proxy.port == 0 {
+            return Err(AppError::new("invalid_proxy_port", "代理端口必须在 1—65535 之间"));
         }
         let mut ids = BTreeSet::new();
         for provider in &self.providers {

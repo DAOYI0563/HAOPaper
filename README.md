@@ -10,6 +10,8 @@ HAOPaper 是一个面向单人研究者的本地 AI 科研工作台。它从模�
 
 - Windows x64 当前用户安装版，Rust + Tauri 2 + Leptos 0.8 + SQLite。
 - PDF 导入、MinerU 解析、证据定位与质量复核。
+- 内置轻量批注阅读器（页码跳转、划选高亮、文字批注）与划词翻译（BYOK），批注进入证据链。
+- BibTeX 导入导出、论文标签/收藏/已读。
 - 多源文献检索、新颖性核查、三模型辩论与裁决。
 - 理论包、证明义务、主张—实验映射。
 - Python / MATLAB 远程仿真，支持固定 Linux 服务器、分片与断点恢复。
@@ -27,7 +29,7 @@ Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入�
 | `crates/storage` | SQLite 迁移、工作流、修订、备份、凭据与 Git 检查点 |
 | `crates/model-gateway` | OpenAI Chat / Responses / Anthropic Messages 三类协议与流式解析 |
 | `crates/judgment` | Jev / Laya 等结构化判断服务适配 |
-| `crates/literature` | 文献检索、SciVerse、PDF 获取与 MinerU |
+| `crates/literature` | 文献检索、SciVerse、PDF 获取、MinerU 与 BibTeX |
 | `crates/compute` | SSH/SFTP、作业启动、环境检查与作业回执 |
 | `crates/orchestrator` | 科研阶段调度、模型调用、证据链与恢复 |
 | `crates/report` | 冻结版本的离线 HTML / Markdown 导出 |
@@ -37,18 +39,18 @@ Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入�
 | `crates/browser-host` | 浏览器 Native Messaging Host |
 | `crates/job-runner` | Linux 端独立作业启动器 |
 | `apps/desktop` | Tauri 桌面壳、托盘、单实例与原生命令 |
-| `apps/ui` | Leptos CSR + Tailwind 界面 |
+| `apps/ui` | Leptos CSR + Tailwind 界面（含轻量批注阅读器） |
 | `browser-extension` | Edge / Chrome / Firefox 网页连接扩展 |
 
-完整产品与验收规格见 [总纲.md](总纲.md)，界面示例见 [界面预览.html](界面预览.html)。
+完整产品与验收规格见 [总纲.md](总纲.md)，界面示例见 [界面预览.html](界面预览.html)。Agentero 能力吸收方案与决策见 [docs/integration-agentero.md](docs/integration-agentero.md) 与 [docs/adr/0001-agentero-integration.md](docs/adr/0001-agentero-integration.md)。
 
 ## 开发环境
 
 - Rust 1.95（由 `rust-toolchain.toml` 固定）
 - Node.js 20+ 与 npm
-- Windows 10 22H2 / Windows 11 x64 用于运行桌面版
-- 可选：`cargo-xwin` 用于在 Linux/WSL 交叉编译 Windows 目标
-- 可选：Trunk（或使用 `scripts/install-trunk.sh` 安装到 `.tools/`）
+- Windows 10 22H2 / Windows 11 x64 用于运行桌面版；构建与打包全部在 Windows 原生完成
+- 可选：Trunk（Windows 版安装到 `.tools/trunk.exe`；`scripts/install-trunk.sh` 仅供 Linux 环境）
+- 可选：`x86_64-unknown-linux-musl` 目标（`rustup target add x86_64-unknown-linux-musl`）用于打包 Linux JobRunner；未安装时打包脚本复用 `apps/desktop/binaries/` 既有产物
 
 安装前端依赖并构建界面资源：
 
@@ -76,8 +78,8 @@ cargo run -p haopaper-eval -- --all --mode mock \
 
 完整发布检查：
 
-```bash
-./scripts/release-check.sh
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/release-check.ps1
 ```
 
 代码检查：
@@ -94,7 +96,7 @@ npm run desktop:dev
 npm run desktop:build
 ```
 
-`desktop:build` 会构建 Linux JobRunner、浏览器 Host、阅读资源与 NSIS 安装包。完整的 Windows 安装、WebView2、托盘、扩展注册和性能验收必须在真实 Windows 环境执行。
+`desktop:build` 在 Windows 原生执行（`scripts/package-windows.ps1`）：构建 Linux JobRunner（musl 静态交叉，未装该 target 时复用既有产物）、浏览器 Host、阅读资源与 NSIS 安装包，产物在 `target\release\bundle\nsis\`。完整的 Windows 安装、WebView2、托盘、扩展注册和性能验收必须在真实 Windows 环境执行。
 
 ## 数据与凭据
 
@@ -107,7 +109,9 @@ npm run desktop:build
 - 聊天上下文会按“当前修订 → 阶段门 → 理论/辩论/仿真结论 → 文献证据”的优先级压缩。入选记录保留完整引用；放不下的记录生成带 `source_refs` 的结构化摘要；仍放不下的才省略。完整记录始终保存在本地项目中。
 - 导出前执行确定性完整性审计：检查引用、证明状态、文献身份、执行回执、材料路径和未决任务。Critical 发现会阻止导出，报告以 `integrity_report` 记录保存，并在“成果资料”页展示。
 
-科研可靠性改进路线见 [docs/haopaper-improvement-plan.md](docs/haopaper-improvement-plan.md)，版本说明见 [docs/releases/v0.2-v0.5.md](docs/releases/v0.2-v0.5.md)，最终实现审计见 [docs/final-audit.md](docs/final-audit.md)。
+科研可靠性改进路线见 [docs/haopaper-improvement-plan.md](docs/haopaper-improvement-plan.md)，版本说明见 [docs/releases/v0.2-v0.5.md](docs/releases/v0.2-v0.5.md)，最终实现审计见 [docs/final-audit.md](docs/final-audit.md)。分支运行、真实指标绑定、证据人工复核、补证修复、实验统计、策略实际评测、行动面板、聊天检索与恢复预检的操作和验收说明见 [功能优化实施记录](docs/feature-optimization-implementation.md)。
+
+从已有候选创建预算受控的探索分支、比较匹配的真实结果，并用探索反馈生成后续候选的操作与证据边界见 [候选试验与反馈演化](docs/candidate-pilots.md)。
 
 ## 测试范围
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop", "apps/ui", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity", "crates/eval", "crates/artifact"]
+members = ["apps/desktop", "apps/ui", "apps/mygo-engine", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity", "crates/eval", "crates/artifact"]
 default-members = ["apps/desktop", "crates/domain", "crates/storage", "crates/model-gateway", "crates/judgment", "crates/orchestrator", "crates/literature", "crates/compute", "crates/job-runner", "crates/report", "crates/browser-host", "crates/integrity"]
 
 [workspace.package]

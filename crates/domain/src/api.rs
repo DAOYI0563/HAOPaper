@@ -16,6 +16,9 @@ pub enum Command {
     Project {
         project_id: String,
     },
+    ProjectActions {
+        project_id: String,
+    },
     BranchTree {
         project_id: String,
     },
@@ -41,9 +44,46 @@ pub enum Command {
         hypothesis: String,
         falsifier: String,
     },
+    CreateCandidatePilot {
+        project_id: String,
+        candidate_ref: ObjectRef,
+        max_revision_rounds: u32,
+        max_experiment_shards: u32,
+    },
+    CheckCandidateNovelty {
+        project_id: String,
+        candidate_ref: ObjectRef,
+    },
     ActivateBranch {
         project_id: String,
         branch_id: String,
+    },
+    StartBranch {
+        project_id: String,
+        branch_id: String,
+        stage: Stage,
+        evidence_refs: Vec<ObjectRef>,
+    },
+    BindBranchEvaluation {
+        project_id: String,
+        branch_id: String,
+        metric: String,
+        held_out_ref: ObjectRef,
+        trunk_ref: ObjectRef,
+        merge_margin: f64,
+    },
+    CompareCandidatePilot {
+        project_id: String,
+        branch_id: String,
+        metric: String,
+        candidate_result: ObjectRef,
+        baseline_result: ObjectRef,
+        minimum_difference: f64,
+    },
+    EvolveCandidatePilot {
+        project_id: String,
+        branch_id: String,
+        feedback_ref: ObjectRef,
     },
     PruneBranch {
         project_id: String,
@@ -102,6 +142,12 @@ pub enum Command {
         stage: Stage,
         reason: String,
     },
+    RecheckBranch {
+        project_id: String,
+        branch_id: String,
+        stage: Stage,
+        reason: String,
+    },
     ResolveScopeChange {
         project_id: String,
         proposal: ObjectRef,
@@ -118,6 +164,47 @@ pub enum Command {
     Record {
         project_id: String,
         reference: ObjectRef,
+    },
+    PaperMetaSet {
+        project_id: String,
+        paper_id: String,
+        tags: Vec<String>,
+        favorite: bool,
+        is_read: bool,
+    },
+    PaperMetaList {
+        project_id: String,
+    },
+    TagRename {
+        project_id: String,
+        from: String,
+        to: String,
+    },
+    AnnotationAdd {
+        project_id: String,
+        paper_id: String,
+        page: u32,
+        rect: [f32; 4],
+        quote: String,
+        text: String,
+        color: String,
+    },
+    AnnotationList {
+        project_id: String,
+        paper_id: String,
+    },
+    AnnotationDelete {
+        project_id: String,
+        annotation_id: String,
+    },
+    TranslateText {
+        project_id: Option<String>,
+        text: String,
+        target: String,
+    },
+    ProxyTest {
+        host: String,
+        port: u16,
     },
     Messages {
         project_id: String,
@@ -196,6 +283,17 @@ pub enum Command {
         content: String,
         baseline: Option<String>,
     },
+    StartPolicyEvaluation {
+        policy_id: String,
+        baseline_id: Option<String>,
+        model: ModelRef,
+    },
+    PolicyEvaluationStatus {
+        policy_id: String,
+    },
+    RecoveryPreflight {
+        project_id: String,
+    },
     EvaluatePolicy {
         policy_id: String,
         metrics: Value,
@@ -242,9 +340,27 @@ pub enum Command {
     DiscoverModels {
         provider_id: String,
     },
+    SyncModels {
+        provider_id: String,
+    },
     ImportPapers {
         project_id: String,
         paths: Vec<String>,
+    },
+    LiteratureRepairQueue {
+        project_id: String,
+    },
+    ReviewEvidence {
+        project_id: String,
+        reference: ObjectRef,
+        status: String,
+        note: String,
+    },
+    RetryLiterature {
+        project_id: String,
+        reference: ObjectRef,
+        action: String,
+        replacement_source: Option<ObjectRef>,
     },
     AcquirePaper {
         project_id: String,

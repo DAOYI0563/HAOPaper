@@ -147,7 +147,13 @@ impl Engine {
             "candidates":candidates,
         });
         let evaluated = match self.judgment_secrets(&provider) {
-            Ok((credential, headers)) => match StructuredJudgmentService::new() {
+            Ok((credential, headers)) => match StructuredJudgmentService::with_proxy(
+                self.store
+                    .settings()
+                    .ok()
+                    .and_then(|settings| settings.proxy.url())
+                    .as_deref(),
+            ) {
                 Ok(service) => {
                     service
                         .evaluate(
@@ -418,7 +424,13 @@ impl Engine {
                 ));
             }
         };
-        let service = match StructuredJudgmentService::new() {
+        let service = match StructuredJudgmentService::with_proxy(
+            self.store
+                .settings()
+                .ok()
+                .and_then(|settings| settings.proxy.url())
+                .as_deref(),
+        ) {
             Ok(service) => service,
             Err(error) => {
                 let record = self.save_evidence_judgment_failure(

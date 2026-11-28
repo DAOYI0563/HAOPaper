@@ -1,4 +1,5 @@
 @import "tailwindcss";
 @import "./reference.css";
 @import "./overrides.css";
+@import "./reader.css";
 @source "./src";

@@ -18,6 +18,16 @@ pub const PAGES: [(&str, &str, &str); 11] = [
     ("projects", "项目管理", "folder"),
 ];
 
+/// 六小节谱线：页脚走带与总览谱条共用同一定义，避免两处各自数到第几小节
+const STAFF_STAGES: [Stage; 6] = [
+    Stage::ProjectIntake,
+    Stage::PaperIngestion,
+    Stage::IdeaGeneration,
+    Stage::TheoryFormulation,
+    Stage::SimulationExecution,
+    Stage::ResearchPackage,
+];
+
 #[derive(Clone, Copy)]
 pub struct Ui {
     pub workspace: RwSignal<Option<WorkspaceSnapshot>>,
@@ -33,6 +43,7 @@ pub struct Ui {
     pub settings: RwSignal<Settings>,
     pub command_query: RwSignal<String>,
     pub nav_open: RwSignal<bool>,
+    pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
 }
 
 impl Ui {
@@ -205,6 +216,7 @@ pub fn App() -> impl IntoView {
         settings: RwSignal::new(Settings::default()),
         command_query: RwSignal::new(String::new()),
         nav_open: RwSignal::new(false),
+        reader: RwSignal::new(None),
     };
     provide_context(ui);
     ui.refresh();
@@ -226,11 +238,15 @@ pub fn App() -> impl IntoView {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             if let Some(root) = document.document_element() {
                 let _ = root.set_attribute("data-theme", if dark.get() { "dark" } else { "light" });
+                // 页面身份落到根节点：布局按声部分栏，样式层需要知道现在是哪一页
+                let _ = root.set_attribute("data-page", &ui.page.get());
             }
         }
     });
     Effect::new(move |_| {
-        let open = !ui.modal.get().is_empty() || ui.detail.get().is_some();
+        let open = !ui.modal.get().is_empty()
+            || ui.detail.get().is_some()
+            || ui.reader.get().is_some();
         if let Some(body) = web_sys::window()
             .and_then(|window| window.document())
             .and_then(|document| document.body())
@@ -278,8 +294,12 @@ pub fn App() -> impl IntoView {
                 ui.modal.set("commands".into());
             }
             if event.key() == "Escape" {
-                ui.modal.set(String::new());
-                ui.detail.set(None);
+                if ui.reader.get_untracked().is_some() {
+                    ui.reader.set(None);
+                } else {
+                    ui.modal.set(String::new());
+                    ui.detail.set(None);
+                }
             }
         });
     if let Some(window) = web_sys::window() {
@@ -303,10 +323,11 @@ pub fn App() -> impl IntoView {
                     let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}
                 }).collect_view()}</div></nav>
                 <div class="sidebar-bottom"><div class="nav-list">{PAGES[6..].iter().map(|(id,label,icon)|{let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/>{*label}</button>}}).collect_view()}</div>
-                    <div class="connection-note"><span class="dot active"></span>"本地工作区 · 自动保存"</div></div>
+                    <div class="connection-note"><span class="dot"></span>"本地工作区 · 自动保存"</div></div>
             </aside>
             <div class="main-layout"><main class="workspace-main" id="workspace-main" tabindex="-1">
-                <div class="page-heading"><div><div class="page-status"><span class="dot active"></span>{move||ui.project.get().map(|p|format!("{} · {} · 第 {} 次修订",p.run.stage.label(),p.run.status.label(),p.project.revision)).unwrap_or_else(||"本地工作区 · 尚未开始".into())}</div><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
+                <div class="page-heading"><div class="heading-cue"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span>{move||ui.project.get().map(|p|format!("{} · {} · 第 {} 次修订",p.run.stage.label(),p.run.status.label(),p.project.revision)).unwrap_or_else(||"本地工作区 · 尚未开始".into())}</div>
+                    <div class="heading-title"><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
                     <Show when=move||ui.project.get().is_some()><RunButtons/></Show>
                 </div>
                 <Show when=move||!ui.error.get().is_empty()><div class="alert error" role="alert"><Icon name="info"/><span>{move||ui.error.get()}</span><button class="text-link" on:click=move |_|ui.error.set(String::new())>"关闭"</button></div></Show>
@@ -316,10 +337,13 @@ pub fn App() -> impl IntoView {
                     "settings"=>view!{<crate::settings::SettingsPage/>}.into_any(),
                     "projects"=>view!{<Projects/>}.into_any(),
                     "backups"=>view!{<crate::backups::BackupsView/>}.into_any(),
-                    _ if !has_project.get()=>view!{<Welcome/>}.into_any(),
+                    _ if !has_project.get()=>{
+                        if ui.page.get()=="overview"{view!{<Welcome/>}.into_any()}
+                        else{view!{<NoProject page=ui.page.get()/>}.into_any()}
+                    },
                     "overview"=>view!{<Overview/>}.into_any(),
                     "papers"=>view!{<Papers/>}.into_any(),
-                    "ideas"=>view!{<RecordsView kinds=vec![("candidate_idea","候选选题"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>}.into_any(),
+                    "ideas"=>view!{<RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("pilot_comparison","探索比较"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>}.into_any(),
                     "theory"=>view!{<RecordsView kinds=vec![("theory_package","理论包"),("proof_obligation","待证明事项"),("experiment_claim_map","主张与实验"),("research_context","研究理解")]/>}.into_any(),
                     "simulation"=>view!{<Simulation/>}.into_any(),
                     "reports"=>view!{<Reports/>}.into_any(),
@@ -328,14 +352,17 @@ pub fn App() -> impl IntoView {
                     _=>view!{<Overview/>}.into_any(),
                 }}
             </main><Chat/></div></div>
-            <footer class="footer"><div class="footer-left"><span class="dot active"></span><span>{move||ui.project.get().map(|p|format!("{} · {}",p.run.stage.label(),p.run.status.label())).unwrap_or_else(||"本地资料已就绪".into())}</span></div><span class="footer-detail">{move||ui.workspace.get().map(|w|format!("运行项目 {} / {}",w.active_projects,w.max_active_projects)).unwrap_or_default()}</span><span>"HAOPaper / 0.1"</span></footer>
+            <footer class="footer"><div class="footer-left"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("{} · {}",p.run.stage.label(),p.run.status.label())).unwrap_or_else(||"本地资料已就绪".into())}</span></div><FooterStaff/><span class="footer-detail">{move||ui.workspace.get().map(|w|format!("运行项目 {} / {}",w.active_projects,w.max_active_projects)).unwrap_or_default()}</span><span>"HAOPaper / 0.1"</span></footer>
         </div>
         <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
             <section class="app-dialog" role="dialog" aria-modal="true" aria-label="工作区对话框" on:click=|e|e.stop_propagation()>
                 <div class="dialog-header"><h2>{move||if ui.detail.get().is_some(){"研究资料"}else if ui.modal.get()=="create"{"新建科研项目"}else if ui.modal.get()=="revise"{"修订研究条件"}else if ui.modal.get()=="recheck"{"重审研究阶段"}else{"搜索或跳转"}}</h2><button class="icon-button" aria-label="关闭对话框" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);} autofocus><Icon name="close"/></button></div>
-                <div class="dialog-content">{move||if let Some(record)=ui.detail.get(){view!{<RecordTools record=record.clone()/><h3>{record.title}</h3><p class="small muted">{format!("{} · 修订 {} · {:?}",record.id,record.research_revision,record.evidence_kind)}</p><pre class="document-content">{pretty_record(&record.body)}</pre>}.into_any()}
+                <div class="dialog-content">{move||if let Some(record)=ui.detail.get(){view!{<RecordTools record=record.clone()/><h3>{record.title.clone()}</h3><p class="small muted">{format!("{} · 修订 {} · {:?}",record.id,record.research_revision,record.evidence_kind)}</p><crate::evidence::EvidenceDetail record=record/>}.into_any()}
                 else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
             </section></div></Show>
+        <Show when=move||ui.reader.get().is_some()>
+            {move||ui.reader.get().map(|r|view!{<crate::reader::PdfReader project_id=r.project_id artifact_id=r.artifact_id initial_page=r.page/>})}
+        </Show>
     }
 }
 
@@ -370,6 +397,18 @@ fn RunButtons() -> impl IntoView {
 fn Welcome() -> impl IntoView {
     let ui = expect_context::<Ui>();
     view! {<section class="panel welcome"><div class="panel-kicker">"从问题，到可验证的研究"</div><h2>"你的下一个研究问题是什么？"</h2><p>"写下模糊想法、实际问题或已有方案，导入论文，与研究助手一起建立证据、推导理论并验证结果。"</p><button class="button primary" on:click=move |_|ui.modal.set("create".into())><Icon name="plus"/>"创建第一个项目"</button><div class="welcome-steps"><span>"01  描述问题"</span><span>"02  添加论文"</span><span>"03  配置服务"</span><span>"04  开始研究"</span></div></section>}
+}
+
+/// 没有科研项目时，每个页面显示各自的引导空状态（而不是同一张欢迎页）。
+#[component]
+fn NoProject(#[prop(into)] page: String) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let label = PAGES
+        .iter()
+        .find(|p| p.0 == page)
+        .map(|p| p.1)
+        .unwrap_or("研究总览");
+    view! {<section class="panel welcome"><div class="panel-kicker">{label}</div><h2>"还没有科研项目"</h2><p>"HAOPaper 围绕一个科研项目组织论文、证据、理论与仿真。先创建项目，" {label} "的工作内容会在这里展开。"</p><button class="button primary" on:click=move |_|ui.modal.set("create".into())><Icon name="plus"/>"创建科研项目"</button><div class="welcome-steps"><span>"01  描述问题"</span><span>"02  添加论文"</span><span>"03  配置服务"</span><span>"04  开始研究"</span></div></section>}
 }
 
 #[component]
@@ -444,25 +483,47 @@ fn RecheckStage() -> impl IntoView {
 }
 
 #[component]
+fn FooterStaff() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    // 页脚谱线：六格走带，走完转灰，现行是 teal，要人接手转朱批
+    let progress = Memo::new(move |_| {
+        let project = ui.project.get()?;
+        let index = STAFF_STAGES
+            .iter()
+            .position(|stage| *stage == project.run.stage)?;
+        let cue = project.stage_progress.iter().any(|item| {
+            matches!(
+                item.status,
+                StageProgressStatus::AwaitingReview
+                    | StageProgressStatus::Blocked
+                    | StageProgressStatus::Failed
+            )
+        });
+        Some((index, cue))
+    });
+    view! {<div class="footer-staff" aria-hidden="true">{(0..STAFF_STAGES.len()).into_iter().map(|slot|view!{<span class="staff-tick" class:done=move||progress.get().is_some_and(|(index,_)| index>slot) class:now=move||progress.get().is_some_and(|(index,cue)| index==slot&&!cue) class:cue=move||progress.get().is_some_and(|(index,cue)| index==slot&&cue)></span>}).collect_view()}</div>}
+}
+
+#[component]
 fn Overview() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let current_index = Memo::new(move |_| {
         ui.project
             .get()
             .and_then(|project| {
-                Stage::SIMULATION
+                STAFF_STAGES
                     .iter()
                     .position(|stage| *stage == project.run.stage)
             })
             .unwrap_or(0)
     });
-    view! {<div class="view"><div class="stage-strip" aria-label="研究阶段进度">{[Stage::ProjectIntake,Stage::PaperIngestion,Stage::IdeaGeneration,Stage::TheoryFormulation,Stage::SimulationExecution,Stage::ResearchPackage].into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:done=move||{current_index.get()>i} class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) aria-current=move||ui.project.get().is_some_and(|p|p.run.stage==stage).then_some("step")><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector" class:done=move||{current_index.get()>i}></span>}).collect_view()}</div>
+    view! {<div class="view"><crate::actions::NextActions/><div class="stage-strip" aria-label="研究阶段进度">{STAFF_STAGES.into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:done=move||{current_index.get()>i} class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) aria-current=move||ui.project.get().is_some_and(|p|p.run.stage==stage).then_some("step")><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector" class:done=move||{current_index.get()>i}></span>}).collect_view()}</div>
         <section class="panel question"><div class="panel-kicker">"当前研究问题"</div><h2>{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h2><p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p><div class="stats"><div class="stat"><small>"论文材料"</small><strong>{move||count(ui,"source_paper")}</strong><span>"篇"</span></div><div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div><div class="stat"><small>"研究迭代"</small><strong>{move||ui.project.get().map(|p|p.run.iteration_count).unwrap_or(0)}</strong><span>"次"</span></div></div>
             <div class="button-row mt-16"><button class="button quiet" on:click=move |_|ui.modal.set("revise".into())>"补充或修改研究条件"</button><button class="button quiet" on:click=move |_|ui.import(false)>"添加论文"</button><button class="button quiet" on:click=move |_|ui.modal.set("recheck".into())>"重审已执行阶段"</button></div>
         </section>
         <Show when=move||ui.project.get().is_some_and(|p|p.run.reason.is_some())><div class="alert"><Icon name="info"/><span>{move||ui.project.get().and_then(|p|p.run.reason).unwrap_or_default()}</span></div></Show>
         <ScopeDecision/>
-        <section class="panel"><div class="panel-top"><h2>"阶段进度"</h2><span class="small muted">"按实际执行状态更新"</span></div><div class="stage-board">{Stage::SIMULATION.into_iter().filter(|s|*s!=Stage::Closed).map(|stage|view!{<button class="stage-card" on:click=move |_|{ui.notice.set(format!("已选中{}，可在右侧继续讨论",stage.label()));}>
+        <section class="panel"><div class="panel-top"><h2>"阶段进度"</h2><span class="small muted">"按实际执行状态更新"</span></div><div class="stage-board">{Stage::SIMULATION.into_iter().filter(|s|*s!=Stage::Closed).map(|stage|view!{<button class="stage-card" class:done=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::Completed|StageProgressStatus::Reused))) class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) class:cue=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::AwaitingReview|StageProgressStatus::Blocked|StageProgressStatus::Failed))) on:click=move |_|{ui.notice.set(format!("已选中{}，可在右侧继续讨论",stage.label()));}>
             <span>{stage.label()}</span><span class="small muted">{move||ui.project.get().and_then(|p|p.stage_progress.iter().find(|progress|progress.stage==stage).map(|progress|progress.status.label().to_owned())).unwrap_or_else(||"未开始".into())}</span></button>}).collect_view()}</div></section>
         <Tasks/>
     </div>}
@@ -602,6 +663,7 @@ fn task_label(task: &ResearchTask) -> &'static str {
         "idea_search" => "候选文献检索",
         "idea_novelty" => "候选创新核查",
         "idea_debate" => "候选正式辩论",
+        "idea_evolution" => "候选试验反馈演化",
         "browser_action" => "研究网页操作",
         "recheck_stage" => "重审阶段准备",
         _ => task.stage.label(),
@@ -627,12 +689,220 @@ fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let parse_mode = RwSignal::new("compare".to_owned());
     let language = RwSignal::new("en".to_owned());
-    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button></div><PaperSearch/>
+    let meta = RwSignal::new(Vec::<PaperMeta>::new());
+    let tag_modal = RwSignal::new(false);
+    let reload_meta = move || {
+        let project_id = ui.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await {
+                Ok(list) => meta.set(list),
+                Err(e) => ui.error.set(e),
+            }
+        });
+    };
+    Effect::new(move |_| {
+        let _ = ui.project.get().map(|p| p.last_event);
+        let project_id = ui.selected.get();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await {
+                Ok(list) => meta.set(list),
+                Err(e) => ui.error.set(e),
+            }
+        });
+    });
+    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button><button class="button quiet" on:click=move |_|tag_modal.set(true)>"管理标签"</button></div><PaperSearch/><crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
+    <Show when=move||tag_modal.get()><TagManager project_id=ui.selected.get_untracked() meta=meta on_close=move||{tag_modal.set(false);reload_meta();}/></Show>
     <section class="panel"><div class="panel-top"><h2>"原始论文"</h2><span class="small muted">"原文、解析与质量复核分别保存"</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div><div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
     <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|a.id.clone() children=move|artifact|{
-            let id=artifact.id.clone();let parse_id=id.clone();let project=artifact.project_id.clone();let parse_project=project.clone();view!{<tr><td><div class="paper-title">{artifact.original_name}</div><div class="paper-sub mono">{artifact.id}</div></td><td>{format!("{:.1} MB",artifact.size as f64/1048576.0)}</td><td><div class="button-row"><button class="text-link" on:click=move |_|{let id=id.clone();let project=project.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_artifact",&json!({"projectId":project,"artifactId":id})).await{ui.error.set(e)}});}>"打开原文"</button><button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:parse_project.clone(),artifact_id:parse_id.clone(),model:parse_mode.get_untracked(),language:language.get_untracked()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"精确解析"</button></div></td></tr>}
+            view!{<PaperRow artifact=artifact meta=meta parse_mode=parse_mode language=language on_changed=move||reload_meta()/>}
     }/>
     </tbody></table></div></section><RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/></div>}
+}
+
+/// 论文行：阅读入口、标签 chips、收藏与已读。
+#[component]
+fn PaperRow(
+    artifact: Artifact,
+    meta: RwSignal<Vec<PaperMeta>>,
+    parse_mode: RwSignal<String>,
+    language: RwSignal<String>,
+    #[prop(into)] on_changed: Callback<()>,
+) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let project = StoredValue::new(artifact.project_id.clone());
+    let paper_id = StoredValue::new(artifact.id.clone());
+    let tag_input = RwSignal::new(String::new());
+    let current = move || {
+        meta.get()
+            .into_iter()
+            .find(|m| m.paper_id == paper_id.get_value())
+            .unwrap_or(PaperMeta {
+                paper_id: paper_id.get_value(),
+                tags: Vec::new(),
+                favorite: false,
+                is_read: false,
+            })
+    };
+    let save = move |mut m: PaperMeta| {
+        let project_id = project.get_value();
+        spawn_local(async move {
+            let tags = std::mem::take(&mut m.tags);
+            match api::rpc::<PaperMeta>(Command::PaperMetaSet {
+                project_id,
+                paper_id: m.paper_id,
+                tags,
+                favorite: m.favorite,
+                is_read: m.is_read,
+            })
+            .await
+            {
+                Ok(_) => on_changed.run(()),
+                Err(e) => ui.error.set(e),
+            }
+        });
+    };
+    view! {<tr><td>
+        <div class="paper-title">{artifact.original_name}</div>
+        <div class="paper-sub mono">{artifact.id}</div>
+        <div class="hp-tags">
+            {move || current().tags.into_iter().map(|tag| {
+                let remove = tag.clone();
+                view! {
+                    <button class="tag" title="点击删除标签" on:click=move |_| {
+                        let mut m = current();
+                        m.tags.retain(|t| *t != remove);
+                        save(m);
+                    }>{tag} " ×"</button>
+                }.into_any()
+            }).collect_view()}
+            <input class="hp-tag-input" aria-label="添加标签" placeholder="＋ 标签" prop:value=move||tag_input.get()
+                on:input=move|e|tag_input.set(event_target_value(&e))
+                on:keydown=move|ev|{
+                    if ev.key() == "Enter" {
+                        ev.prevent_default();
+                        let tag = tag_input.get_untracked().trim().to_string();
+                        if tag.is_empty() { return; }
+                        let mut m = current();
+                        if !m.tags.contains(&tag) { m.tags.push(tag); }
+                        tag_input.set(String::new());
+                        save(m);
+                    }
+                }/>
+        </div>
+    </td><td>{format!("{:.1} MB",artifact.size as f64/1048576.0)}</td><td><div class="button-row">
+        <button class="text-link" on:click=move |_|ui.reader.set(Some(crate::reader::ReaderRequest{project_id:project.get_value(),artifact_id:paper_id.get_value(),page:1}))>"阅读"</button>
+        <button class="text-link" on:click=move |_|{let id=paper_id.get_value();let project_id=project.get_value();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_artifact",&json!({"projectId":project_id,"artifactId":id})).await{ui.error.set(e)}});}>"打开原文"</button>
+        <button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:project.get_value(),artifact_id:paper_id.get_value(),model:parse_mode.get_untracked(),language:language.get_untracked()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"精确解析"</button>
+        <button class="hp-star" class:active=move||current().favorite aria-label="收藏" title="收藏" on:click=move |_|{let mut m=current();m.favorite=!m.favorite;save(m);}>{move||if current().favorite{"★"}else{"☆"}}</button>
+        <label class="hp-read-toggle"><input type="checkbox" aria-label="已读" prop:checked=move||current().is_read on:change=move |_|{let mut m=current();m.is_read=!m.is_read;save(m);}/><span>"已读"</span></label>
+    </div></td></tr>}
+}
+
+/// 标签管理：行内重命名，联动项目内全部论文。
+#[component]
+fn TagManager(project_id: String, meta: RwSignal<Vec<PaperMeta>>, #[prop(into)] on_close: Callback<()>) -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    let project = StoredValue::new(project_id);
+    let editing = RwSignal::new(None::<String>);
+    let edit_value = RwSignal::new(String::new());
+    let error = RwSignal::new(String::new());
+    let reload = move || {
+        let project_id = project.get_value();
+        spawn_local(async move {
+            if let Ok(list) = api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await {
+                meta.set(list);
+            }
+        });
+    };
+    let all_tags = move || {
+        let mut tags: Vec<String> = Vec::new();
+        for m in meta.get() {
+            for tag in m.tags {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+        }
+        tags.sort();
+        tags
+    };
+    let count_of = move |tag: &str| {
+        meta.get()
+            .into_iter()
+            .filter(|m| m.tags.iter().any(|t| t == tag))
+            .count()
+    };
+    let save_rename = move |from: String| {
+        let to = edit_value.get_untracked().trim().to_string();
+        if to.is_empty() {
+            error.set("新标签名不能为空".into());
+            return;
+        }
+        if to == from {
+            editing.set(None);
+            return;
+        }
+        let project_id = project.get_value();
+        spawn_local(async move {
+            match api::rpc::<Value>(Command::TagRename {
+                project_id,
+                from: from.clone(),
+                to: to.clone(),
+            })
+            .await
+            {
+                Ok(value) => {
+                    let renamed = value["renamed"].as_u64().unwrap_or(0);
+                    ui.notice
+                        .set(format!("标签「{from}」已重命名为「{to}」，{renamed} 篇论文同步更新"));
+                    editing.set(None);
+                    reload();
+                }
+                Err(e) => error.set(e),
+            }
+        });
+    };
+    view! {<div class="modal-backdrop" on:click=move |_|on_close.run(())>
+        <section class="app-dialog" role="dialog" aria-modal="true" aria-label="管理标签" on:click=|e|e.stop_propagation()>
+            <div class="dialog-header"><h2>"管理标签"</h2><button class="icon-button" aria-label="关闭" on:click=move |_|on_close.run(()) autofocus><Icon name="close"/></button></div>
+            <div class="dialog-content">
+                <p class="muted">"重命名后，项目内引用该标签的论文会同步更新。"</p>
+                <p class="form-error">{move||error.get()}</p>
+                <Show when=move||all_tags().is_empty() fallback=move||view!{
+                    {move || all_tags().into_iter().map(|tag| {
+                        let t = tag.clone();
+                        view! {
+                            <div class="hp-tag-row">
+                                {if editing.get() == Some(t.clone()) {
+                                    let t_enter = t.clone();
+                                    let t_save = t.clone();
+                                    view! {
+                                        <input aria-label="新标签名" prop:value=move||edit_value.get() on:input=move|e|edit_value.set(event_target_value(&e)) on:keydown=move|ev|{if ev.key()=="Enter"{ev.prevent_default();save_rename(t_enter.clone());}}/>
+                                        <button class="button" on:click=move |_|save_rename(t_save.clone())>"保存"</button>
+                                        <button class="button quiet" on:click=move |_|editing.set(None)>"取消"</button>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <span class="tag">{tag}</span>
+                                        <span class="small muted">{format!("{} 篇论文", count_of(&t))}</span>
+                                        <button class="text-link" on:click=move |_|{editing.set(Some(t.clone()));edit_value.set(t.clone());}>"重命名"</button>
+                                    }.into_any()
+                                }}
+                            </div>
+                        }.into_any()
+                    }).collect_view()}
+                }>
+                    <p class="empty-note">"还没有标签。在「原始论文」列表给论文添加标签后，可在此统一管理。"</p>
+                </Show>
+            </div>
+        </section>
+    </div>}
 }
 
 #[component]
@@ -700,7 +970,7 @@ pub fn RecordsView(kinds: Vec<(&'static str, &'static str)>) -> impl IntoView {
             }
         });
     });
-    view! {<div><div class="tabs" role="group" aria-label="资料类型">{kinds.into_iter().map(|(id,label)|view!{<button aria-pressed=move||kind.get()==id on:click=move |_|{kind.set(id.into());offset.set(0);}>{label}</button>}).collect_view()}</div>
+    view! {<div class="view"><div class="tabs" role="group" aria-label="资料类型">{kinds.into_iter().map(|(id,label)|view!{<button aria-pressed=move||kind.get()==id on:click=move |_|{kind.set(id.into());offset.set(0);}>{label}</button>}).collect_view()}</div>
         <Show when=move||can_rank_papers&&kind.get()=="prior_work"&&ui.settings.get().judgment_providers.iter().any(|provider|provider.enabled&&provider.literature_ranking)><div class="button-row mb-16"><button class="button" disabled=move||ranking.get()||data.get().is_none_or(|page|page.items.is_empty()) on:click=move |_|{
             if ranking.get_untracked(){return;}let references=data.get_untracked().map(|page|page.items.into_iter().filter(|record|record.kind=="prior_work").take(20).map(|record|ObjectRef{id:record.id,revision:record.revision}).collect::<Vec<_>>()).unwrap_or_default();if references.is_empty(){return;}ranking.set(true);let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<Value>(Command::RankLiterature{project_id,references}).await{Ok(value)=>{let done=value["rankings"].as_array().map(|items|items.iter().filter(|item|item["state"]=="completed").count()).unwrap_or(0);ui.notice.set(format!("结构化判断已为当前页 {} 篇文献生成排序建议，原始候选与检索记录保留。",done));ui.refresh();},Err(error)=>ui.error.set(error)}ranking.set(false);});
         }>{move||if ranking.get(){"正在判断当前页文献…"}else{"按结构化判断建议排序当前页（最多 20 篇）"}}</button><span class="small muted">"排序只调整阅读优先级，不排除文献或形成新颖性结论"</span></div></Show>
@@ -715,7 +985,7 @@ pub fn RecordsView(kinds: Vec<(&'static str, &'static str)>) -> impl IntoView {
 
 #[component]
 fn Simulation() -> impl IntoView {
-    view! {<div class="view"><div class="empty-note">"仿真结果按理论版本、冻结配置与运行环境关联。探索性数值证据和数学证明分别记录。"</div><Tasks/><RecordsView kinds=vec![("simulation_manifest","冻结配置"),("simulation_result","结果"),("baseline_implementation","对比方法"),("simulation_review","复核结论")]/></div>}
+    view! {<div class="view"><div class="empty-note">"仿真结果按理论版本、冻结配置与运行环境关联。探索性数值证据和数学证明分别记录。"</div><crate::experiments::ExperimentDashboard/><Tasks/><RecordsView kinds=vec![("simulation_manifest","冻结配置"),("simulation_result","结果"),("baseline_implementation","对比方法"),("simulation_review","复核结论")]/></div>}
 }
 
 fn flatten_branches(branches: &[ResearchBranch]) -> Vec<(ResearchBranch, usize)> {
@@ -829,7 +1099,7 @@ fn Branches() -> impl IntoView {
             }
         });
     };
-    view! {<div class="view">
+    view! {<div class="view"><crate::branch_tools::BranchWorkbench/>
         <section class="panel"><div class="panel-top"><div><h2>"新建研究分支"</h2><span class="small muted">"每个分支必须有可反驳的假设；合并/剪枝需要理由"</span></div></div><div class="panel-body">
             <div class="form-grid"><div class="field"><label for="branch-parent">"父分支"</label><select id="branch-parent" prop:value=move||parent.get() on:change=move|e|parent.set(event_target_value(&e))><option value="">"默认：主线"</option>{move||ui.project.get().map(|p|p.branches.into_iter().filter(|b|matches!(b.status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)).map(|b|view!{<option value=b.id.clone()>{format!("{} · {}",b.title,b.status.label())}</option>}).collect_view()).unwrap_or_default()}</select></div>
                 <div class="field"><label for="branch-title">"分支标题"</label><input id="branch-title" maxlength="120" prop:value=move||title.get() on:input=move|e|title.set(event_target_value(&e)) placeholder="例如：用鲁棒损失替换平方损失"/></div></div>
@@ -840,7 +1110,7 @@ fn Branches() -> impl IntoView {
         <section class="panel"><div class="panel-top"><h2>"假设树"</h2><span class="small muted">{move||ui.project.get().map(|p|format!("{} 个分支",p.branches.len())).unwrap_or_default()}</span></div><div class="panel-body">
             <Show when=move||ui.project.get().is_some_and(|p|p.branches.is_empty()) fallback=||view!{}><p class="muted">"还没有分支。先创建主线，再从主线分出可比较的假设。"</p></Show>
             <For each=move||ui.project.get().map(|p|flatten_branches(&p.branches)).unwrap_or_default() key=|(branch,_)|(branch.id.clone(),branch.updated_at.clone()) children=move|(branch,depth)|{
-                let project_id=branch.project_id.clone();let branch_id=branch.id.clone();let branch_status=branch.status;let can_activate=matches!(branch_status,BranchStatus::Proposed|BranchStatus::Blocked);let can_close=matches!(branch_status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)&&branch.parent_id.is_some();let can_evaluate=branch.test_locked_at.is_none();let status_class=if matches!(branch_status,BranchStatus::Merged){"tag"}else if matches!(branch_status,BranchStatus::Pruned){"tag neutral"}else{"tag neutral"};
+                let project_id=branch.project_id.clone();let branch_id=branch.id.clone();let branch_status=branch.status;let can_activate=matches!(branch_status,BranchStatus::Proposed|BranchStatus::Blocked);let can_close=matches!(branch_status,BranchStatus::Active|BranchStatus::Proposed|BranchStatus::Blocked)&&branch.parent_id.is_some();let can_evaluate=branch.pilot.is_none()&&branch.test_locked_at.is_none();let can_merge=branch.pilot.is_none();let status_class=if matches!(branch_status,BranchStatus::Merged){"tag"}else if matches!(branch_status,BranchStatus::Pruned){"tag neutral"}else{"tag neutral"};
                 let activate={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::ActivateBranch{project_id,branch_id}).await{Ok(_)=>{ui.notice.set("分支已激活".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
                 let assign_refs=ui.project.get_untracked().map(|p|{let mut refs=Vec::new();if let Some(record)=p.records.iter().filter(|r|r.kind=="simulation_result").max_by_key(|r|r.created_at.clone()){refs.push(ObjectRef{id:record.id.clone(),revision:record.revision});}if let Some(record)=p.records.iter().filter(|r|r.kind=="integrity_report").max_by_key(|r|r.created_at.clone()){refs.push(ObjectRef{id:record.id.clone(),revision:record.revision});}refs}).unwrap_or_default();
                 let assign={let project_id=project_id.clone();let branch_id=branch_id.clone();let refs=assign_refs.clone();move |_|{if refs.is_empty(){ui.error.set("当前项目还没有可关联的仿真结果或完整性报告".into());return;}let project_id=project_id.clone();let branch_id=branch_id.clone();let refs=refs.clone();spawn_local(async move{match api::rpc::<ResearchBranch>(Command::AssignBranch{project_id,branch_id,references:refs}).await{Ok(_)=>{ui.notice.set("仿真结果与完整性报告已归属该分支".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
@@ -848,7 +1118,7 @@ fn Branches() -> impl IntoView {
                 let compare_id=branch_id.clone();let compare_button={let compare_id=compare_id.clone();move |_|{let mut selected=compare.get_untracked();if let Some(index)=selected.iter().position(|id|id==&compare_id){selected.remove(index);}else{if selected.len()>=4{selected.remove(0);}selected.push(compare_id.clone());}compare.set(selected);}};
                 let prune={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("剪枝理由（会保留全部证据）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<PivotDecision>(Command::RequestPivot{project_id,kind:"prune_branch".into(),target_id:Some(branch_id),reason}).await{Ok(_)=>{ui.notice.set("剪枝请求已创建，等待决定".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
                 let merge={let project_id=project_id.clone();let branch_id=branch_id.clone();move |_|{let Some(reason)=web_sys::window().and_then(|w|w.prompt_with_message("合并理由（需人类确认）").ok().flatten())else{return;};if reason.trim().is_empty(){return;}let project_id=project_id.clone();let branch_id=branch_id.clone();spawn_local(async move{match api::rpc::<PivotDecision>(Command::RequestPivot{project_id,kind:"merge_branch".into(),target_id:Some(branch_id),reason}).await{Ok(_)=>{ui.notice.set("合并请求已创建，等待批准".into());ui.refresh();},Err(e)=>ui.error.set(e)}});}};
-                view!{<div class="file-row" style=format!("padding-left:{}px",12+depth*24)><div class="branch-main"><div class="button-row"><strong>{branch.title.clone()}</strong><span class=status_class>{branch.status.label()}</span>{branch.metric.clone().map(|m|view!{<span class="tag neutral">{format!("{} {}",m,branch.score.map(|s|format!("{s:.3}")).unwrap_or_default())}</span>})}</div><p class="small muted preserve-lines">{branch.hypothesis.clone()}</p><p class="small muted preserve-lines">{format!("反驳条件：{}",branch.falsifier)}</p><p class="small muted">{format!("证据 {} 条 · 修订 {}{}{}",branch.evidence_refs.len(),branch.research_revision,branch.test_metric.map(|v|format!(" · test {v:.3}")).unwrap_or_default(),branch.trunk_metric.map(|v|format!(" · trunk {v:.3}")).unwrap_or_default())}{branch.test_locked_at.clone().map(|_|" · test 已锁定").unwrap_or_default()}{branch.prune_reason.clone().map(|r|format!(" · 剪枝：{r}")).unwrap_or_default()}{branch.merge_reason.clone().map(|r|format!(" · 合并：{r}")).unwrap_or_default()}</p></div><div class="button-row">{if can_activate{view!{<button class="button quiet" on:click=activate>"激活"</button>}.into_any()}else{view!{}.into_any()}}{if can_close{view!{<button class="button quiet" disabled=move||!can_evaluate on:click=evaluate>"记录指标"</button><button class="button quiet" on:click=assign>"关联结果"</button>}.into_any()}else{view!{}.into_any()}}<button class="button quiet" on:click=compare_button>"对比"</button>{if can_close{view!{<button class="button quiet" on:click=merge>"请求合并"</button><button class="button quiet" on:click=prune>"请求剪枝"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
+                view!{<div class="file-row" style=format!("padding-left:{}px",12+depth*24)><div class="branch-main"><div class="button-row"><strong>{branch.title.clone()}</strong><span class=status_class>{branch.status.label()}</span>{branch.metric.clone().map(|m|view!{<span class="tag neutral">{format!("{} {}",m,branch.score.map(|s|format!("{s:.3}")).unwrap_or_default())}</span>})}</div><p class="small muted preserve-lines">{branch.hypothesis.clone()}</p><p class="small muted preserve-lines">{format!("反驳条件：{}",branch.falsifier)}</p><p class="small muted">{format!("证据 {} 条 · 修订 {}{}{}",branch.evidence_refs.len(),branch.research_revision,branch.test_metric.map(|v|format!(" · 验证 {v:.3}")).unwrap_or_default(),branch.trunk_metric.map(|v|format!(" · 对照 {v:.3}")).unwrap_or_default())}{branch.pilot.as_ref().map(|p|if p.completed_at.is_some(){" · 探索试验已复核"}else{" · 探索试验"}).unwrap_or_default()}{branch.test_locked_at.clone().map(|_|" · 验证结果已锁定（隔离待核验）").unwrap_or_default()}{branch.prune_reason.clone().map(|r|format!(" · 剪枝：{r}")).unwrap_or_default()}{branch.merge_reason.clone().map(|r|format!(" · 合并：{r}")).unwrap_or_default()}</p></div><div class="button-row">{if can_activate{view!{<button class="button quiet" on:click=activate>"激活"</button>}.into_any()}else{view!{}.into_any()}}{if can_close{view!{<button class="button quiet" disabled=move||!can_evaluate on:click=evaluate>"手工指标备注"</button><button class="button quiet" on:click=assign disabled=true title="请使用上方真实结果绑定，避免关联到其他分支的结果">"结果请在上方绑定"</button>}.into_any()}else{view!{}.into_any()}}<button class="button quiet" on:click=compare_button>"对比"</button>{if can_close{view!{<button class="button quiet" disabled=move||!can_merge title="探索试验需要独立的后续验证" on:click=merge>"请求合并"</button><button class="button quiet" on:click=prune>"请求剪枝"</button>}.into_any()}else{view!{}.into_any()}}</div></div>}
             }/>
         </div></section>
         <Show when=move||!compare.get().is_empty() fallback=||view!{}><section class="panel"><div class="panel-top"><h2>"分支对比"</h2><button class="button quiet" on:click=move |_|compare.set(Vec::new())>"清空"</button></div><div class="panel-body"><div class="table-wrap"><table><thead><tr><th>"分支"</th><th>"状态"</th><th>"test"</th><th>"trunk"</th><th>"margin"</th><th>"证据"</th></tr></thead><tbody>{move||{let selected=compare.get();ui.project.get().map(|p|p.branches.into_iter().filter(|b|selected.iter().any(|id|id==&b.id)).map(|b|view!{<tr><td>{b.title.clone()}</td><td>{b.status.label()}</td><td>{b.test_metric.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.trunk_metric.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.merge_margin.map(|v|format!("{v:.4}")).unwrap_or_default()}</td><td>{b.evidence_refs.len()}</td></tr>}).collect_view()).unwrap_or_default()}}</tbody></table></div>
@@ -919,15 +1189,15 @@ fn Policies() -> impl IntoView {
             }
         });
     };
-    view! {<div class="view">
-        <section class="panel"><div class="panel-top"><div><h2>"策略归档"</h2><span class="small muted">"prompt / context / simulation / route / tool 策略的版本、评测与回滚"</span></div><button class="button quiet" on:click=move |_|load()>"刷新"</button></div><div class="panel-body">
+    view! {<div class="view"><crate::policy_eval::PolicyEvaluationPanel/>
+        <section class="panel"><div class="panel-top"><div><h2>"策略归档"</h2><span class="small muted">"版本、实际评测与回滚；手填或外部导入仅作记录，晋升需要本地实际评测完成"</span></div><button class="button quiet" on:click=move |_|load()>"刷新"</button></div><div class="panel-body">
             <div class="form-grid"><div class="field"><label for="policy-kind">"策略类型"</label><select id="policy-kind" prop:value=move||kind.get() on:change=move|e|kind.set(event_target_value(&e))>{haopaper_domain::POLICY_KINDS.into_iter().map(|kind|view!{<option value=kind>{kind}</option>}).collect_view()}</select></div><div class="field"><label for="policy-name">"变体名称"</label><input id="policy-name" prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e)) placeholder="例如：theory prompt v2"/></div></div>
             <div class="field"><label for="policy-content">"内容"</label><textarea id="policy-content" rows="6" prop:value=move||content.get() on:input=move|e|content.set(event_target_value(&e)) placeholder="完整 prompt / 配置 / 代码片段"/></div>
             <div class="field"><label for="policy-baseline">"对照基线（可选）"</label><input id="policy-baseline" prop:value=move||baseline.get() on:input=move|e|baseline.set(event_target_value(&e)) placeholder="v0.1.0 或 baseline run id"/></div>
             <button class="button primary mt-16" on:click=create><Icon name="plus"/>"保存草稿"</button>
         </div></section>
         <section class="panel"><div class="panel-top"><h2>"变体"</h2><span class="small muted">{move||format!("{} 个",policies.get().len())}</span></div><div class="panel-body">
-            <Show when=move||policies.get().is_empty() fallback=||view!{}><p class="muted">"还没有策略变体。先保存草稿，再用 eval 结果评估。"</p></Show>
+            <Show when=move||policies.get().is_empty() fallback=||view!{}><p class="muted">"还没有策略变体。先保存草稿，再从上方运行基线与候选的实际评测。"</p></Show>
             <For each=move || policies.get() key=|policy| policy.id.clone() children=move |policy| {
                 let policy_id=policy.id.clone();
                 let evaluate={let policy_id=policy_id.clone();move |_|{let Some(raw)=web_sys::window().and_then(|w|w.prompt_with_message("评测结果 JSON，例如 {\"passed\":true,\"task_success\":0.8}").ok().flatten())else{return;};let Ok(metrics)=serde_json::from_str::<Value>(&raw)else{ui.error.set("评测结果不是有效 JSON".into());return;};let policy_id=policy_id.clone();spawn_local(async move{match api::rpc::<PolicyVariant>(Command::EvaluatePolicy{policy_id,metrics}).await{Ok(_)=>{ui.notice.set("评测结果已保存".into());load();},Err(e)=>ui.error.set(e)}});}};
@@ -1071,7 +1341,7 @@ fn Chat() -> impl IntoView {
     view! {<aside class="chat" aria-label="项目研究助手"><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"围绕当前项目与证据讨论"</p></div></div><span class="tag neutral">"项目内"</span></div><div class="chat-body">
         <div class="chat-context"><span class="dot"></span>{move||ui.project.get().map(|p|format!("{} · 修订 {}",p.run.stage.label(),p.project.revision)).unwrap_or_else(||"创建或打开项目后开始讨论".into())}</div>
         <For each=move||ui.project.get().map(|p|p.messages).unwrap_or_default() key=|m|(m.id.clone(),m.state.clone()) children=move|message|view!{
-            <article class="message" class:from-user=message.role=="user"><div class="speaker"><span class="avatar" class:user=message.role=="user">{if message.role=="user"{"你"}else{"H"}}</span>{if message.role=="user"{"研究者"}else{"研究助手"}}</div><p class="preserve-lines">{message.content}</p><span class="small muted">{match message.state.as_str(){"queued"=>"消息已受理","historical"=>"历史修订下的回复","interrupted"=>"回复中断，其余内容待核对",_=>""}}</span></article>
+            <article class="message" class:from-user=message.role=="user"><div class="speaker"><span class="avatar" class:user=message.role=="user">{if message.role=="user"{"你"}else{"H"}}</span>{if message.role=="user"{"研究者"}else{"研究助手"}}</div><crate::chat_sources::ChatContent content=message.content/><span class="small muted">{match message.state.as_str(){"queued"=>"消息已受理","historical"=>"历史修订下的回复","interrupted"=>"回复中断，其余内容待核对",_=>""}}</span></article>
         }/>
         <Show when=move||!ui.stream.get().is_empty()><article class="message"><div class="speaker"><span class="avatar">"H"</span>"正在生成"</div><p class="preserve-lines">{move||ui.stream.get()}</p><span class="small muted">"以保存后的任务回执为准"</span></article></Show>
     </div><form class="chat-compose" on:submit=move|e|{e.prevent_default();send();}><div class="suggestions"><button type="button" on:click=move |_|draft.set("当前进度".into())>"当前进度"</button><button type="button" on:click=move |_|draft.set("当前研究缺少哪些证据？".into())>"证据缺口"</button></div><div class="compose-box"><label class="sr-only" for="chat-input">"项目消息"</label><textarea id="chat-input" rows="3" placeholder="补充想法，或询问当前研究…" disabled=move||ui.selected.get().is_empty() prop:value=move||draft.get() on:input=move|e|{let value=event_target_value(&e);draft.set(value.clone());retry_id.set(None);api::local_set(&format!("draft-{}",ui.selected.get_untracked()),&value);} on:keydown=move|event|{if event.key()=="Enter"&&!event.shift_key()&&!event.is_composing(){event.prevent_default();send();}}/>

@@ -4,7 +4,7 @@ Date: 2026-10-24
 
 ## Evidence
 
-- `./scripts/release-check.sh` exits 0:
+- 发布检查（当时为 `./scripts/release-check.sh`，现为 Windows 原生 `scripts/release-check.ps1`）退出码 0：
   - `cargo fmt --check`
   - workspace clippy correctness gate
   - 12-crate native test suite: **136 passed, 0 failed**

@@ -63,7 +63,14 @@ impl Engine {
             bail!("解析回执与原任务身份不一致");
         }
         let bound_config = self.recovered_service(&task.project_id, &receipt.config)?;
-        let client = MinerUClient::new(&bound_config)?;
+        let client = MinerUClient::new_with_proxy(
+            &bound_config,
+            self.store
+                .settings()
+                .ok()
+                .and_then(|settings| settings.proxy.url())
+                .as_deref(),
+        )?;
         let key = self.credentials.get(
             bound_config
                 .credential_ref
@@ -127,7 +134,7 @@ impl Engine {
                 id: new_id(),
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
-                branch_id: None,
+                branch_id: task.branch_id.clone(),
                 revision: 1,
                 research_revision: task.research_revision,
                 kind: "parse_selection".into(),
@@ -183,7 +190,7 @@ impl Engine {
             id: new_id(),
             project_id: task.project_id.clone(),
             run_id: Some(task.run_id.clone()),
-            branch_id: None,
+            branch_id: task.branch_id.clone(),
             revision: 1,
             research_revision: task.research_revision,
             kind: "canonical_document".into(),

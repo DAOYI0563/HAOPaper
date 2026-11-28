@@ -2296,6 +2296,7 @@ name = "haopaper"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "directories",
  "haopaper-compute",
  "haopaper-domain",
@@ -2311,6 +2312,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -2455,6 +2457,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haopaper-mygo-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "haopaper-domain",
+ "haopaper-orchestrator",
+ "haopaper-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "haopaper-orchestrator"
 version = "0.1.0"
 dependencies = [
@@ -2472,6 +2488,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",

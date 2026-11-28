@@ -1,10 +1,13 @@
+mod annotations;
 mod artifacts;
 mod backup;
 mod branches;
 mod browser;
 pub mod checkpoint;
 mod credentials;
+mod evidence;
 mod migrations;
+mod paper_meta;
 mod policies;
 mod research;
 mod workflow;
@@ -60,9 +63,12 @@ impl Store {
             [&instance_id],
         )?;
         if connection.query_row("SELECT count(*) FROM settings", [], |r| r.get::<_, i64>(0))? == 0 {
+            let mut defaults = Settings::default();
+            // 新工作区种子：默认 Google decision（Gemini Decisions API 预设，未启用）。
+            defaults.judgment_providers.push(google_decision_provider());
             connection.execute(
                 "INSERT INTO settings VALUES (1,?1,?2)",
-                params![json(&Settings::default())?, now()],
+                params![json(&defaults)?, now()],
             )?;
         }
         fs::create_dir_all(root.join("research"))?;

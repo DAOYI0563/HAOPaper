@@ -93,9 +93,13 @@ pub struct MinerUClient {
 
 impl MinerUClient {
     pub fn new(config: &ServiceConfig) -> Result<Self> {
+        Self::new_with_proxy(config, None)
+    }
+
+    pub fn new_with_proxy(config: &ServiceConfig, proxy: Option<&str>) -> Result<Self> {
         haopaper_domain::request_url(&config.base_url, "")?;
         Ok(Self {
-            http: crate::client()?,
+            http: crate::client_with_proxy(proxy)?,
             base: config.base_url.clone(),
         })
     }

@@ -288,6 +288,53 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn open_artifact_page(
+        engine: tauri::State<'_, Arc<Engine>>,
+        project_id: String,
+        artifact_id: String,
+        page: u32,
+    ) -> AppResult<()> {
+        let artifact = engine
+            .store
+            .artifact(&project_id, &artifact_id)
+            .map_err(|e| AppError::new("artifact_missing", e.to_string()))?;
+        if artifact.media_type != "application/pdf" || page == 0 {
+            return Err(AppError::new(
+                "invalid_pdf_location",
+                "请选择 PDF 和有效页码",
+            ));
+        }
+        let path = engine
+            .store
+            .artifact_path(&project_id, &artifact_id)
+            .map_err(|e| AppError::new("artifact_missing", e.to_string()))?;
+        let mut url = url::Url::from_file_path(&path)
+            .map_err(|_| AppError::new("invalid_pdf_location", "无法定位 PDF 文件"))?;
+        url.set_fragment(Some(&format!("page={page}")));
+        open::that(url.as_str()).map_err(|e| AppError::new("open_failed", e.to_string()))
+    }
+
+    #[tauri::command]
+    async fn read_artifact_bytes(
+        engine: tauri::State<'_, Arc<Engine>>,
+        project_id: String,
+        artifact_id: String,
+    ) -> AppResult<String> {
+        let path = engine
+            .store
+            .artifact_path(&project_id, &artifact_id)
+            .map_err(|e| AppError::new("artifact_missing", e.to_string()))?;
+        let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+            .await
+            .map_err(|e| AppError::new("read_failed", e.to_string()))?
+            .map_err(|e| AppError::new("read_failed", e.to_string()))?;
+        Ok(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &bytes,
+        ))
+    }
+
+    #[tauri::command]
     fn open_research_artifact(
         engine: tauri::State<'_, Arc<Engine>>,
         project_id: String,
@@ -383,6 +430,8 @@ mod desktop {
                 pick_papers,
                 pick_backup_path,
                 open_artifact,
+                open_artifact_page,
+                read_artifact_bytes,
                 open_browser_bundle,
                 open_research_artifact,
                 open_export,

@@ -53,7 +53,8 @@ impl Engine {
         }
         let mut latest = BTreeMap::<String, Record>::new();
         for r in archive.records.into_iter().filter(|r| {
-            r.research_revision < task.research_revision
+            r.branch_id == task.branch_id
+                && r.research_revision < task.research_revision
                 && !matches!(
                     r.kind.as_str(),
                     "model_trace"

@@ -455,6 +455,9 @@ impl Store {
                 held_out_ref: None,
                 test_locked_at: None,
                 evidence_refs: vec![],
+                execution: None,
+                evaluation: None,
+                pilot: None,
                 merge_reason: None,
                 prune_reason: None,
                 created_at: at.clone(),
@@ -556,7 +559,12 @@ impl Store {
                     run.recovery_pending = false;
                     run.reason = Some("等待项目运行名额".into());
                     let failed:Vec<ResearchTask>=read_many(tx,"SELECT data FROM tasks WHERE run_id=?1 AND revision=?2 AND status='FAILED' AND kind!='chat'",params![run.id,run.research_revision])?;
-                    for mut failed in failed {failed.status=TaskStatus::Queued;failed.reason=Some("用户请求继续，创建新的执行尝试".into());failed.updated_at=now();put_task(tx,&failed)?;}
+                    for mut failed in failed {
+                        if failed.kind == "idea_evolution" || failed.input["manual_candidate_review"] == true {
+                            continue;
+                        }
+                        failed.status=TaskStatus::Queued;failed.reason=Some("用户请求继续，创建新的执行尝试".into());failed.updated_at=now();put_task(tx,&failed)?;
+                    }
                     tx.execute(
                         "UPDATE runs SET queued_at=?2 WHERE id=?1",
                         params![run.id, now()],
@@ -729,12 +737,20 @@ impl Store {
             "SELECT data FROM tasks WHERE run_id=?1 AND status='QUEUED' AND kind IN ('stage','revision_impact','document_review','evidence_extract','idea_batch','idea_search','idea_novelty','idea_debate','novelty_review') ORDER BY created_at,rowid",
             [run_id],
         )?;
-        let mut kept: std::collections::HashMap<(String, String), String> =
-            std::collections::HashMap::new();
+        let mut kept: std::collections::HashMap<
+            (Option<String>, u32, Stage, String, String),
+            String,
+        > = std::collections::HashMap::new();
         let mut redirects: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         for task in &tasks {
-            let key = (task.kind.clone(), serde_json::to_string(&task.input)?);
+            let key = (
+                task.branch_id.clone(),
+                task.research_revision,
+                task.stage,
+                task.kind.clone(),
+                serde_json::to_string(&task.input)?,
+            );
             if let Some(existing) = kept.get(&key) {
                 redirects.insert(task.id.clone(), existing.clone());
             } else {
@@ -849,6 +865,7 @@ impl Store {
                 .iter()
                 .filter(|task| {
                     task.status == TaskStatus::Queued
+                        && task.input["manual_candidate_review"] != true
                         && matches!(
                             task.kind.as_str(),
                             "document_review"
@@ -906,13 +923,10 @@ impl Store {
         {
             return Ok(());
         }
-        let exists: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE run_id=?1 AND revision=?2 AND stage=?3 AND kind='stage' AND status IN ('QUEUED','DISPATCHING','RUNNING','UNKNOWN','SUCCEEDED','FAILED'))",params![run.id,run.research_revision,enum_name(run.stage)?],|r|r.get(0))?;
+        let exists: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE run_id=?1 AND revision=?2 AND stage=?3 AND json_extract(data,'$.branch_id') IS NULL AND kind='stage' AND status IN ('QUEUED','DISPATCHING','RUNNING','UNKNOWN','SUCCEEDED','FAILED'))",params![run.id,run.research_revision,enum_name(run.stage)?],|r|r.get(0))?;
         let pending_impact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE run_id=?1 AND kind='revision_impact' AND status!='SUCCEEDED' AND revision=?2)",params![run.id,run.research_revision],|r|r.get(0))?;
         if !exists && !pending_impact {
-            let branch_id = input
-                .get("branch_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let branch_id = None;
             insert_task(
                 &tx,
                 &ResearchTask {
@@ -948,7 +962,7 @@ impl Store {
         let tx = conn.transaction()?;
         let candidates: Vec<ResearchTask> = read_many(
             &tx,
-            "SELECT t.data FROM tasks t JOIN runs r ON r.id=t.run_id JOIN projects p ON p.id=t.project_id WHERE t.status='QUEUED' AND coalesce(json_extract(t.data,'$.input.resume_after'),'')<=?3 AND json_extract(r.data,'$.owner_id')=?2 AND coalesce(json_extract(r.data,'$.handed_off'),0)=0 AND (p.archived=0 OR t.kind='export_project') AND ((t.kind IN ('chat','literature_search','parse_paper','export_project','browser_action','recheck_stage','paper_acquire') AND coalesce(json_extract(t.data,'$.input.automatic'),0)=0) OR r.status='RUNNING') AND (?1=0 OR t.kind IN ('export_project','browser_action','recheck_stage') OR (t.kind='chat' AND json_extract(t.data,'$.input.content') IN ('当前进度','查看进度','进度','暂停研究','继续研究','取消研究','开始研究'))) AND NOT EXISTS(SELECT 1 FROM task_dependencies d JOIN tasks dep ON dep.id=d.depends_on WHERE d.task_id=t.id AND dep.status!='SUCCEEDED') ORDER BY CASE WHEN t.kind IN ('chat','export_project') THEN 0 ELSE 1 END,t.created_at LIMIT 1",
+            "SELECT t.data FROM tasks t JOIN runs r ON r.id=t.run_id JOIN projects p ON p.id=t.project_id WHERE t.status='QUEUED' AND coalesce(json_extract(t.data,'$.input.resume_after'),'')<=?3 AND json_extract(r.data,'$.owner_id')=?2 AND coalesce(json_extract(r.data,'$.handed_off'),0)=0 AND (p.archived=0 OR t.kind='export_project') AND ((t.kind IN ('chat','literature_search','parse_paper','export_project','browser_action','recheck_stage','paper_acquire','idea_evolution') AND coalesce(json_extract(t.data,'$.input.automatic'),0)=0) OR (t.kind IN ('paper_full_text','document_review','evidence_extract') AND t.revision=r.revision AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL)) OR r.status='RUNNING') AND (?1=0 OR t.kind IN ('export_project','browser_action','recheck_stage') OR (t.kind='chat' AND json_extract(t.data,'$.input.content') IN ('当前进度','查看进度','进度','暂停研究','继续研究','取消研究','开始研究'))) AND NOT EXISTS(SELECT 1 FROM task_dependencies d JOIN tasks dep ON dep.id=d.depends_on WHERE d.task_id=t.id AND dep.status!='SUCCEEDED' AND NOT (t.kind='paper_full_text' AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL) AND dep.status IN ('FAILED','CANCELLED','SUPERSEDED'))) ORDER BY CASE WHEN t.kind IN ('chat','export_project') THEN 0 ELSE 1 END,t.created_at LIMIT 1",
             params![local_only, self.instance_id, now()],
         )?;
         let Some(mut task) = candidates.into_iter().next() else {
@@ -1167,6 +1181,7 @@ impl Store {
             {
                 bail!("成果与提交任务的输入版本不一致");
             }
+            record.branch_id = task.branch_id.clone();
             if !current {
                 record.applicability = Applicability::NeedsReview;
             }
@@ -1185,20 +1200,73 @@ impl Store {
         put_task(&tx, &task)?;
         update_message_state(&tx, &task, "completed")?;
         run.usage.add(&usage);
-        if let Some(next) = next.filter(|_| current && task.kind == "stage") {
+        if let Some(next) = next.filter(|_| {
+            current
+                && (task.kind == "stage"
+                    || (task.branch_id.is_some() && task.kind == "recheck_stage"))
+        }) {
             if checks.is_empty() || checks.iter().any(|c| !c.passed) {
                 bail!("阶段检查尚未通过，不能推进");
+            }
+            let mut enqueue_next = true;
+            let mut pilot_stop: Option<&str> = None;
+            if let Some(id) = task.branch_id.as_deref() {
+                let mut branch: ResearchBranch = read_one(
+                    &tx,
+                    "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                    params![task.project_id, id],
+                )?;
+                if let Some(pilot) = branch.pilot.as_mut() {
+                    if task.kind == "stage"
+                        && task.stage == Stage::SimulationReview
+                        && next == Stage::ResearchIteration
+                    {
+                        pilot.completed_at = Some(now());
+                        branch.status = BranchStatus::Active;
+                        enqueue_next = false;
+                        pilot_stop = Some("completed_exploration");
+                    } else if task.kind == "stage" {
+                        let current_position = Stage::SIMULATION
+                            .iter()
+                            .position(|stage| *stage == task.stage);
+                        let next_position =
+                            Stage::SIMULATION.iter().position(|stage| *stage == next);
+                        if current_position
+                            .zip(next_position)
+                            .is_some_and(|(current, following)| following <= current)
+                        {
+                            if pilot.revision_rounds >= pilot.max_revision_rounds {
+                                enqueue_next = false;
+                                pilot_stop = Some("revision_limit");
+                                branch.status = BranchStatus::Blocked;
+                            } else {
+                                pilot.revision_rounds += 1;
+                            }
+                        }
+                    }
+                    branch.updated_at = now();
+                    tx.execute("UPDATE branches SET status=?3,updated_at=?4,data=?5 WHERE project_id=?1 AND id=?2", params![task.project_id,id,enum_name(branch.status)?,branch.updated_at,json(&branch)?])?;
+                    if let Some(reason) = pilot_stop {
+                        event(
+                            &tx,
+                            Some(&task.project_id),
+                            "candidate_pilot_stopped",
+                            id,
+                            &value!({"reason":reason,"stage":task.stage}),
+                        )?;
+                    }
+                }
             }
             let gate = Record {
                 id: new_id(),
                 project_id: task.project_id.clone(),
                 run_id: Some(task.run_id.clone()),
-                branch_id: None,
+                branch_id: task.branch_id.clone(),
                 revision: 1,
                 research_revision: attempt.research_revision,
                 kind: "stage_gate".into(),
                 title: format!("{} · 阶段检查", task.stage.label()),
-                body: value!({"stage":task.stage,"checks":checks,"next":next}),
+                body: value!({"stage":task.stage,"checks":checks,"next":if enqueue_next { Some(next) } else { None },"pilot_stop":pilot_stop}),
                 evidence_kind: EvidenceKind::Inference,
                 applicability: Applicability::Current,
                 source_refs: vec![],
@@ -1206,9 +1274,33 @@ impl Store {
                 created_at: now(),
             };
             insert_record(&tx, &gate)?;
-            run.stage = next;
-            if next == Stage::Closed {
-                run.status = RunStatus::Closed;
+            if let Some(branch) = task.branch_id.as_deref() {
+                if enqueue_next && next != Stage::Closed {
+                    insert_task(
+                        &tx,
+                        &ResearchTask {
+                            id: new_id(),
+                            project_id: task.project_id.clone(),
+                            run_id: task.run_id.clone(),
+                            branch_id: Some(branch.into()),
+                            research_revision: task.research_revision,
+                            stage: next,
+                            kind: "stage".into(),
+                            status: TaskStatus::Queued,
+                            input: value!({"automatic":true,"branch_id":branch}),
+                            dependencies: vec![],
+                            created_at: now(),
+                            updated_at: now(),
+                            reason: None,
+                            attempt_id: None,
+                        },
+                    )?;
+                }
+            } else {
+                run.stage = next;
+                if next == Stage::Closed {
+                    run.status = RunStatus::Closed;
+                }
             }
             let checkpoint_id = new_id();
             let record_cutoff: i64 = tx.query_row(
@@ -1242,6 +1334,8 @@ impl Store {
         settle_cancel(&tx, &mut run)?;
         if run.recovery_pending
             && run.status == RunStatus::Blocked
+            && task.kind != "idea_evolution"
+            && task.input["manual_candidate_review"] != true
             && in_flight_count(&tx, &run.id)? == 0
         {
             run.recovery_pending = false;
@@ -1317,14 +1411,37 @@ impl Store {
             "UPDATE attempts SET status=?2,data=?3 WHERE id=?1",
             params![attempt.id, enum_name(attempt.status)?, json(&attempt)?],
         )?;
+        if !unknown && task.input["manual_candidate_review"] == true {
+            let mut pending: Vec<ResearchTask> = read_many(
+                &tx,
+                "SELECT t.data FROM tasks t JOIN task_dependencies d ON d.task_id=t.id WHERE d.depends_on=?1 AND t.status='QUEUED'",
+                [&task.id],
+            )?;
+            for dependent in &mut pending {
+                if dependent.input["manual_candidate_review"] == true {
+                    dependent.status = TaskStatus::Superseded;
+                    dependent.reason =
+                        Some("候选文献核查的前置任务失败；请查看原始失败记录后重试".into());
+                    dependent.updated_at = now();
+                    put_task(&tx, dependent)?;
+                }
+            }
+        }
         let mut run: ResearchRun =
             read_one(&tx, "SELECT data FROM runs WHERE id=?1", [&task.run_id])?;
         run.usage.add(&usage);
-        if !unknown && task.kind != "chat" && run.recovery_pending {
+        if !unknown
+            && task.kind != "chat"
+            && task.kind != "idea_evolution"
+            && task.input["manual_candidate_review"] != true
+            && run.recovery_pending
+        {
             run.recovery_pending = false;
             run.reason = Some(error.into());
         }
         if task.kind != "chat"
+            && task.input["manual_candidate_review"] != true
+            && task.branch_id.is_none()
             && run.status == RunStatus::Running
             && run.research_revision == task.research_revision
         {
@@ -1334,6 +1451,20 @@ impl Store {
                 && (task.stage == Stage::SimulationExecution || task.kind == "browser_action")
             {
                 run.recovery_pending = true;
+            }
+        }
+        if let Some(branch) = task.branch_id.as_deref().filter(|_| {
+            task.kind != "idea_evolution" && task.input["manual_candidate_review"] != true
+        }) {
+            let mut row: ResearchBranch = read_one(
+                &tx,
+                "SELECT data FROM branches WHERE project_id=?1 AND id=?2",
+                params![task.project_id, branch],
+            )?;
+            if row.status == BranchStatus::Active {
+                row.status = BranchStatus::Blocked;
+                row.updated_at = now();
+                tx.execute("UPDATE branches SET status='blocked',updated_at=?3,data=?4 WHERE project_id=?1 AND id=?2",params![task.project_id,branch,row.updated_at,json(&row)?])?;
             }
         }
         run.updated_at = now();
@@ -1464,6 +1595,7 @@ fn model_task_kind(kind: &str) -> bool {
             | "idea_search"
             | "idea_novelty"
             | "idea_debate"
+            | "idea_evolution"
             | "novelty_review"
     )
 }

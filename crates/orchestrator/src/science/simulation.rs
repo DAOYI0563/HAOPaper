@@ -92,8 +92,32 @@ impl Engine {
     ) -> Result<()> {
         let plan_record = self.stage_one(task, "simulation_plan")?;
         let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
-        let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
         let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
+        let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
+        if let Some(pilot) = task
+            .branch_id
+            .as_deref()
+            .map(|id| self.store.branch(&task.project_id, id))
+            .transpose()?
+            .and_then(|branch| branch.pilot)
+        {
+            let shard_count: usize = design
+                .experiments
+                .iter()
+                .map(|experiment| experiment.seeds.len())
+                .sum();
+            if plan.purpose != "exploration"
+                || design.purpose != "exploration"
+                || design
+                    .experiments
+                    .iter()
+                    .any(|experiment| experiment.purpose != "exploration")
+                || shard_count > pilot.max_experiment_shards as usize
+            {
+                bail!("候选试验的实验目的或分片数量不符合冻结预算");
+            }
+        }
+        let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
         let policy = self.policy_prompt("simulation_code")?;
         let prompt = policy
             .as_ref()
@@ -483,6 +507,31 @@ impl Engine {
         code.validate()?;
         let plan_record = self.stage_one(task, "simulation_plan")?;
         let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
+        let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
+        let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
+        if let Some(pilot) = task
+            .branch_id
+            .as_deref()
+            .map(|id| self.store.branch(&task.project_id, id))
+            .transpose()?
+            .and_then(|branch| branch.pilot)
+        {
+            let shard_count: usize = design
+                .experiments
+                .iter()
+                .map(|experiment| experiment.seeds.len())
+                .sum();
+            if plan.purpose != "exploration"
+                || design.purpose != "exploration"
+                || design
+                    .experiments
+                    .iter()
+                    .any(|experiment| experiment.purpose != "exploration")
+                || shard_count > pilot.max_experiment_shards as usize
+            {
+                bail!("候选试验的实验目的或分片数量不符合冻结预算");
+            }
+        }
         let target = settings
             .compute_targets
             .iter()
@@ -531,8 +580,6 @@ impl Engine {
         for _ in Path::new(&code.entrypoint).components() {
             code_directory.pop();
         }
-        let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
-        let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
         let mut shards = vec![
             SimulationShard {
                 id: new_id(),
@@ -692,12 +739,53 @@ impl Engine {
         }
         let theory = self.stage_one(task, "theory_package")?;
         let code = self.stage_one(task, "simulation_code")?;
+        // The latest branch-visible result index identifies the frozen run and
+        // attempt. Historical results must not create unrelated orphan findings.
+        let result_index = self.stage_one(task, "simulation_result")?;
+        let manifest =
+            serde_json::from_value::<SimulationManifest>(result_index.body["manifest"].clone())
+                .ok();
+        let mut inputs = vec![result_index.clone()];
+        for record in self.store.stage_records_for_branch(
+            &task.project_id,
+            "simulation_shard",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )? {
+            if manifest.as_ref().is_some_and(|manifest| {
+                record.body["manifest_id"].as_str() == Some(manifest.id.as_str())
+                    || (record.body["result"]["run_id"].as_str() == Some(manifest.run_id.as_str())
+                        && record.body["result"]["attempt_id"].as_str()
+                            == Some(manifest.attempt_id.as_str()))
+            }) {
+                inputs.push(record);
+            }
+        }
+        let analysis = analyze_experiments(&inputs);
+        let mut deterministic_gate = experiment_review_gate(&analysis);
+        let deterministic = self.science_record(
+            task, attempt, "deterministic_experiment_review", "确定性实验完整性与统计复核",
+            json!({"analysis": analysis, "gate": deterministic_gate, "result_ref": reference(&result_index)}),
+            EvidenceKind::Inference, inputs.iter().map(reference).collect(),
+        )?;
+        self.store.insert_record(&deterministic)?;
+        deterministic_gate.evidence = vec![reference(&deterministic)];
+        if !deterministic_gate.passed {
+            bail!(
+                "确定性实验复核未通过，已保存检查记录：{}",
+                deterministic_gate.reason
+            );
+        }
         let generator = code.body["generator_model"]
             .as_str()
             .context("仿真代码缺少生成模型身份")?;
         let reply:ScienceReply<Review>=self.science_json(task,attempt,Some("reviewer"),
             "独立审查真实仿真结果。先核对理论版本、实验目的、输入与实现一致性、指标定义、随机种子与方差，再检查公平 baseline、复现程度、参数偏置、消融、统计显著性和替代解释。数值支持不改变 proof_status。没有真实 baseline 运行不能声称优于它。输出 {\"theory_ref\":{id,revision},\"conclusion\":字符串,\"contradiction\":bool,\"implementation_checked\":bool,\"comparison_fair\":bool,\"conforms_to_user_scope\":bool,\"claim_assessments\":[{\"claim_id\":字符串,\"status\":\"supported|refuted|inconclusive\",\"conditions\":字符串,\"evidence_refs\":[{id,revision}]}],\"negative_evidence\":[{id,revision}],\"missing_evidence\":[字符串],\"next_action\":\"revise_theory|revise_code|revise_experiment|complete|more_evidence\",\"revision_instructions\":[字符串],\"evidence_refs\":[{id,revision}]}。有冲突时先诊断，不能直接用改指标或删 baseline 化解；需改变用户边界则 conforms_to_user_scope=false。",
-            self.science_context(task,&["research_context","theory_package","experiment_claim_map","simulation_result","simulation_shard","baseline_implementation"] )?,&BTreeSet::from([generator.to_owned()]),usage).await?;
+            {
+                let mut context = self.science_context(task,&["research_context","theory_package","experiment_claim_map","simulation_result","simulation_shard","baseline_implementation"])?;
+                context["deterministic_experiment_review"] = json!({"record_ref":reference(&deterministic),"analysis":analysis,"gate":deterministic_gate,"review_instruction":"遵守确定性检查。无置信区间时不得声称统计显著；种子标准误不含重复计入的分片内标准误。"});
+                context
+            },&BTreeSet::from([generator.to_owned()]),usage).await?;
         if reply.value.theory_ref != reference(&theory) {
             bail!("仿真复核引用了错误理论版本");
         }
@@ -712,9 +800,11 @@ impl Engine {
             "独立仿真结果复核",
             reply.value,
             EvidenceKind::Inference,
-            refs.into_iter().chain([reply.trace]).collect(),
+            refs.into_iter()
+                .chain([reply.trace, reference(&deterministic)])
+                .collect(),
         )?;
-        let gate = vec![reference(&record)];
+        let gate = vec![reference(&record), reference(&deterministic)];
         self.finish_science_stage(
             task,
             attempt,
@@ -798,6 +888,112 @@ impl Engine {
     }
 }
 
+/// Shared deterministic gate: missing or invalid evidence is a hard stop before
+/// any model call; unavailable CIs alone do not invalidate descriptive evidence.
+fn experiment_review_gate(analysis: &ExperimentAnalysis) -> GateCheck {
+    let checks = analysis.checks.iter().chain(
+        analysis
+            .experiments
+            .iter()
+            .flat_map(|experiment| experiment.checks.iter()),
+    );
+    let failures = checks
+        .filter(|check| check.blocking)
+        .map(|check| format!("{}: {}", check.code, check.message))
+        .collect::<Vec<_>>();
+    let passed = !analysis.experiments.is_empty() && failures.is_empty();
+    GateCheck {
+        name: "确定性实验完整性与统计复核".into(),
+        passed,
+        reason: if analysis.experiments.is_empty() {
+            "没有可核验的冻结实验与分片".into()
+        } else if !passed {
+            failures.join("；")
+        } else {
+            "冻结实验身份、种子、分片、单位、样本数与比较条件检查通过；区间仅在假设支持时提供"
+                .into()
+        },
+        evidence: analysis
+            .experiments
+            .iter()
+            .flat_map(|experiment| experiment.sources.clone())
+            .chain(
+                analysis
+                    .checks
+                    .iter()
+                    .flat_map(|check| check.sources.clone()),
+            )
+            .collect(),
+        reviewer: "deterministic experiment analysis".into(),
+    }
+}
+
+#[cfg(test)]
+mod experiment_review_tests {
+    use super::*;
+    #[test]
+    fn empty_or_malformed_experiments_cannot_pass_the_review_gate() {
+        assert!(!experiment_review_gate(&ExperimentAnalysis::default()).passed);
+        let mut analysis = ExperimentAnalysis::default();
+        analysis.checks.push(ExperimentCheck {
+            code: "malformed_manifest".into(),
+            message: "bad manifest".into(),
+            blocking: true,
+            sources: vec![],
+        });
+        assert!(!experiment_review_gate(&analysis).passed);
+    }
+    #[test]
+    fn blocking_evidence_prevents_completion_but_missing_ci_does_not() {
+        let summary = ExperimentSummary {
+            manifest_id: "m".into(),
+            project_id: "p".into(),
+            run_id: "r".into(),
+            attempt_id: "a".into(),
+            research_revision: 1,
+            purpose: "validation".into(),
+            experiment_id: "e".into(),
+            baseline: None,
+            parameters: json!({}),
+            expected_seeds: vec![1],
+            observed_seeds: vec![1],
+            missing_seeds: vec![],
+            expected_shards: 1,
+            completed_shards: 1,
+            metrics: vec![ExperimentMetricSummary {
+                name: "x".into(),
+                unit: "ratio".into(),
+                direction: "maximize".into(),
+                conditions: json!({"channel":"AWGN"}),
+                method: "mean".into(),
+                seed_count: 1,
+                sample_count: Some(10),
+                mean: Some(0.5),
+                seed_standard_error: None,
+                confidence_interval: None,
+                interval_unavailable_reason: Some("only one seed".into()),
+                observations: vec![],
+            }],
+            sources: vec![],
+            checks: vec![],
+        };
+        let mut analysis = ExperimentAnalysis {
+            experiments: vec![summary],
+            checks: vec![],
+        };
+        assert!(experiment_review_gate(&analysis).passed);
+        analysis.experiments[0].checks.push(ExperimentCheck {
+            code: "missing_seeds".into(),
+            message: "seed 2 missing".into(),
+            blocking: true,
+            sources: vec![],
+        });
+        let gate = experiment_review_gate(&analysis);
+        assert!(!gate.passed);
+        assert!(gate.reason.contains("missing_seeds"));
+    }
+}
+
 fn simulation_reuse(theory: bool) -> BTreeSet<String> {
     let mut kinds = BTreeSet::from(
         [
@@ -808,6 +1004,7 @@ fn simulation_reuse(theory: bool) -> BTreeSet<String> {
             "evidence_chunk",
             "research_landscape",
             "problem_map",
+            "research_limitation",
             "candidate_idea",
             "idea_search",
             "prior_work",

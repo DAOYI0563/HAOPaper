@@ -32,6 +32,38 @@ impl Store {
         bail!("成果入口文件缺失或已被移动")
     }
 
+    fn artifact_branch_for_attempt(
+        &self,
+        project: &str,
+        run: Option<&str>,
+        revision: u32,
+        attempt: Option<&str>,
+    ) -> Result<Option<String>> {
+        let Some(attempt) = attempt else {
+            return Ok(None);
+        };
+        let conn = self.lock()?;
+        let task: Option<ResearchTask> = conn
+            .query_row(
+                "SELECT t.data FROM tasks t JOIN attempts a ON a.task_id=t.id WHERE a.id=?1",
+                [attempt],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|data| serde_json::from_str(&data))
+            .transpose()?;
+        if let Some(task) = task {
+            if task.project_id != project
+                || Some(task.run_id.as_str()) != run
+                || task.research_revision != revision
+            {
+                bail!("材料与来源任务归属不一致");
+            }
+            return Ok(task.branch_id);
+        }
+        Ok(None)
+    }
+
     pub fn artifacts_for_attempt(&self, attempt: &str) -> Result<Vec<Artifact>> {
         read_many(
             &*self.lock()?,
@@ -49,6 +81,8 @@ impl Store {
         kind: &str,
         source: &Path,
     ) -> Result<Vec<Artifact>> {
+        let branch_id =
+            self.artifact_branch_for_attempt(project, Some(run), revision, Some(attempt))?;
         let project_dir = self.project_directory(project)?;
         let run_data = self.run(run)?;
         if run_data.project_id != project {
@@ -87,7 +121,7 @@ impl Store {
                 id: new_id(),
                 project_id: project.into(),
                 run_id: Some(run.into()),
-                branch_id: None,
+                branch_id: branch_id.clone(),
                 revision: 1,
                 research_revision: revision,
                 relative_path: path
@@ -313,6 +347,7 @@ impl Store {
         attempt: Option<&str>,
     ) -> Result<Artifact> {
         self.project(project)?;
+        let branch_id = self.artifact_branch_for_attempt(project, run, revision, attempt)?;
         let safe_name = Path::new(name)
             .file_name()
             .context("材料文件名无效")?
@@ -338,7 +373,7 @@ impl Store {
             id,
             project_id: project.into(),
             run_id: run.map(Into::into),
-            branch_id: None,
+            branch_id,
             revision: 1,
             research_revision: revision,
             relative_path: relative,

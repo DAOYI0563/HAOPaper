@@ -1,5 +1,38 @@
 use super::*;
 
+fn pilot_topic(records: Vec<Record>, branch_id: &str, candidate: &ObjectRef) -> Result<Record> {
+    records
+        .into_iter()
+        .find(|record| {
+            record.branch_id.as_deref() == Some(branch_id)
+                && record.applicability == Applicability::Current
+                && record.body["selection_kind"] == "user_candidate_pilot"
+                && record.body["primary"] == json!(candidate)
+        })
+        .context("候选试验缺少与冻结候选一致的选题记录")
+}
+
+/// Only offer explicitly inherited exploratory protocols; never expose validation results.
+fn pilot_reference_protocol(record: &Record) -> Option<Value> {
+    if record.kind != "simulation_result" || record.applicability != Applicability::Current {
+        return None;
+    }
+    let manifest: SimulationManifest =
+        serde_json::from_value(record.body["manifest"].clone()).ok()?;
+    if manifest.purpose != "exploration" || manifest.validate().is_err() {
+        return None;
+    }
+    let cells = manifest.shards.iter().filter(|shard| !["unit_tests", "smoke"].contains(&shard.experiment_id.as_str()))
+        .map(|shard| json!({"experiment_id":shard.experiment_id,"seed":shard.seed,"parameters":shard.parameters,"baseline":shard.baseline}))
+        .collect::<Vec<_>>();
+    if cells.is_empty() {
+        return None;
+    }
+    Some(
+        json!({"result_ref":reference(record),"purpose":"exploration","metrics":manifest.metrics,"seeds":manifest.seeds,"cells":cells}),
+    )
+}
+
 impl Engine {
     pub(super) async fn theory_stage(
         &self,
@@ -7,7 +40,29 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let selection = self.stage_one(task, "selected_topic")?;
+        let pilot = task
+            .branch_id
+            .as_deref()
+            .map(|id| self.store.branch(&task.project_id, id))
+            .transpose()?
+            .and_then(|branch| branch.pilot);
+        let selection = if let Some(pilot) = &pilot {
+            let selection = pilot_topic(
+                self.store.stage_records_for_branch(
+                    &task.project_id,
+                    "selected_topic",
+                    task.research_revision,
+                    task.branch_id.as_deref(),
+                )?,
+                task.branch_id.as_deref().context("候选试验缺少分支")?,
+                &pilot.candidate_ref,
+            )?;
+            self.store
+                .validate_evidence_usage(&task.project_id, &[reference(&selection)])?;
+            selection
+        } else {
+            self.stage_one(task, "selected_topic")?
+        };
         let primary: ObjectRef = serde_json::from_value(selection.body["primary"].clone())?;
         let idea = self.store.record(&task.project_id, &primary)?;
         let policy = self.policy_prompt("theory_prompt")?;
@@ -16,7 +71,7 @@ impl Engine {
             .map(|policy| policy.content.as_str())
             .unwrap_or(include_str!("../../../../resources/prompts/theory.txt"));
         let reply:ScienceReply<TheoryPackage>=self.science_json(task,attempt,None,prompt,
-            json!({"context":self.science_context(task,&["research_context","research_landscape"] )?,"selected":compact_record(&selection),"idea":compact_record(&idea),"revision_reason":self.store.run(&task.run_id)?.reason,"novelty_reviews":self.store.stage_records(&task.project_id,"novelty_review",task.research_revision)?.iter().filter(|r|r.body["idea_ref"]==json!(primary)).map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
+            json!({"context":self.science_context(task,&["research_context","research_landscape"] )?,"selected":compact_record(&selection),"idea":compact_record(&idea),"revision_reason":self.store.run(&task.run_id)?.reason,"novelty_reviews":self.store.stage_records_for_branch(&task.project_id, "novelty_review", task.research_revision, task.branch_id.as_deref())?.iter().filter(|r|r.body["idea_ref"]==json!(primary)).map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
         let mut package = reply.value;
         package.validate()?;
         if package.idea_ref != primary {
@@ -129,6 +184,7 @@ impl Engine {
                     "evidence_chunk",
                     "research_landscape",
                     "problem_map",
+                    "research_limitation",
                     "candidate_idea",
                     "idea_search",
                     "prior_work",
@@ -213,15 +269,64 @@ impl Engine {
         if theory.body["review_state"] != "reviewed" {
             bail!("理论尚未通过独立审查");
         }
-        let reply:ScienceReply<ExperimentDesign>=self.science_json(task,attempt,Some("experiment"),
-            "为每个重要理论主张设计实验。区分 exploration 与 validation；未完成证明保留义务，数值吻合不升级证明。明确支持、反驳、不可判定情形、公平对比、随机种子、Monte Carlo、参数扫描、消融、敏感性、边界和压力测试。关键 baseline 未复现时保留对比位置和待验证主张。输出 {\"theory_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"experiments\":[{\"id\":字符串,\"claim_ids\":[字符串],\"name\":字符串,\"purpose\":\"exploration|validation\",\"metric\":字符串,\"unit\":字符串,\"parameters\":对象,\"seeds\":[非负整数],\"baseline_refs\":[{id,revision}],\"support_condition\":字符串,\"falsifier\":字符串,\"inconclusive_condition\":字符串,\"tests\":[字符串]}],\"comparison_conditions\":[字符串],\"missing_baselines\":[字符串],\"unresolved_proofs\":[字符串]}。",
-            json!({"context":self.science_context(task,&["research_context"] )?,"theory":compact_record(&theory),"available_compute_targets":self.store.settings()?.compute_targets}),&BTreeSet::new(),usage).await?;
-        if reply.value.theory_ref != reference(&theory) {
-            bail!("实验设计绑定了错误的理论版本");
-        }
-        reply.value.validate(&package)?;
+        let pilot_branch = task
+            .branch_id
+            .as_deref()
+            .map(|id| self.store.branch(&task.project_id, id))
+            .transpose()?;
+        let pilot = pilot_branch
+            .as_ref()
+            .and_then(|branch| branch.pilot.clone());
+        let parent_protocol = if let Some(branch) = pilot_branch
+            .as_ref()
+            .filter(|branch| branch.pilot.is_some())
+        {
+            let parent = self.store.branch(
+                &task.project_id,
+                branch.parent_id.as_deref().context("候选试验缺少父分支")?,
+            )?;
+            self.store
+                .stage_records_for_branch(
+                    &task.project_id,
+                    "simulation_result",
+                    task.research_revision,
+                    task.branch_id.as_deref(),
+                )?
+                .into_iter()
+                .rev()
+                .filter(|record| {
+                    (record.branch_id.as_deref() == Some(parent.id.as_str())
+                        || (parent.parent_id.is_none() && record.branch_id.is_none()))
+                        && record.research_revision == task.research_revision
+                        && self
+                            .store
+                            .validate_evidence_usage(&task.project_id, &[reference(record)])
+                            .is_ok()
+                })
+                .find_map(|record| {
+                    pilot_reference_protocol(&record).map(|value| (reference(&record), value))
+                })
+        } else {
+            None
+        };
+        let reply:ScienceReply<ExperimentDesign>=self.science_json_checked(task,attempt,Some("experiment"),
+            "为每个重要理论主张设计实验。区分 exploration 与 validation；未完成证明保留义务，数值吻合不升级证明。候选试验必须使用 exploration，且各实验的种子数之和不能超过给定分片上限；优先设计能区分核心机制的低成本实验。若提供父分支探索合同，应在科学上可比时沿用实验 ID、指标定义、条件、参数与种子；无法匹配时明确说明，不能声称公平对照。明确支持、反驳、不可判定情形、公平对比、随机种子、Monte Carlo、参数扫描、消融、敏感性、边界和压力测试。关键 baseline 未复现时保留对比位置和待验证主张。输出 {\"theory_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"experiments\":[{\"id\":字符串,\"claim_ids\":[字符串],\"name\":字符串,\"purpose\":\"exploration|validation\",\"metric\":字符串,\"unit\":字符串,\"parameters\":对象,\"seeds\":[非负整数],\"baseline_refs\":[{id,revision}],\"support_condition\":字符串,\"falsifier\":字符串,\"inconclusive_condition\":字符串,\"tests\":[字符串]}],\"comparison_conditions\":[字符串],\"missing_baselines\":[字符串],\"unresolved_proofs\":[字符串]}。",
+            json!({"context":self.science_context(task,&["research_context"] )?,"theory":compact_record(&theory),"available_compute_targets":self.store.settings()?.compute_targets,"candidate_pilot":pilot,"parent_exploration_protocol":parent_protocol.as_ref().map(|(_,value)|value)}),&BTreeSet::new(),usage,|design:&ExperimentDesign| {
+                if design.theory_ref != reference(&theory) { bail!("实验设计绑定了错误的理论版本"); }
+                design.validate(&package)?;
+                if let Some(pilot) = &pilot {
+                    let shard_count: usize = design.experiments.iter().map(|experiment| experiment.seeds.len()).sum();
+                    if design.purpose != "exploration" || design.experiments.iter().any(|experiment| experiment.purpose != "exploration") || shard_count > pilot.max_experiment_shards as usize {
+                        bail!("候选试验必须为探索性实验，且实验分片数不能超过设定上限");
+                    }
+                }
+                Ok(())
+            }).await?;
         let mut refs = self.validate_model_refs(task, &reply.value)?;
         refs.push(reply.trace);
+        if let Some((reference, _)) = parent_protocol {
+            refs.push(reference);
+        }
         let artifact = self.store.write_artifact(
             &task.project_id,
             Some(&task.run_id),
@@ -336,5 +441,95 @@ impl Engine {
             );
         }
         Ok(refs)
+    }
+}
+
+#[cfg(test)]
+mod candidate_pilot_tests {
+    use super::*;
+
+    #[test]
+    fn pilot_protocol_excludes_validation_and_unrelated_runtime_details() {
+        let run = new_id();
+        let manifest = json!({"contract_version":CONTRACT_VERSION,"id":new_id(),"project_id":new_id(),"run_id":run,
+            "attempt_id":new_id(),"research_revision":1,"theory_ref":{"id":new_id(),"revision":1},
+            "experiment_ref":{"id":new_id(),"revision":1},"code_ref":{"id":new_id(),"revision":1},"git_commit":null,
+            "purpose":"exploration","proof_obligation_refs":[],"language":"python","target_id":"fixture","runtime_profile_id":"fixture",
+            "runtime_version":"3","executable":"python","uv_executable":null,"environment_directory":"private-path",
+            "environment_setup_revision":1,"dependencies":[],"dependency_snapshot":"frozen","required_toolboxes":[],
+            "entrypoint":"main.py","test_entrypoint":"test.py","parameter_space":{},"seeds":[42],"baseline_implementations":[],
+            "shards":[{"id":new_id(),"seed":42,"parameters":{"n":10},"experiment_id":"paired","baseline":null}],
+            "metrics":[{"name":"loss","unit":"ratio","definition":"paired loss","direction":"minimize"}],
+            "cpu":1,"memory_mb":128,"gpu_devices":[],"expected_outputs":[],"operation_timeout_seconds":10,
+            "heartbeat_seconds":1,"result_schema":1,"owner":{"run_id":run,"instance_id":new_id(),"generation":1}});
+        let mut record = Record {
+            id: new_id(),
+            project_id: "p".into(),
+            run_id: None,
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "simulation_result".into(),
+            title: "reference".into(),
+            body: json!({"manifest":manifest,"shards":[]}),
+            evidence_kind: EvidenceKind::Simulation,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        let protocol = pilot_reference_protocol(&record).unwrap();
+        assert_eq!(protocol["cells"][0]["experiment_id"], "paired");
+        assert!(!protocol.to_string().contains("private-path"));
+        record.body["manifest"]["purpose"] = json!("validation");
+        assert!(pilot_reference_protocol(&record).is_none());
+    }
+
+    #[test]
+    fn chooses_the_pilot_selection_not_a_later_inherited_topic() {
+        let candidate = ObjectRef {
+            id: "candidate".into(),
+            revision: 1,
+        };
+        let own = Record {
+            id: "own".into(),
+            project_id: "p".into(),
+            run_id: None,
+            branch_id: Some("pilot".into()),
+            revision: 1,
+            research_revision: 1,
+            kind: "selected_topic".into(),
+            title: "pilot".into(),
+            body: json!({"selection_kind":"user_candidate_pilot","primary":candidate}),
+            evidence_kind: EvidenceKind::Hypothesis,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: "2020".into(),
+        };
+        let other = Record {
+            id: "parent".into(),
+            branch_id: None,
+            body: json!({"primary":{"id":"different","revision":1}}),
+            created_at: "2099".into(),
+            ..own.clone()
+        };
+        assert_eq!(
+            pilot_topic(vec![own.clone(), other], "pilot", &candidate)
+                .unwrap()
+                .id,
+            "own"
+        );
+        assert!(
+            pilot_topic(
+                vec![own],
+                "pilot",
+                &ObjectRef {
+                    id: "other".into(),
+                    revision: 1
+                }
+            )
+            .is_err()
+        );
     }
 }

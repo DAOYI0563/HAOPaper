@@ -124,6 +124,212 @@ pub(crate) fn compact_snapshot(
     }
 }
 
+/// Query-aware retrieval over the entire history. Selected records and their local
+/// reference closure are complete; an oversized bundle is omitted rather than
+/// silently truncating the passage that answers the question. `token_budget` is
+/// the caller's remaining allocation (not the model's total context limit).
+pub(crate) fn retrieve_snapshot(
+    snapshot: &ProjectSnapshot,
+    query: &str,
+    token_budget: usize,
+) -> CompactedContext {
+    use std::collections::{BTreeMap, BTreeSet};
+    let terms = query_terms(query);
+    let index = snapshot
+        .records
+        .iter()
+        .enumerate()
+        .map(|(i, record)| ((record.id.clone(), record.revision), i))
+        .collect::<BTreeMap<_, _>>();
+    let mut ranked = snapshot
+        .records
+        .iter()
+        .enumerate()
+        .map(|(i, record)| {
+            let text = format!(
+                "{} {} {} {}",
+                record.id, record.title, record.kind, record.body
+            )
+            .to_lowercase();
+            let score = terms
+                .iter()
+                .filter(|term| text.contains(term.as_str()))
+                .count();
+            (i, score)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(i, score)| {
+        let record = &snapshot.records[*i];
+        (
+            Reverse(*score),
+            record.research_revision != snapshot.run.research_revision,
+            record.applicability != Applicability::Current,
+            record_rank(&record.kind),
+            Reverse(record.created_at.clone()),
+            *i,
+        )
+    });
+    let mut context = json!({
+        "project": project_context(&snapshot.project),
+        "run": run_context(&snapshot.run),
+        "tasks": snapshot.tasks.iter().map(task_context).collect::<Vec<_>>(),
+        "records": [],
+        "context_retrieval": {
+            "total_records": snapshot.records.len(), "selected_records": 0,
+            "omitted_records": snapshot.records.len(), "oversized_bundles": 0,
+            "token_budget": token_budget, "complete_records": true,
+            "unresolved_refs": [],
+            "policy": "query relevance, then current state; complete records and transitive local references; omitted records remain in local history"
+        }
+    });
+    // State can itself exceed the allocation. Drop bulky state before sacrificing
+    // the queried historical evidence, while making the omission explicit.
+    for key in ["tasks", "project", "run"] {
+        if estimate_value(&context) <= token_budget / 2 {
+            break;
+        }
+        context.as_object_mut().unwrap().remove(key);
+        context["context_retrieval"]["state_omitted"] = json!(true);
+    }
+    let mut selected = BTreeSet::new();
+    let mut oversized = 0usize;
+    for (root, _) in ranked {
+        if selected.contains(&root) {
+            continue;
+        }
+        let mut bundle = BTreeSet::new();
+        let mut pending = vec![root];
+        let mut unresolved = BTreeSet::new();
+        while let Some(i) = pending.pop() {
+            if !bundle.insert(i) {
+                continue;
+            }
+            let record = &snapshot.records[i];
+            let mut refs = record
+                .source_refs
+                .iter()
+                .map(|r| (r.id.clone(), r.revision))
+                .collect::<Vec<_>>();
+            collect_record_refs(&record.body, &mut refs);
+            for reference in refs {
+                if let Some(i) = index.get(&reference) {
+                    pending.push(*i);
+                } else {
+                    unresolved.insert(reference);
+                }
+            }
+        }
+        let mut candidate = context.clone();
+        let mut next = selected.clone();
+        next.extend(bundle);
+        candidate["records"] = json!(
+            next.iter()
+                .map(|i| full_record(&snapshot.records[*i]))
+                .collect::<Vec<_>>()
+        );
+        candidate["context_retrieval"]["selected_records"] = json!(next.len());
+        candidate["context_retrieval"]["omitted_records"] =
+            json!(snapshot.records.len() - next.len());
+        // Merge unresolved stable references, including references to artifacts or
+        // external objects not present in the record index.
+        let mut missing = context["context_retrieval"]["unresolved_refs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for (id, revision) in unresolved {
+            let reference = json!({"id": id, "revision": revision});
+            if !missing.contains(&reference) {
+                missing.push(reference);
+            }
+        }
+        candidate["context_retrieval"]["unresolved_refs"] = json!(missing);
+        // Reserve enough digits for the final oversized counter.
+        candidate["context_retrieval"]["oversized_bundles"] = json!(snapshot.records.len());
+        if estimate_value(&candidate) <= token_budget {
+            selected = next;
+            context = candidate;
+        } else {
+            oversized += 1;
+        }
+    }
+    context["context_retrieval"]["oversized_bundles"] = json!(oversized);
+    let omitted = snapshot.records.len() - selected.len();
+    // Even zero/tiny budgets are honored. Metadata cannot fit in those budgets;
+    // Rust-side omission counters still expose the loss to the caller.
+    if estimate_value(&context) > token_budget {
+        context = json!({"omitted_records": snapshot.records.len()});
+    }
+    if estimate_value(&context) > token_budget {
+        context = json!(0);
+    }
+    let estimated_tokens = if token_budget == 0 {
+        0
+    } else {
+        estimate_value(&context)
+    };
+    let actual_omitted = if context.get("records").is_some() {
+        omitted
+    } else {
+        snapshot.records.len()
+    };
+    CompactedContext {
+        value: context,
+        omitted: actual_omitted,
+        digested: 0,
+        estimated_tokens,
+    }
+}
+
+fn full_record(record: &Record) -> Value {
+    let mut value = compact_record(record);
+    value["body"] = record.body.clone();
+    value
+}
+
+fn collect_record_refs(value: &Value, refs: &mut Vec<(String, u32)>) {
+    match value {
+        Value::Object(object) => {
+            if let (Some(id), Some(revision)) = (
+                object.get("id").and_then(Value::as_str),
+                object.get("revision").and_then(Value::as_u64),
+            ) {
+                if let Ok(revision) = u32::try_from(revision) {
+                    refs.push((id.into(), revision));
+                }
+            }
+            for value in object.values() {
+                collect_record_refs(value, refs);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_record_refs(value, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    let lower = query.to_lowercase();
+    let mut terms = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|term| term.chars().count() > 1)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    // CJK queries have no spaces: overlapping pairs allow matching a phrase
+    // embedded in a longer natural-language question.
+    let chars = lower.chars().collect::<Vec<_>>();
+    for pair in chars.windows(2) {
+        if pair.iter().all(|c| ('\u{3400}'..='\u{9fff}').contains(c)) {
+            terms.push(pair.iter().collect());
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
 fn compaction_note(omitted: usize, digested: usize, token_budget: usize) -> Value {
     json!({
         "omitted_records": omitted,
@@ -372,6 +578,82 @@ mod tests {
             attempt_id: None,
             created_at: created_at.into(),
         }
+    }
+
+    #[test]
+    fn retrieval_finds_old_record_and_expands_complete_reference() {
+        let source = record(
+            "source_paper",
+            1,
+            "2020-01-01",
+            json!({"full_text": "evidence".repeat(400)}),
+        );
+        let mut old = record(
+            "old_derivation",
+            1,
+            "2020-01-02",
+            json!({
+                "proof": format!("{} needle_boundary_condition", "x".repeat(8_000)),
+                "work_ref": {"id": source.id, "revision": source.revision}
+            }),
+        );
+        old.applicability = Applicability::Superseded;
+        let current = record("stage_gate", 2, "2026-01-01", json!({"status": "current"}));
+        let original = old.body.clone();
+        let result = retrieve_snapshot(
+            &snapshot(vec![current, old, source]),
+            "needle_boundary_condition",
+            8_000,
+        );
+        let records = result.value["records"].as_array().unwrap();
+        let found = records
+            .iter()
+            .find(|r| r["kind"] == "old_derivation")
+            .unwrap();
+        assert_eq!(found["body"], original);
+        assert!(records.iter().any(|r| r["kind"] == "source_paper"));
+        assert_eq!(found["ref"]["revision"], 1);
+        assert_eq!(result.estimated_tokens, estimate_value(&result.value));
+        assert!(result.estimated_tokens <= 8_000);
+    }
+
+    #[test]
+    fn retrieval_omits_oversized_bundle_without_partial_prose() {
+        let huge = record(
+            "old_proof",
+            1,
+            "2020",
+            json!({"proof": "queryterm ".repeat(10_000)}),
+        );
+        let result = retrieve_snapshot(&snapshot(vec![huge]), "queryterm", 600);
+        assert!(result.value["records"].as_array().unwrap().is_empty());
+        assert_eq!(result.value["context_retrieval"]["omitted_records"], 1);
+        assert_eq!(result.value["context_retrieval"]["oversized_bundles"], 1);
+        assert!(estimate_value(&result.value) <= 600);
+        for budget in [0, 1, 2, 10, 40, 100] {
+            let result = retrieve_snapshot(&snapshot(vec![]), "", budget);
+            assert!(result.estimated_tokens <= budget);
+        }
+    }
+
+    #[test]
+    fn retrieval_prefers_queried_old_record_under_competition() {
+        let old = record(
+            "prior_work",
+            1,
+            "2020",
+            json!({"text": "archivedlemma".repeat(50)}),
+        );
+        let current = record(
+            "stage_gate",
+            2,
+            "2026",
+            json!({"text": "unrelated ".repeat(100)}),
+        );
+        let result = retrieve_snapshot(&snapshot(vec![current, old]), "archivedlemma", 800);
+        let records = result.value["records"].as_array().unwrap();
+        assert!(records.iter().any(|r| r["kind"] == "prior_work"));
+        assert!(result.estimated_tokens <= 800);
     }
 
     #[test]

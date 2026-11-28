@@ -7,8 +7,9 @@
     "css": "tailwindcss -i apps/ui/input.css -o apps/ui/style.css --minify",
     "ui:build": "npm run css && node scripts/reading-assets.mjs && node scripts/ui.mjs build",
     "ui:dev": "npm run css && node scripts/ui.mjs serve",
-    "desktop:build": "bash scripts/package-windows.sh",
-    "desktop:dev": "cd apps/desktop && tauri dev --runner cargo-xwin --target x86_64-pc-windows-msvc"
+    "desktop:build": "powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1",
+    "desktop:installer": "powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Mode nsis",
+    "desktop:dev": "cd apps/desktop && tauri dev"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.3",

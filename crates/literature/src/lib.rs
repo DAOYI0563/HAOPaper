@@ -1,3 +1,4 @@
+pub mod bibtex;
 pub mod mineru;
 pub mod pdf;
 pub mod sciverse;
@@ -7,12 +8,20 @@ use anyhow::{Result, bail};
 use std::time::Duration;
 
 pub fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    client_with_proxy(None)
+}
+
+/// 可选 HTTP 代理（`http://host:port`）的文献服务客户端。
+pub fn client_with_proxy(proxy_url: Option<&str>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("HAOPaper/0.1 (research workbench)")
-        .build()?)
+        .user_agent("HAOPaper/0.1 (research workbench)");
+    if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(url)?);
+    }
+    builder.build().map_err(Into::into)
 }
 
 pub async fn checked_json(response: reqwest::Response) -> Result<serde_json::Value> {

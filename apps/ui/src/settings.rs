@@ -81,8 +81,8 @@ fn JudgmentSettings() -> impl IntoView {
                     settings.judgment_providers.retain(|current|current.id!=id);settings.judgment_providers.push(provider);persist(ui,settings).await?;editing.set(Some(id));key.set(String::new());Ok::<_,String>(())
                 }.await;if let Err(error)=saved{ui.error.set(error);}busy.set(false);
             });}>
-                <div class="form-grid"><div class="field"><label for="judgment-preset">"提供商预设"</label><select id="judgment-preset" prop:value=move||preset.get() on:change=move|event|{let value=event_target_value(&event);let (label,protocol_value,base_value,endpoint_value,model_value,models_value,format_value)=match value.as_str(){"laya"=>("Laya 决策服务","laya_predict","https://oxr.example.com/v1","laya/predict","laya-multilingual","models","data"),"typesafe_official"=>("TypeSafe 官方","typesafe_systemone","https://api.typesafe.ai","v1/systemone","jev-1.13.0","v1/models","typesafe"),"vercel_typesafe"=>("Vercel TypeSafe","typesafe_systemone","https://ai-gateway.vercel.sh/typesafe","v1/systemone","typesafe-ai/jev","v1/models","typesafe"),"vercel_evaluation"=>("Vercel Evaluation","vercel_evaluation","https://ai-gateway.vercel.sh","v1/evaluate","typesafe-ai/jev","v1/models","auto"),"openrouter_systemone"=>("OpenRouter System One","typesafe_systemone","https://openrouter.ai","api/v1/systemone","typesafe/jev-1.13","api/v1/models","openrouter"),"openrouter_decisions"=>("OpenRouter Decisions","openrouter_decisions","https://openrouter.ai","api/alpha/decisions","typesafe/jev-1.13","api/v1/models","openrouter"),_=>{preset.set(value);return;}};preset.set(value);name.set(label.into());protocol.set(protocol_value.into());base.set(base_value.into());endpoint.set(endpoint_value.into());model.set(model_value.into());models_endpoint.set(models_value.into());models_format.set(format_value.into());auth_scheme.set("Bearer".into());}><option value="laya">"Laya"</option><option value="typesafe_official">"TypeSafe 官方 Jev"</option><option value="vercel_typesafe">"Vercel TypeSafe"</option><option value="vercel_evaluation">"Vercel Evaluation"</option><option value="openrouter_systemone">"OpenRouter System One"</option><option value="openrouter_decisions">"OpenRouter Decisions"</option><option value="custom">"自定义服务"</option></select></div><div class="field"><label for="judgment-name">"配置名称"</label><input id="judgment-name" required prop:value=move||name.get() on:input=move|event|name.set(event_target_value(&event))/></div></div>
-                <div class="form-grid"><div class="field"><label for="judgment-protocol">"请求协议"</label><select id="judgment-protocol" prop:value=move||protocol.get() on:change=move|event|protocol.set(event_target_value(&event))><option value="laya_predict">"Laya Predict"</option><option value="typesafe_systemone">"Jev System One 兼容"</option><option value="vercel_evaluation">"Vercel Evaluation"</option><option value="openrouter_decisions">"OpenRouter Decisions"</option></select></div><div class="field"><label for="judgment-model">"模型标识"</label><input id="judgment-model" required prop:value=move||model.get() on:input=move|event|model.set(event_target_value(&event))/></div></div>
+                <div class="form-grid"><div class="field"><label for="judgment-preset">"提供商预设"</label><select id="judgment-preset" prop:value=move||preset.get() on:change=move|event|{let value=event_target_value(&event);let (label,protocol_value,base_value,endpoint_value,model_value,models_value,format_value)=match value.as_str(){"laya"=>("Laya 决策服务","laya_predict","https://oxr.example.com/v1","laya/predict","laya-multilingual","models","data"),"typesafe_official"=>("TypeSafe 官方","typesafe_systemone","https://api.typesafe.ai","v1/systemone","jev-1.13.0","v1/models","typesafe"),"vercel_typesafe"=>("Vercel TypeSafe","typesafe_systemone","https://ai-gateway.vercel.sh/typesafe","v1/systemone","typesafe-ai/jev","v1/models","typesafe"),"vercel_evaluation"=>("Vercel Evaluation","vercel_evaluation","https://ai-gateway.vercel.sh","v1/evaluate","typesafe-ai/jev","v1/models","auto"),"openrouter_systemone"=>("OpenRouter System One","typesafe_systemone","https://openrouter.ai","api/v1/systemone","typesafe/jev-1.13","api/v1/models","openrouter"),"openrouter_decisions"=>("OpenRouter Decisions","openrouter_decisions","https://openrouter.ai","api/alpha/decisions","typesafe/jev-1.13","api/v1/models","openrouter"),"google_decision"=>("Google decision","gemini_decisions","https://generativelanguage.googleapis.com","v1beta/decisions","gemini-decision-1","","data"),_=>{preset.set(value);return;}};preset.set(value);name.set(label.into());protocol.set(protocol_value.into());base.set(base_value.into());endpoint.set(endpoint_value.into());model.set(model_value.into());models_endpoint.set(models_value.into());models_format.set(format_value.into());auth_scheme.set("Bearer".into());if label=="Google decision"{auth_header.set("x-goog-api-key".into());}}><option value="laya">"Laya"</option><option value="typesafe_official">"TypeSafe 官方 Jev"</option><option value="vercel_typesafe">"Vercel TypeSafe"</option><option value="vercel_evaluation">"Vercel Evaluation"</option><option value="openrouter_systemone">"OpenRouter System One"</option><option value="openrouter_decisions">"OpenRouter Decisions"</option><option value="google_decision">"Google decision（Gemini Decision 1）"</option><option value="custom">"自定义服务"</option></select></div><div class="field"><label for="judgment-name">"配置名称"</label><input id="judgment-name" required prop:value=move||name.get() on:input=move|event|name.set(event_target_value(&event))/></div></div>
+                <div class="form-grid"><div class="field"><label for="judgment-protocol">"请求协议"</label><select id="judgment-protocol" prop:value=move||protocol.get() on:change=move|event|protocol.set(event_target_value(&event))><option value="laya_predict">"Laya Predict"</option><option value="typesafe_systemone">"Jev System One 兼容"</option><option value="vercel_evaluation">"Vercel Evaluation"</option><option value="openrouter_decisions">"OpenRouter Decisions"</option><option value="gemini_decisions">"Gemini Decisions"</option></select></div><div class="field"><label for="judgment-model">"模型标识"</label><input id="judgment-model" required prop:value=move||model.get() on:input=move|event|model.set(event_target_value(&event))/></div></div>
                 <div class="field"><label for="judgment-base">"服务基地址"</label><input id="judgment-base" type="url" required prop:value=move||base.get() on:input=move|event|base.set(event_target_value(&event))/></div>
                 <div class="form-grid"><div class="field"><label for="judgment-endpoint">"请求端点"</label><input id="judgment-endpoint" required prop:value=move||endpoint.get() on:input=move|event|endpoint.set(event_target_value(&event)) placeholder="laya/predict"/></div><div class="field"><label for="judgment-models-endpoint">"模型列表端点"</label><input id="judgment-models-endpoint" prop:value=move||models_endpoint.get() on:input=move|event|models_endpoint.set(event_target_value(&event)) placeholder="models"/></div></div>
                 <div class="form-grid"><div class="field"><label for="judgment-key">"API Key"</label><input id="judgment-key" type="password" autocomplete="new-password" prop:value=move||key.get() on:input=move|event|key.set(event_target_value(&event)) placeholder="留空保留已保存密钥；Laya 可读取 local_API_KEY"/></div><div class="field"><label for="judgment-models-format">"模型列表格式"</label><select id="judgment-models-format" prop:value=move||models_format.get() on:change=move|event|models_format.set(event_target_value(&event))><option value="auto">"自动识别 data / models"</option><option value="typesafe">"TypeSafe models"</option><option value="openrouter">"OpenRouter data"</option><option value="data">"data 数组"</option><option value="models">"models 数组"</option></select></div></div>
@@ -129,6 +129,7 @@ fn ProtocolChecks() -> impl IntoView {
 fn Providers() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let editing = RwSignal::new(None::<String>);
+    let editing_revision = RwSignal::new(None::<u32>);
     let name = RwSignal::new(String::new());
     let base = RwSignal::new("https://cpa.zhldai.com/v1".to_owned());
     let protocol = RwSignal::new("openai_chat_completions".to_owned());
@@ -139,18 +140,59 @@ fn Providers() -> impl IntoView {
     let streaming = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let test_result = RwSignal::new(String::new());
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"已配置的提供商"</h2><span class="small muted">"凭据保存在 Windows 当前用户下"</span></div><div class="panel-body">
+    let syncing = RwSignal::new(false);
+    let auto_refresh = RwSignal::new(true);
+    let sync_started = RwSignal::new(false);
+    Effect::new(move |_| {
+        if !auto_refresh.get() {
+            sync_started.set(false);
+            return;
+        }
+        let providers = ui.settings.get().providers;
+        if providers.is_empty() || syncing.get() || sync_started.get_untracked() {
+            return;
+        }
+        sync_started.set(true);
+        syncing.set(true);
+        spawn_local(async move {
+            for provider in providers.into_iter().filter(|p| p.enabled) {
+                match api::rpc::<Value>(Command::SyncModels { provider_id: provider.id }).await {
+                    Ok(value) => {
+                        if let Some(settings) = value.get("settings") {
+                            if let Ok(fresh) = serde_json::from_value::<Settings>(settings.clone()) {
+                                if fresh.revision >= ui.settings.get_untracked().revision {
+                                    ui.settings.set(fresh);
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = test_result.try_set(format!("自动同步模型失败：{error}"));
+                    }
+                }
+            }
+            let _ = syncing.try_set(false);
+        });
+    });
+    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"已配置的提供商"</h2><span class="small muted">"凭据保存在 Windows 当前用户下"</span><label class="sync-switch"><input type="checkbox" prop:checked=move||auto_refresh.get() on:change=move|e|auto_refresh.set(event_target_checked(&e))/>"自动同步模型"</label></div><div class="panel-body">
     <Show when=move||!ui.settings.get().providers.is_empty() fallback=||view!{<p class="muted">"添加一个模型提供商，再配置默认模型与辩论角色。"</p>}>
         <For each=move||ui.settings.get().providers key=|p|(p.id.clone(),p.revision) children=move|provider|{
             let edit=provider.clone();let test=provider.clone();let provider_id=provider.id.clone();
             view!{<div class="provider-row"><div><h3>{provider.name}</h3><p class="small muted">{format!("{} · {} 个模型",provider.base_url,provider.models.len())}</p><p class="small mono muted">{format!("{:?} · 配置 {}",provider.protocol,provider.revision)}</p></div><div class="button-row"><button class="button" on:click=move |_|{
-                editing.set(Some(edit.id.clone()));name.set(edit.name.clone());base.set(edit.base_url.clone());protocol.set(serde_json::to_value(edit.protocol).unwrap().as_str().unwrap().into());
+                editing.set(Some(edit.id.clone()));editing_revision.set(Some(ui.settings.get_untracked().revision));name.set(edit.name.clone());base.set(edit.base_url.clone());protocol.set(serde_json::to_value(edit.protocol).unwrap().as_str().unwrap().into());
                 models.set(edit.models.iter().map(|m|m.id.clone()).collect::<Vec<_>>().join("\n"));endpoint.set(edit.endpoint.clone().unwrap_or_default());let limits=edit.models.iter().map(|m|m.context_limit).collect::<BTreeSet<_>>();context_limit.set(if limits.len()==1{limits.first().copied().flatten().map(|value|value.to_string()).unwrap_or_default()}else{String::new()});key.set(String::new());streaming.set(edit.models.iter().any(|m|m.capabilities.contains("stream")));
             }>"编辑"</button><button class="button" on:click=move |_|{
                 if let Some(model)=test.models.first(){let model=ModelRef{provider_id:test.id.clone(),model:model.id.clone()};test_result.set("正在检查基本文本调用…".into());spawn_local(async move{match api::rpc::<Value>(Command::TestModel{model}).await{Ok(result)=>test_result.set(format!("{} · 实际模型 {} · {} ms",result["text"].as_str().unwrap_or(""),result["actual_model"].as_str().unwrap_or("服务未披露"),result["duration_ms"])),Err(e)=>test_result.set(e)}});}
-            }>"测试连接"</button><button class="button quiet" on:click=move |_|{
-                let id=provider_id.clone();spawn_local(async move{match api::rpc::<Vec<String>>(Command::DiscoverModels{provider_id:id}).await{Ok(list)=>test_result.set(format!("可用模型：{}",list.join("、"))),Err(e)=>test_result.set(e)}});
-            }>"读取模型列表"</button></div></div>}
+            }>"测试连接"</button><button class="button quiet" disabled=move||syncing.get() on:click=move |_|{
+                syncing.set(true);test_result.set("正在从服务同步模型列表…".into());let id=provider_id.clone();
+                spawn_local(async move{
+                    match api::rpc::<Value>(Command::SyncModels{provider_id:id}).await{
+                        Ok(value)=>{let count=value["count"].as_u64().unwrap_or(0);let _=test_result.try_set(format!("已同步 {} 个模型",count));if let Some(settings)=value.get("settings"){if let Ok(fresh)=serde_json::from_value::<Settings>(settings.clone()){if fresh.revision>=ui.settings.get_untracked().revision{ui.settings.set(fresh);}}}}
+                        Err(e)=>{let _=test_result.try_set(e);},
+                    }
+                    let _=syncing.try_set(false);
+                });
+            }>{move||if syncing.get(){"同步中…"}else{"同步模型列表"}}</button></div></div>}
         }/>
     </Show><Show when=move||!test_result.get().is_empty()><div class="alert mt-16" role="status">{move||test_result.get()}</div></Show>
     </div></section>
@@ -158,7 +200,9 @@ fn Providers() -> impl IntoView {
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);
         spawn_local(async move{
             let result=async{
-                let mut settings=ui.settings.get_untracked();let id=editing.get_untracked().unwrap_or_else(new_id);
+                let mut settings=ui.settings.get_untracked();
+                if editing.get_untracked().is_some() && editing_revision.get_untracked()!=Some(settings.revision){return Err("配置已更新，请重新点击编辑后再保存".to_owned());}
+                let id=editing.get_untracked().unwrap_or_else(new_id);
                 let existing=settings.providers.iter().find(|p|p.id==id).cloned();
                 let mut credential_ref=existing.as_ref().and_then(|p|p.credential_ref.clone());
                 if !key.get_untracked().is_empty(){let reference=format!("provider-{id}");let _:Value=api::rpc(Command::SaveSecret{reference:reference.clone(),secret:key.get_untracked()}).await?;credential_ref=Some(reference);}
@@ -175,7 +219,7 @@ fn Providers() -> impl IntoView {
                     auth_header:existing.as_ref().and_then(|p|p.auth_header.clone()),extra_headers:existing.as_ref().map(|p|p.extra_headers.clone()).unwrap_or_default(),secret_headers:existing.as_ref().map(|p|p.secret_headers.clone()).unwrap_or_default(),models:definitions.clone(),models_endpoint:existing.as_ref().and_then(|p|p.models_endpoint.clone()),anthropic_version:Some("2023-06-01".into())};
                 settings.providers.retain(|p|p.id!=id);settings.providers.push(provider);
                 if settings.routes.is_empty(){settings.routes.push(ModelRoute{id:new_id(),revision:settings.revision,project_id:None,stage:None,role:None,primary:ModelRef{provider_id:id.clone(),model:definitions[0].id.clone()},fallbacks:vec![],required_capabilities:BTreeSet::from(["text".into()]),system_prompt:String::new(),parameters:BTreeMap::new()});}
-                persist(ui,settings).await?;editing.set(Some(id));key.set(String::new());Ok::<_,String>(())
+                persist(ui,settings).await?;editing.set(Some(id));editing_revision.set(Some(ui.settings.get_untracked().revision));key.set(String::new());Ok::<_,String>(())
             }.await;
             if let Err(e)=result{ui.error.set(e);}busy.set(false);
         });
@@ -268,9 +312,15 @@ fn WorkspaceSettings() -> impl IntoView {
             .backup_directory
             .unwrap_or_default(),
     );
+    let proxy_enabled = RwSignal::new(ui.settings.get_untracked().proxy.enabled);
+    let proxy_host = RwSignal::new(ui.settings.get_untracked().proxy.host);
+    let proxy_port = RwSignal::new(ui.settings.get_untracked().proxy.port.to_string());
+    let proxy_result = RwSignal::new(String::new());
     view! {<form class="panel" on:submit=move|event|{event.prevent_default();spawn_local(async move{let result=async{
-        let mut settings=ui.settings.get_untracked();settings.max_active_projects=max_projects.get_untracked().parse().map_err(|_|"项目并发必须为正整数".to_owned())?;settings.max_model_requests=max_models.get_untracked().parse().map_err(|_|"模型并发必须为正整数".to_owned())?;settings.max_remote_jobs=max_jobs.get_untracked().parse().map_err(|_|"作业并发必须为正整数".to_owned())?;settings.theme=theme.get_untracked();settings.backup_directory=if backup.get_untracked().is_empty(){None}else{Some(backup.get_untracked())};persist(ui,settings).await
+        let mut settings=ui.settings.get_untracked();settings.max_active_projects=max_projects.get_untracked().parse().map_err(|_|"项目并发必须为正整数".to_owned())?;settings.max_model_requests=max_models.get_untracked().parse().map_err(|_|"模型并发必须为正整数".to_owned())?;settings.max_remote_jobs=max_jobs.get_untracked().parse().map_err(|_|"作业并发必须为正整数".to_owned())?;settings.theme=theme.get_untracked();settings.backup_directory=if backup.get_untracked().is_empty(){None}else{Some(backup.get_untracked())};settings.proxy=ProxyConfig{enabled:proxy_enabled.get_untracked(),host:proxy_host.get_untracked(),port:proxy_port.get_untracked().trim().parse().map_err(|_|"代理端口必须是 1—65535 的整数".to_owned())?};persist(ui,settings).await
     }.await;if let Err(e)=result{ui.error.set(e);}});}>
         <div class="panel-top"><h2>"工作区设置"</h2><Icon name="settings"/></div><div class="panel-body"><p class="muted">"并发数控制同时进行的任务。科研运行按证据与完成条件推进，不设累计用量预算。"</p><div class="form-grid"><div class="field"><label for="max-projects">"同时运行的项目"</label><input id="max-projects" type="number" min="1" required prop:value=move||max_projects.get() on:input=move|e|max_projects.set(event_target_value(&e))/></div><div class="field"><label for="max-models">"同时调用的模型"</label><input id="max-models" type="number" min="1" required prop:value=move||max_models.get() on:input=move|e|max_models.set(event_target_value(&e))/></div><div class="field"><label for="max-jobs">"同时运行的远程作业"</label><input id="max-jobs" type="number" min="1" required prop:value=move||max_jobs.get() on:input=move|e|max_jobs.set(event_target_value(&e))/></div><div class="field"><label for="theme-choice">"显示主题"</label><select id="theme-choice" prop:value=move||theme.get() on:change=move|e|theme.set(event_target_value(&e))><option value="light">"浅色"</option><option value="dark">"深色"</option><option value="system">"跟随系统"</option></select></div></div>
-        <div class="field"><label for="backup-directory">"备份目录"</label><input id="backup-directory" prop:value=move||backup.get() on:input=move|e|backup.set(event_target_value(&e)) placeholder="留空使用默认本地备份目录"/></div><p class="small muted mt-16">{move||ui.workspace.get().map(|w|format!("研究数据目录：{}",w.data_directory)).unwrap_or_default()}</p><button class="button primary mt-16">"保存工作区设置"</button></div></form>}
+        <div class="field"><label for="backup-directory">"备份目录"</label><input id="backup-directory" prop:value=move||backup.get() on:input=move|e|backup.set(event_target_value(&e)) placeholder="留空使用默认本地备份目录"/></div>
+        <section class="mt-16"><h3>"网络代理"</h3><p class="small muted">"模型、文献与判断服务的外发请求经此 HTTP 代理（例如本机 Clash 的 127.0.0.1:7890）。保存后即时生效。"</p><div class="form-grid mt-16"><div class="field"><label for="proxy-enabled"><input id="proxy-enabled" type="checkbox" prop:checked=move||proxy_enabled.get() on:change=move|e|proxy_enabled.set(event_target_checked(&e))/>"启用代理"</label></div><div class="field"><label for="proxy-host">"代理主机"</label><input id="proxy-host" prop:value=move||proxy_host.get() on:input=move|e|proxy_host.set(event_target_value(&e)) placeholder="127.0.0.1"/></div><div class="field"><label for="proxy-port">"端口"</label><input id="proxy-port" type="number" min="1" max="65535" prop:value=move||proxy_port.get() on:input=move|e|proxy_port.set(event_target_value(&e)) placeholder="7890"/></div><div class="field"><span class="button-row"><button class="button" type="button" disabled=move||!proxy_enabled.get() on:click=move|_|{let host=proxy_host.get_untracked();let port=proxy_port.get_untracked();let port_value:u16=match port.trim().parse(){Ok(value)=>value,Err(_)=>{proxy_result.set("端口必须是 1—65535 的整数".into());return;}};proxy_result.set("正在测试代理…".into());spawn_local(async move{match api::rpc::<Value>(Command::ProxyTest{host,port:port_value}).await{Ok(value)=>{let text=format!("代理可用 · HTTP {} · {} ms",value["status"],value["elapsed_ms"]);proxy_result.set(text);},Err(error)=>proxy_result.set(format!("代理不可用：{error}")),}});}>"测试代理"</button></span><span class="small muted mono">{move||proxy_result.get()}</span></div></div></section>
+        <p class="small muted mt-16">{move||ui.workspace.get().map(|w|format!("研究数据目录：{}",w.data_directory)).unwrap_or_default()}</p><button class="button primary mt-16">"保存工作区设置"</button></div></form>}
 }

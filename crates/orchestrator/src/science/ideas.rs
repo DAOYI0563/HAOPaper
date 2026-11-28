@@ -1,7 +1,7 @@
 use super::*;
 use serde::Deserialize;
 
-const IDEA_CONTRACT: &str = "候选字段：title、research_question、real_world_problem、importance、challenged_assumption、new_mechanism、mathematical_core、expected_theoretical_contribution、expected_engineering_contribution、why_now、novelty_hypothesis、falsifier、minimum_pilot、simulation_plan、failure_value 为字符串；hardware_plan 为字符串或 null；risks 为字符串数组；closest_prior_work 和 evidence_refs 为 {id,revision} 引用数组。必须有具体可证伪预测，不能只替换模型、扩大参数或换数据集。未知近邻工作可暂为空，后续联网核查。";
+const IDEA_CONTRACT: &str = "候选字段：title、research_question、real_world_problem、importance、challenged_assumption、new_mechanism、mathematical_core、expected_theoretical_contribution、expected_engineering_contribution、why_now、novelty_hypothesis、falsifier、minimum_pilot、simulation_plan、failure_value 为字符串；hardware_plan 为字符串或 null；risks 为字符串数组；closest_prior_work、limitation_refs 和 evidence_refs 为 {id,revision} 引用数组。limitation_refs 应指向输入中实际列出的研究瓶颈，不能虚构；旧项目没有瓶颈记录时可为空。必须有具体可证伪预测，不能只替换模型、扩大参数或换数据集。未知近邻工作可暂为空，后续联网核查。";
 
 impl Engine {
     pub(super) async fn idea_stage(
@@ -10,9 +10,12 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let batches =
-            self.store
-                .stage_records(&task.project_id, "idea_batch", task.research_revision)?;
+        let batches = self.store.stage_records_for_branch(
+            &task.project_id,
+            "idea_batch",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let focuses = [
             "挑战现有假设",
             "新数学关系或机制",
@@ -38,9 +41,12 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
         }
-        let raw =
-            self.store
-                .stage_records(&task.project_id, "candidate_raw", task.research_revision)?;
+        let raw = self.store.stage_records_for_branch(
+            &task.project_id,
+            "candidate_raw",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         if raw.is_empty() {
             bail!("本批没有形成可核查候选，需要补充问题或证据；不能把空输出当作候选全部被否定");
         }
@@ -119,8 +125,33 @@ impl Engine {
             ideas: Vec<CandidateIdea>,
             gaps: Vec<String>,
         }
-        let reply:ScienceReply<Ideas>=self.science_json(task,attempt,Some("proposer"),&format!("围绕指定机制视角探索约 6 个原始候选。整个首批以 20—30 个原始候选、至少 10 个不同机制为探索目标；质量不足时据实少留。输出 {{\"ideas\":[候选对象],\"gaps\":[字符串]}}。{IDEA_CONTRACT}"),
-            json!({"focus":task.input["focus"],"context":self.science_context(task,&["research_context","problem_map","research_landscape"] )?}),&BTreeSet::new(),usage).await?;
+        let limitations = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "research_limitation",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .into_iter()
+            .filter(|record| {
+                record.applicability == Applicability::Current
+                    && self
+                        .store
+                        .validate_evidence_usage(&task.project_id, &[reference(record)])
+                        .is_ok()
+            })
+            .collect::<Vec<_>>();
+        let reply:ScienceReply<Ideas>=self.science_json_checked(task,attempt,Some("proposer"),&format!("围绕指定机制视角探索约 6 个原始候选。整个首批以 20—30 个原始候选、至少 10 个不同机制为探索目标；质量不足时据实少留。输出 {{\"ideas\":[候选对象],\"gaps\":[字符串]}}。{IDEA_CONTRACT}"),
+            json!({"focus":task.input["focus"],"context":self.science_context(task,&["research_context","problem_map","research_landscape","research_limitation"] )?}),&BTreeSet::new(),usage,|value:&Ideas| {
+                for idea in &value.ideas {
+                    idea.validate()?;
+                    if !limitations.is_empty() && (idea.limitation_refs.is_empty() || idea.limitation_refs.iter().any(|r| !limitations.iter().any(|item| reference(item) == *r))) {
+                        bail!("候选必须关联本次输入中的实际瓶颈记录");
+                    }
+                }
+                Ok(())
+            }).await?;
         let mut records = vec![];
         for idea in reply.value.ideas {
             idea.validate()?;
@@ -156,12 +187,18 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let ideas =
-            self.store
-                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
-        let searches =
-            self.store
-                .stage_records(&task.project_id, "idea_search", task.research_revision)?;
+        let ideas = self.store.stage_records_for_branch(
+            &task.project_id,
+            "candidate_idea",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let searches = self.store.stage_records_for_branch(
+            &task.project_id,
+            "idea_search",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let children = ideas
             .iter()
             .filter(|idea| {
@@ -271,7 +308,11 @@ impl Engine {
         if sources.is_empty() {
             sources = vec!["crossref".into(), "arxiv".into()];
         }
-        let search = haopaper_literature::search::PaperSearchService::new(settings.services, keys)?;
+        let search = haopaper_literature::search::PaperSearchService::new_with_proxy(
+            settings.services,
+            keys,
+            settings.proxy.url().as_deref(),
+        )?;
         let mut trace_map = self
             .store
             .latest_attempt_records(&task.project_id, &attempt.id, "search_trace")?
@@ -378,12 +419,18 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let ideas =
-            self.store
-                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
-        let reviews =
-            self.store
-                .stage_records(&task.project_id, "novelty_review", task.research_revision)?;
+        let ideas = self.store.stage_records_for_branch(
+            &task.project_id,
+            "candidate_idea",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let reviews = self.store.stage_records_for_branch(
+            &task.project_id,
+            "novelty_review",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let children = ideas
             .iter()
             .filter(|idea| {
@@ -410,11 +457,13 @@ impl Engine {
             .filter(|r| r.body["status"] == "rejected")
             .count();
         if !reviews.is_empty() && rejected == ideas.len() {
-            self.store.set_outcome(
-                &task.run_id,
-                "no_viable_direction",
-                "所有候选均被具体文献核查证据否定",
-            )?;
+            if task.branch_id.is_none() {
+                self.store.set_outcome(
+                    &task.run_id,
+                    "no_viable_direction",
+                    "所有候选均被具体文献核查证据否定",
+                )?;
+            }
             return self.finish_science_stage(
                 task,
                 attempt,
@@ -448,8 +497,14 @@ impl Engine {
         let idea = self.store.record(&task.project_id, &idea_ref)?;
         let search = self
             .store
-            .stage_records(&task.project_id, "idea_search", task.research_revision)?
+            .stage_records_for_branch(
+                &task.project_id,
+                "idea_search",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
             .into_iter()
+            .rev()
             .find(|r| r.body["idea_ref"] == json!(idea_ref))
             .context("候选尚无联网检索结果")?;
         let work_refs: Vec<ObjectRef> = serde_json::from_value(search.body["work_refs"].clone())?;
@@ -467,7 +522,7 @@ impl Engine {
             .iter()
             .map(|r| self.store.latest_record(&task.project_id, &r.id))
             .collect::<Result<Vec<_>>>()?;
-        let source_states=self.store.stage_records(&task.project_id,"prior_work_reading",task.research_revision)?.into_iter()
+        let source_states=self.store.stage_records_for_branch(&task.project_id, "prior_work_reading", task.research_revision, task.branch_id.as_deref())?.into_iter()
             .filter(|r|works.iter().any(|w|r.body["work_ref"]["id"]==w.id))
             .map(|r|json!({"title":works.iter().find(|w|r.body["work_ref"]["id"]==w.id).map(|w|w.title.clone()),"state":r.body["state"],"reason":r.body["reason"],"issues":r.body["issues"]})).collect::<Vec<_>>();
         let search_input = json!({"queries":search.body["queries"],"successful_requests":search.body["successful_requests"],"scope":search.body["scope"],"search_refs":search.body["search_refs"]});
@@ -566,21 +621,31 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let ideas =
-            self.store
-                .stage_records(&task.project_id, "candidate_idea", task.research_revision)?;
-        let novelty =
-            self.store
-                .stage_records(&task.project_id, "novelty_review", task.research_revision)?;
-        let all_sessions =
-            self.store
-                .stage_records(&task.project_id, "debate", task.research_revision)?;
+        let ideas = self.store.stage_records_for_branch(
+            &task.project_id,
+            "candidate_idea",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let novelty = self.store.stage_records_for_branch(
+            &task.project_id,
+            "novelty_review",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let all_sessions = self.store.stage_records_for_branch(
+            &task.project_id,
+            "debate",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let scope_rejected = self
             .store
-            .stage_records(
+            .stage_records_for_branch(
                 &task.project_id,
                 "scope_change_decision",
                 task.research_revision,
+                task.branch_id.as_deref(),
             )?
             .iter()
             .any(|record| record.body["decision"] == "rejected");
@@ -650,11 +715,13 @@ impl Engine {
                     || s.body["judgment"]["verdict"] == "overlap_found"
             })
         {
-            self.store.set_outcome(
-                &task.run_id,
-                "no_viable_direction",
-                "合格进入辩论的候选均被正式裁决否定",
-            )?;
+            if task.branch_id.is_none() {
+                self.store.set_outcome(
+                    &task.run_id,
+                    "no_viable_direction",
+                    "合格进入辩论的候选均被正式裁决否定",
+                )?;
+            }
             return self.finish_science_stage(
                 task,
                 attempt,
@@ -705,6 +772,7 @@ impl Engine {
                 "evidence_chunk",
                 "research_landscape",
                 "problem_map",
+                "research_limitation",
                 "candidate_idea",
             ]
             .map(Into::into),
@@ -750,7 +818,12 @@ impl Engine {
         }
         let novelty = self
             .store
-            .stage_records(&task.project_id, "novelty_review", task.research_revision)?
+            .stage_records_for_branch(
+                &task.project_id,
+                "novelty_review",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
             .into_iter()
             .find(|r| r.body["idea_ref"] == json!(idea_ref))
             .context("没有当前候选版本的新颖性核查")?;
@@ -863,9 +936,12 @@ impl Engine {
             rationale: String,
             evidence_refs: Vec<ObjectRef>,
         }
-        let sessions =
-            self.store
-                .stage_records(&task.project_id, "debate", task.research_revision)?;
+        let sessions = self.store.stage_records_for_branch(
+            &task.project_id,
+            "debate",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let mut eligible = BTreeSet::new();
         for record in &sessions {
             let session: DebateSession = serde_json::from_value(record.body.clone())?;
@@ -916,6 +992,92 @@ impl Engine {
             gate,
             &reply.identity,
             usage,
+        )
+    }
+
+    pub(super) async fn evolve_candidate_pilot(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let branch_id = task.branch_id.as_deref().context("候选演化缺少分支")?;
+        let branch = self.store.branch(&task.project_id, branch_id)?;
+        let pilot = branch.pilot.context("当前分支不是候选试验")?;
+        let previous = self.store.record(&task.project_id, &pilot.candidate_ref)?;
+        let previous_idea: CandidateIdea = serde_json::from_value(previous.body["idea"].clone())?;
+        let feedback_ref: ObjectRef = serde_json::from_value(task.input["feedback_ref"].clone())?;
+        let feedback = self.store.record(&task.project_id, &feedback_ref)?;
+        if feedback.branch_id.as_deref() != Some(branch_id)
+            || feedback.research_revision != task.research_revision
+            || feedback.applicability != Applicability::Current
+            || !matches!(
+                feedback.kind.as_str(),
+                "pilot_comparison" | "simulation_review" | "failure_report"
+            )
+        {
+            bail!("候选演化只能使用本分支当前适用的探索反馈");
+        }
+        self.store.validate_evidence_usage(
+            &task.project_id,
+            &[pilot.candidate_ref.clone(), feedback_ref.clone()],
+        )?;
+        let mut visible_feedback = feedback.body.clone();
+        if feedback.kind == "pilot_comparison" {
+            // The comparison is owned by this branch; its parent result remains in the
+            // immutable source graph, not a newly inherited branch input.
+            if let Some(body) = visible_feedback.as_object_mut() {
+                body.remove("candidate_result");
+                body.remove("baseline_result");
+            }
+        }
+        let reply: ScienceReply<CandidateIdea> = self.science_json_checked(
+            task, attempt, Some("proposer"),
+            &format!("根据给出的探索反馈提出一个后续可证伪候选。解释反馈怎样影响机制，保持用户目标和实验条件；失败回执只说明执行失败，不能当成机制已被反驳。探索比较只是描述性结果，不能宣称统计显著或最终验证。必须在 evidence_refs 中引用原候选和反馈记录；候选仍需重新检索新颖性。{IDEA_CONTRACT}"),
+            json!({"previous_idea":compact_record(&previous),"feedback":{"ref":feedback_ref,"kind":feedback.kind,"title":feedback.title,"body":visible_feedback},"context":self.science_context(task,&["research_context","research_limitation"])?}),
+            &BTreeSet::new(), usage,
+            |idea: &CandidateIdea| {
+                idea.validate()?;
+                if !idea.evidence_refs.contains(&pilot.candidate_ref) || !idea.evidence_refs.contains(&feedback_ref) {
+                    bail!("后续候选必须同时引用原候选和实际反馈");
+                }
+                if !previous_idea.limitation_refs.is_empty() && idea.limitation_refs.is_empty() {
+                    bail!("后续候选必须保留或明确选择其针对的研究瓶颈");
+                }
+                for reference in &idea.limitation_refs {
+                    if self.store.record(&task.project_id, reference)?.kind != "research_limitation" {
+                        bail!("后续候选的瓶颈引用必须指向实际瓶颈记录");
+                    }
+                }
+                if idea.new_mechanism.trim() == previous_idea.new_mechanism.trim()
+                    && idea.challenged_assumption.trim() == previous_idea.challenged_assumption.trim()
+                    && idea.mathematical_core.trim() == previous_idea.mathematical_core.trim() {
+                    bail!("后续候选没有说明假设、机制或数学核心的变化");
+                }
+                Ok(())
+            },
+        ).await?;
+        let mut refs = self.validate_model_refs(task, &reply.value)?;
+        refs.extend([
+            pilot.candidate_ref.clone(),
+            feedback_ref.clone(),
+            reply.trace,
+        ]);
+        refs.sort();
+        refs.dedup();
+        let record = self.science_record(task, attempt, "candidate_idea", &reply.value.title,
+            json!({"idea":reply.value,"origin":"pilot_evolution","parent_candidate_ref":pilot.candidate_ref,
+                "feedback_ref":feedback_ref,"novelty_status":"unverified"}),
+            EvidenceKind::Hypothesis, refs)?;
+        let result_ref = reference(&record);
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"candidate_ref":result_ref,"novelty_status":"unverified"}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
         )
     }
 }

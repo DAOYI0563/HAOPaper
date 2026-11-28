@@ -45,13 +45,137 @@ pub fn audit(archive: &ResearchArchive) -> IntegrityReport {
     check_artifacts(&artifacts, &mut report);
     check_theory(&records, &known, archive.run.stage, &mut report);
     check_simulations(&records, &known, &attempts, &mut report);
+    check_deterministic_experiment_reviews(&records, &mut report);
     check_prior_work(&records, &mut report);
     check_evidence(&records, &mut report);
+    check_manual_evidence_dependencies(archive, &records, &mut report);
     check_packages(&records, &mut report);
     check_artifact_records(&records, &mut report);
     check_branches(archive, &known, &mut report);
     check_secrets(&records, &mut report);
     report.finish()
+}
+
+/// Stored facts and superseded conclusions remain auditable history. Only the
+/// latest Current scientific conclusion in each branch can block this export.
+fn check_manual_evidence_dependencies(
+    archive: &ResearchArchive,
+    records: &BTreeMap<(String, u32), &Record>,
+    report: &mut IntegrityReport,
+) {
+    // Storage exports records in insertion order, so a later review is the
+    // authoritative manual decision for this exact evidence version.
+    let mut reviews = BTreeMap::<ObjectRef, &Record>::new();
+    let mut latest = BTreeMap::<(String, Option<String>), u32>::new();
+    for record in &archive.records {
+        latest
+            .entry((record.id.clone(), record.branch_id.clone()))
+            .and_modify(|revision| *revision = (*revision).max(record.revision))
+            .or_insert(record.revision);
+        if record.kind == "evidence_review" {
+            if let Ok(target) =
+                serde_json::from_value::<ObjectRef>(record.body["evidence_ref"].clone())
+            {
+                reviews.insert(target, record);
+            }
+        }
+    }
+    for conclusion in &archive.records {
+        if conclusion.applicability != haopaper_domain::Applicability::Current
+            || latest.get(&(conclusion.id.clone(), conclusion.branch_id.clone()))
+                != Some(&conclusion.revision)
+            || !matches!(
+                conclusion.kind.as_str(),
+                "theory_package" | "theory_review" | "novelty_review" | "research_context"
+            )
+        {
+            continue;
+        }
+        let mut pending = conclusion.source_refs.clone();
+        let mut visited = BTreeSet::new();
+        while let Some(source) = pending.pop() {
+            if !visited.insert(source.clone()) {
+                continue;
+            }
+            if let Some(review) = reviews.get(&source) {
+                if matches!(
+                    review.body["status"].as_str(),
+                    Some("conditions_missing" | "parse_error" | "rejected")
+                ) {
+                    push(
+                        report,
+                        "manual_evidence_review",
+                        Severity::Critical,
+                        format!(
+                            "当前科学结论 {} 依赖人工核查仍有问题的证据 {} revision {}",
+                            conclusion.id, source.id, source.revision
+                        ),
+                        vec![reference(conclusion), source.clone(), reference(review)],
+                        "修复证据并重新核查、重算依赖结论，或将该结论标为需要复核后再导出完整成果",
+                    );
+                }
+            }
+            if let Some(record) = records.get(&(source.id.clone(), source.revision)) {
+                pending.extend(record.source_refs.iter().cloned());
+            }
+        }
+    }
+}
+
+// Opt in through an explicit deterministic-review record. Older archives do
+// not acquire new requirements merely because they predate this review gate.
+fn check_deterministic_experiment_reviews(
+    records: &BTreeMap<(String, u32), &Record>,
+    report: &mut IntegrityReport,
+) {
+    for review in records
+        .values()
+        .filter(|record| record.kind == "simulation_review")
+    {
+        for source in &review.source_refs {
+            let Some(deterministic) = records.get(&(source.id.clone(), source.revision)) else {
+                continue;
+            };
+            if deterministic.kind != "deterministic_experiment_review" {
+                continue;
+            }
+            let gate = serde_json::from_value::<haopaper_domain::GateCheck>(
+                deterministic.body["gate"].clone(),
+            )
+            .ok();
+            let analysis = serde_json::from_value::<haopaper_domain::ExperimentAnalysis>(
+                deterministic.body["analysis"].clone(),
+            )
+            .ok();
+            let passed = gate.as_ref().is_some_and(|gate| gate.passed)
+                && analysis.as_ref().is_some_and(|analysis| {
+                    !analysis.experiments.is_empty()
+                        && !analysis
+                            .checks
+                            .iter()
+                            .chain(
+                                analysis
+                                    .experiments
+                                    .iter()
+                                    .flat_map(|experiment| experiment.checks.iter()),
+                            )
+                            .any(|check| check.blocking)
+                });
+            if !passed {
+                push(
+                    report,
+                    "deterministic_experiment_review",
+                    Severity::Critical,
+                    format!(
+                        "仿真复核 {} 引用了未通过或无法解析的确定性实验检查",
+                        review.id
+                    ),
+                    vec![reference(review), source.clone()],
+                    "补齐冻结实验、种子、分片与可比较指标后重新复核；模型结论不能覆盖完整性失败",
+                );
+            }
+        }
+    }
 }
 
 fn check_duplicates(archive: &ResearchArchive, report: &mut IntegrityReport) {
@@ -857,6 +981,124 @@ mod tests {
             "review_state": "reviewed",
             "review_ref": {"id": "review-1", "revision": 1}
         })
+    }
+
+    #[test]
+    fn current_conclusions_cannot_export_transitively_rejected_evidence() {
+        let evidence = record("evidence_claim", json!({"quote_located":true}));
+        let mut intermediate = record("comparison", json!({}));
+        let mut conclusion = record("research_context", json!({}));
+        intermediate.source_refs = vec![reference(&evidence), reference(&conclusion)];
+        conclusion.source_refs = vec![reference(&intermediate)];
+        let review = record(
+            "evidence_review",
+            json!({"evidence_ref":reference(&evidence),"status":"rejected","note":"Wrong source"}),
+        );
+        let archive = archive(
+            vec![evidence.clone(), intermediate, conclusion.clone(), review],
+            vec![],
+        );
+        let report = audit(&archive);
+        let findings = report
+            .findings
+            .iter()
+            .filter(|f| f.check == "manual_evidence_review")
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Severity::Critical);
+        assert!(findings[0].record_refs.contains(&reference(&conclusion)));
+        assert!(findings[0].record_refs.contains(&reference(&evidence)));
+    }
+
+    #[test]
+    fn manual_review_history_and_other_evidence_versions_do_not_block_export() {
+        let evidence = record("evidence_claim", json!({"quote_located":true}));
+        let issue = record(
+            "evidence_review",
+            json!({"evidence_ref":reference(&evidence),"status":"parse_error","note":"Bad text"}),
+        );
+        let mut historical = record("research_context", json!({}));
+        historical.source_refs = vec![reference(&evidence)];
+        let current = Record {
+            revision: 2,
+            source_refs: vec![],
+            ..historical.clone()
+        };
+        let pending = Record {
+            id: "pending-review".into(),
+            applicability: haopaper_domain::Applicability::NeedsReview,
+            ..historical.clone()
+        };
+        let second_evidence = Record {
+            revision: 2,
+            ..evidence.clone()
+        };
+        let mut theory_review = record("theory_review", json!({}));
+        theory_review.source_refs = vec![reference(&second_evidence)];
+        let mut frozen = archive(
+            vec![
+                evidence.clone(),
+                issue,
+                historical,
+                current,
+                pending,
+                second_evidence,
+                theory_review,
+            ],
+            vec![],
+        );
+        assert!(
+            !audit(&frozen)
+                .findings
+                .iter()
+                .any(|f| f.check == "manual_evidence_review")
+        );
+        let accurate = record_id(
+            "accurate-review",
+            "evidence_review",
+            json!({"evidence_ref":reference(&evidence),"status":"accurate","note":"Verified"}),
+        );
+        frozen.records.push(accurate);
+        let mut current_context = record_id("new-context", "research_context", json!({}));
+        current_context.source_refs = vec![reference(&evidence)];
+        frozen.records.push(current_context);
+        assert!(
+            !audit(&frozen)
+                .findings
+                .iter()
+                .any(|f| f.check == "manual_evidence_review")
+        );
+    }
+
+    #[test]
+    fn deterministic_review_failure_cannot_be_overridden_by_model_review() {
+        let deterministic = record(
+            "deterministic_experiment_review",
+            json!({
+                "gate":{"name":"statistics","passed":false,"reason":"missing seeds","evidence":[],"reviewer":"deterministic"},
+                "analysis":{"experiments":[],"checks":[]}
+            }),
+        );
+        let mut review = record("simulation_review", json!({"next_action":"complete"}));
+        review.source_refs.push(reference(&deterministic));
+        let records = [&deterministic, &review]
+            .into_iter()
+            .map(|record| ((record.id.clone(), record.revision), record))
+            .collect();
+        let mut report = IntegrityReport::new("p", "r", 1);
+        check_deterministic_experiment_reviews(&records, &mut report);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.check == "deterministic_experiment_review"
+                    && finding.severity == Severity::Critical)
+        );
+        let legacy = record("simulation_review", json!({"next_action":"complete"}));
+        let records = BTreeMap::from([((legacy.id.clone(), legacy.revision), &legacy)]);
+        let mut report = IntegrityReport::new("p", "r", 1);
+        check_deterministic_experiment_reviews(&records, &mut report);
+        assert!(report.findings.is_empty());
     }
 
     #[test]

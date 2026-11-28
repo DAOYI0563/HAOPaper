@@ -3,7 +3,7 @@ use haopaper_domain::{JudgmentProtocol, JudgmentProvider, request_url};
 use reqwest::{Client, RequestBuilder, header::HeaderName};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -34,13 +34,21 @@ pub struct StructuredJudgmentService {
 
 impl StructuredJudgmentService {
     pub fn new() -> Result<Self> {
+        Self::with_proxy(None)
+    }
+
+    /// 以指定 HTTP 代理重建客户端（`http://host:port`；None 表示直连）。
+    pub fn with_proxy(proxy_url: Option<&str>) -> Result<Self> {
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(120))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("HAOPaper/0.1 (structured judgment)");
+        if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
+            builder = builder.proxy(reqwest::Proxy::all(url)?);
+        }
         Ok(Self {
-            http: Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                .timeout(Duration::from_secs(120))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("HAOPaper/0.1 (structured judgment)")
-                .build()?,
+            http: builder.build()?,
         })
     }
 
@@ -274,6 +282,43 @@ impl StructuredJudgmentService {
             question_map.insert(id, question);
         }
         let mut request = json!({"model":provider.model,"state":state,"questions":question_map});
+        let mut gemini_keys = BTreeMap::new();
+        let body = if provider.protocol == JudgmentProtocol::GeminiDecisions {
+            // Gemini Decisions：共享输入用 Content 文本块（state 序列化），
+            // 问题键须匹配 [A-Za-z0-9_-]+（≤64 字符），noul criteria 换官方键名。
+            let mut mapped = serde_json::Map::new();
+            let mut used = BTreeSet::new();
+            let state_text = serde_json::to_string(&request["state"])?;
+            for (id, mut question) in request["questions"].as_object().cloned().unwrap_or_default() {
+                let mut key = sanitize_gemini_key(&id);
+                let mut suffix = 0u32;
+                while used.contains(&key) {
+                    suffix += 1;
+                    key = format!("{}_{suffix}", key.chars().take(60).collect::<String>());
+                }
+                used.insert(key.clone());
+                gemini_keys.insert(key.clone(), id);
+                if question["type"] == "noul" {
+                    if let Some(criteria) = question.get_mut("criteria").and_then(Value::as_object_mut)
+                    {
+                        if let Some(true_description) = criteria.remove("true") {
+                            criteria.insert("true_description".into(), true_description);
+                        }
+                        if let Some(false_description) = criteria.remove("false") {
+                            criteria.insert("false_description".into(), false_description);
+                        }
+                    }
+                }
+                mapped.insert(key, question);
+            }
+            json!({
+                "model": provider.model,
+                "input": [{"type":"text","text": state_text}],
+                "questions": mapped,
+            })
+        } else {
+            request.clone()
+        };
         match provider.protocol {
             JudgmentProtocol::VercelEvaluation if !provider.provider_options.is_empty() => {
                 request["providerOptions"] = serde_json::to_value(&provider.provider_options)?;
@@ -290,7 +335,7 @@ impl StructuredJudgmentService {
             _ => {}
         }
         let call = authenticate(
-            self.http.post(&endpoint).json(&request),
+            self.http.post(&endpoint).json(&body),
             provider,
             credential,
             secret_headers,
@@ -342,6 +387,13 @@ impl StructuredJudgmentService {
             .and_then(Value::as_object)
             .cloned()
             .context("判断响应缺少 answers 对象")?;
+        if provider.protocol == JudgmentProtocol::GeminiDecisions {
+            for (sanitized, original) in &gemini_keys {
+                if let Some(value) = answers.remove(sanitized) {
+                    answers.insert(original.clone(), value);
+                }
+            }
+        }
         if answers.len() != question_types.len() {
             bail!("判断响应的问题数量与请求不一致");
         }
@@ -406,10 +458,12 @@ impl StructuredJudgmentService {
                 input_tokens: usage["input_tokens"]
                     .as_u64()
                     .or_else(|| usage["inputTokens"].as_u64())
+                    .or_else(|| usage["total_input_tokens"].as_u64())
                     .unwrap_or(0),
                 output_tokens: usage["output_tokens"]
                     .as_u64()
                     .or_else(|| usage["outputTokens"].as_u64())
+                    .or_else(|| usage["total_output_tokens"].as_u64())
                     .unwrap_or(0),
             },
             duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
@@ -478,6 +532,10 @@ impl StructuredJudgmentService {
         credential: Option<&str>,
         secret_headers: &BTreeMap<String, String>,
     ) -> Result<Vec<String>> {
+        if provider.protocol == JudgmentProtocol::GeminiDecisions {
+            // Decisions API 仅支持 gemini-decision-1：离线返回固定列表。
+            return Ok(vec!["gemini-decision-1".to_string()]);
+        }
         let path = provider
             .models_endpoint
             .as_deref()
@@ -623,6 +681,24 @@ fn resolve_endpoint(base: &str, endpoint: &str) -> Result<String> {
     } else {
         Ok(request_url(base, endpoint)?)
     }
+}
+
+/// Gemini Decisions 问题键：`[A-Za-z0-9_-]+`，1–64 字符，字母开头。
+fn sanitize_gemini_key(id: &str) -> String {
+    let mut key: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if key.is_empty() || !key.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        key.insert(0, 'q');
+    }
+    key.chars().take(64).collect()
 }
 
 fn validate_probability(value: f64, label: &str) -> Result<()> {
@@ -828,6 +904,7 @@ mod tests {
             .route("/v1/systemone", post(response))
             .route("/v1/evaluate", post(response))
             .route("/api/alpha/decisions", post(response))
+            .route("/v1beta/decisions", post(response_gemini))
             .route("/v1/models", get(models))
             .route("/api/v1/models", get(models))
             .route("/limited/v1/laya/predict", post(limited));
@@ -835,6 +912,66 @@ mod tests {
         let address: SocketAddr = socket.local_addr().unwrap();
         let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         (format!("http://{address}/v1"), task)
+    }
+
+    async fn response_gemini(
+        headers: HeaderMap,
+        Json(request): Json<Value>,
+    ) -> Result<Json<Value>, StatusCode> {
+        if headers
+            .get("x-goog-api-key")
+            .and_then(|value| value.to_str().ok())
+            != Some("fixture-key")
+            || request["model"] != "gemini-decision-1"
+            || !request["input"].is_array()
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let questions = request["questions"].as_object().unwrap();
+        let mut answers = Map::new();
+        for (id, question) in questions {
+            let answer = match question["type"].as_str().unwrap() {
+                "noul" => {
+                    if let Some(criteria) = question.get("criteria") {
+                        // 官方键名校验：发送端必须已完成 true/false → *_description 重命名。
+                        if criteria.get("true_description").is_none()
+                            || criteria.get("false_description").is_none()
+                        {
+                            return Err(StatusCode::BAD_REQUEST);
+                        }
+                    }
+                    json!({"type":"noul","noul":0.7,"confidence":0.7})
+                }
+                "choice" => {
+                    let keys = question_criteria(question).unwrap();
+                    let probabilities = keys
+                        .iter()
+                        .enumerate()
+                        .map(|(index, key)| {
+                            (key.clone(), json!(if index == 0 { 1.0 } else { 0.0 }))
+                        })
+                        .collect::<Map<_, _>>();
+                    json!({"type":"choice","choice":keys[0],"probabilities":probabilities,"confidence":1.0})
+                }
+                "score" => {
+                    let levels = question["criteria"].as_array().unwrap();
+                    let probabilities = levels
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| {
+                            (index.to_string(), json!(if index == 0 { 1.0 } else { 0.0 }))
+                        })
+                        .collect::<Map<_, _>>();
+                    json!({"type":"score","score":0.0,"legend":levels.iter().enumerate().map(|(index,value)|(index.to_string(),value.clone())).collect::<Map<_,_>>(),"probabilities":probabilities,"confidence":1.0})
+                }
+                _ => json!({"type":"invalid"}),
+            };
+            answers.insert(id.clone(), answer);
+        }
+        Ok(Json(json!({
+            "answers": answers,
+            "usage": {"total_input_tokens": 12, "total_output_tokens": 0}
+        })))
     }
 
     #[tokio::test]
@@ -921,6 +1058,57 @@ mod tests {
         assert_eq!(result.request["questions"]["binary"]["type"], "noul");
         assert!(result.request["questions"]["binary"]["criteria"].is_object());
         assert_eq!(result.answers["binary"]["type"], "noul");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn gemini_decisions_uses_official_request_shape_and_remaps_keys() {
+        let (base, task) = fixture().await;
+        let root = base.trim_end_matches("/v1").to_owned();
+        let service = StructuredJudgmentService::new().unwrap();
+        let mut config = provider(root, "v1beta/decisions");
+        config.protocol = JudgmentProtocol::GeminiDecisions;
+        config.model = "gemini-decision-1".into();
+        config.auth_header = Some("x-goog-api-key".into());
+        let result = service
+            .evaluate(
+                &config,
+                Some("fixture-key"),
+                &BTreeMap::new(),
+                json!({"sample":"research"}),
+                BTreeMap::from([
+                    (
+                        "binary".into(),
+                        noul_question("Is a direct comparison described?"),
+                    ),
+                    (
+                        "category".into(),
+                        choice_question(
+                            "Which evidence category fits?",
+                            [("method", "Method"), ("result", "Result")],
+                        ),
+                    ),
+                    ("我的-问题".into(), score_question("Rate relevance.", ["low", "high"])),
+                ]),
+            )
+            .await
+            .unwrap();
+        assert!(result.endpoint.ends_with("/v1beta/decisions"));
+        // 官方请求形状：mock 只在 input 为 Content 数组且问题键被清洗时回 200；
+        // raw.answers 按清洗后的键返回，校验键名均匹配 [A-Za-z0-9_-]+。
+        let gemini_question = result.raw["answers"].as_object().unwrap();
+        assert!(gemini_question.keys().all(|key| {
+            key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }));
+        // request 镜像保留原始问题（noul criteria 仍是 true/false），答案按原键映射回来。
+        assert!(result.request["questions"]["binary"]["criteria"]["true"].is_string());
+        assert_eq!(result.answers["binary"]["type"], "noul");
+        assert_eq!(validate_noul(&result.answers["binary"]).unwrap(), 0.7);
+        assert_eq!(result.answers["category"]["type"], "choice");
+        assert_eq!(result.answers["我的-问题"]["type"], "score");
+        // usage 采用官方 total_input_tokens 键。
+        assert_eq!(result.usage.input_tokens, 12);
+        assert_eq!(result.usage.output_tokens, 0);
         task.abort();
     }
 

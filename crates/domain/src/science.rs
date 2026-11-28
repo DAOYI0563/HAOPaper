@@ -119,6 +119,9 @@ pub struct CandidateIdea {
     pub expected_engineering_contribution: String,
     pub why_now: String,
     pub closest_prior_work: Vec<ObjectRef>,
+    /// Exact problem/limitation records motivating this candidate, when available.
+    #[serde(default)]
+    pub limitation_refs: Vec<ObjectRef>,
     pub novelty_hypothesis: String,
     pub falsifier: String,
     pub minimum_pilot: String,

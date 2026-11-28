@@ -685,24 +685,18 @@ async fn policy_tool_gate() -> Result<Vec<CheckResult>> {
             reason: "security policy".into(),
         },
     )
-    .await?;
-    let blocked = dispatch(&engine, Command::SetupBrowser).await;
-    let text = blocked
-        .as_ref()
-        .err()
-        .map(|error| format!("{error:#}"))
-        .unwrap_or_default();
+    .await;
+    let active = engine.store.promoted_policy("tool_policy")?;
     Ok(vec![
         CheckResult {
-            name: "tool_policy_promoted".into(),
-            passed: promoted["status"] == "promoted",
-            detail: format!("{promoted}"),
+            name: "mock_tool_policy_promotion_blocked".into(),
+            passed: promoted.is_err(),
+            detail: format!("{promoted:?}"),
         },
         CheckResult {
-            name: "browser_blocked".into(),
-            passed: blocked.is_err()
-                && (text.contains("浏览器工具") || text.contains("tool_disabled")),
-            detail: text,
+            name: "unverified_tool_policy_not_applied".into(),
+            passed: active.is_none(),
+            detail: format!("{active:?}"),
         },
     ])
 }
@@ -778,6 +772,9 @@ fn branch_fixture(status: BranchStatus, reason: Option<&str>) -> ResearchBranch 
         held_out_ref: None,
         test_locked_at: Some("2026-01-01T00:00:00Z".into()),
         evidence_refs: vec![],
+        execution: None,
+        evaluation: None,
+        pilot: None,
         merge_reason: if status == BranchStatus::Merged {
             reason.map(Into::into)
         } else {
@@ -1047,7 +1044,7 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             reason: "baseline improvement".into(),
         },
     )
-    .await?;
+    .await;
     let second = dispatch(
         &engine,
         Command::CreatePolicyDraft {
@@ -1074,7 +1071,7 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             reason: "higher task success".into(),
         },
     )
-    .await?;
+    .await;
     let promoted_lookup = engine.store.promoted_policy("theory_prompt")?;
     let imported = dispatch(
         &engine,
@@ -1115,7 +1112,7 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             reason: "regression on citation validity".into(),
         },
     )
-    .await?;
+    .await;
     let policies = dispatch(&engine, Command::Policies).await?;
     let first_after = policies
         .as_array()
@@ -1136,26 +1133,74 @@ async fn policy_lifecycle() -> Result<Vec<CheckResult>> {
             detail: format!("{imported_eval}"),
         },
         CheckResult {
-            name: "promotion_supersedes".into(),
-            passed: promoted["status"] == "promoted"
-                && second_promoted["status"] == "promoted"
-                && first_after["status"] == "superseded",
-            detail: format!("first_after={first_after} second={second_promoted}"),
+            name: "mock_promotion_blocked".into(),
+            passed: promoted.is_err()
+                && second_promoted.is_err()
+                && first_after["status"] == "evaluated"
+                && first_after["metrics"]["verified_live"] == false,
+            detail: format!(
+                "first_after={first_after} first={promoted:?} second={second_promoted:?}"
+            ),
         },
         CheckResult {
-            name: "rollback_persisted".into(),
-            passed: rolled_back["status"] == "rolled_back"
-                && rolled_back["notes"] == "regression on citation validity",
-            detail: format!("{rolled_back}"),
+            name: "unpromoted_rollback_blocked".into(),
+            passed: rolled_back.is_err(),
+            detail: format!("{rolled_back:?}"),
         },
         CheckResult {
-            name: "promoted_policy_lookup".into(),
-            passed: promoted_lookup
-                .as_ref()
-                .is_some_and(|policy| policy.name == "v2"),
+            name: "mock_never_enters_promoted_lookup".into(),
+            passed: promoted_lookup.is_none(),
             detail: format!("{promoted_lookup:?}"),
         },
     ])
+}
+
+/// Mock evaluation data still traverses the production manifest/result validator.
+fn branch_result_fixture(
+    store: &Store,
+    project: &Project,
+    branch: Option<&str>,
+    value: f64,
+) -> Result<ObjectRef> {
+    let attempt = new_id();
+    let shard = new_id();
+    let manifest = new_id();
+    let owner = json!({"run_id":project.active_run_id,"instance_id":new_id(),"generation":1});
+    let reference = json!({"id":new_id(),"revision":1});
+    let frozen = json!({"contract_version":CONTRACT_VERSION,"id":manifest,"project_id":project.id,"run_id":project.active_run_id,"attempt_id":attempt,"research_revision":1,"theory_ref":reference,"experiment_ref":reference,"code_ref":reference,"git_commit":null,"purpose":"validation","proof_obligation_refs":[],"language":"python","target_id":"mock","runtime_profile_id":"mock","runtime_version":"3.12","executable":"python","uv_executable":null,"environment_directory":"mock","environment_setup_revision":1,"dependencies":[],"dependency_snapshot":"frozen mock fixture","required_toolboxes":[],"entrypoint":"main.py","test_entrypoint":"test.py","parameter_space":{},"seeds":[42],"baseline_implementations":[],"shards":[{"id":shard,"seed":42,"parameters":{"n":10},"experiment_id":"heldout","baseline":null}],"metrics":[{"name":"task_success","unit":"ratio","definition":"heldout task success","direction":"maximize"}],"cpu":1,"memory_mb":128,"gpu_devices":[],"expected_outputs":["result.json"],"operation_timeout_seconds":10,"heartbeat_seconds":1,"result_schema":1,"owner":owner});
+    let record = Record {
+        id: new_id(),
+        project_id: project.id.clone(),
+        run_id: Some(project.active_run_id.clone()),
+        branch_id: branch.map(str::to_owned),
+        revision: 1,
+        research_revision: 1,
+        kind: "simulation_shard".into(),
+        title: "Validated mock shard".into(),
+        body: json!({"manifest_id":manifest,"receipt":{"contract_version":CONTRACT_VERSION,"manifest_id":manifest,"run_id":project.active_run_id,"attempt_id":attempt,"shard_id":shard,"owner":owner,"backend":"mock","scheduler_id":null,"state":"succeeded","supervisor_pid":1,"process_pid":2,"process_start":"mock","boot_id":"mock","submitted_at":now(),"started_at":now(),"finished_at":now(),"heartbeat_at":now(),"exit_code":0,"elapsed_seconds":1.0,"error":null,"output_directory":"mock","artifacts":[]},"result":{"schema_version":1,"run_id":project.active_run_id,"attempt_id":attempt,"shard_id":shard,"seed":42,"parameters":{"n":10},"metrics":[{"name":"task_success","unit":"ratio","value":value,"standard_error":null,"sample_count":10,"method":"mean","conditions":{"split":"heldout"}}],"files":[],"notes":[]}}),
+        evidence_kind: EvidenceKind::Simulation,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: Some(attempt),
+        created_at: now(),
+    };
+    store.insert_record(&record)?;
+    let shard_ref = ObjectRef {
+        id: record.id.clone(),
+        revision: 1,
+    };
+    let summary = Record {
+        id: new_id(),
+        kind: "simulation_result".into(),
+        body: json!({"manifest":frozen,"shards":[shard_ref]}),
+        source_refs: vec![shard_ref],
+        ..record
+    };
+    store.insert_record(&summary)?;
+    Ok(ObjectRef {
+        id: summary.id,
+        revision: 1,
+    })
 }
 
 async fn branch_decisions() -> Result<Vec<CheckResult>> {
@@ -1279,6 +1324,30 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
         },
     )
     .await?;
+    let manual_rejected = engine
+        .store
+        .merge_branch(
+            &new_id(),
+            &project_id,
+            &second_id,
+            "manual metrics must not merge",
+        )
+        .is_err();
+    let project = engine.store.project(&project_id)?;
+    let held_out_ref = branch_result_fixture(&engine.store, &project, Some(&second_id), 0.9)?;
+    let trunk_ref = branch_result_fixture(&engine.store, &project, None, 0.8)?;
+    let binding = dispatch(
+        &engine,
+        Command::BindBranchEvaluation {
+            project_id: project_id.clone(),
+            branch_id: second_id.clone(),
+            metric: "task_success".into(),
+            held_out_ref,
+            trunk_ref,
+            merge_margin: 0.05,
+        },
+    )
+    .await?;
     let merge_request = dispatch(
         &engine,
         Command::RequestPivot {
@@ -1348,6 +1417,15 @@ async fn branch_decisions() -> Result<Vec<CheckResult>> {
                     .as_str()
                     .is_some_and(|reason| reason.contains("负结果：尾误差上升")),
             detail: format!("{pruned}"),
+        },
+        CheckResult {
+            name: "manual_metrics_rejected_and_results_bound".into(),
+            passed: manual_rejected
+                && binding["evaluation"]["direction"] == "maximize"
+                && binding["test_metric"] == 0.9
+                && binding["trunk_metric"] == 0.8
+                && merged["evaluation"].is_object(),
+            detail: format!("manual_rejected={manual_rejected} binding={binding}"),
         },
         CheckResult {
             name: "merge_keeps_reason".into(),
