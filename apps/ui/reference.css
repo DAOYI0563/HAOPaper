@@ -79,12 +79,17 @@
     --pill-radius: 999px;
     --float-radius: 16px;
 
-    /* Motion curves (critically-damped exponential deceleration, zero overshoot) */
+    /* Motion curves (critically-damped exponential deceleration + Magpie iOS-like nav glide) */
     --ease-out: cubic-bezier(.16, 1, .3, 1);
+    --ease-nav: cubic-bezier(.32, .72, 0, 1);
     --ease-enter: linear(
       0, 0.015 1.5%, 0.065 3.5%, 0.23 8%, 0.52 16%,
       0.77 26%, 0.91 38%, 0.97 52%, 0.994 70%, 1
     );
+
+    /* Resizable pane widths (persisted by motion.js) */
+    --side-w: 228px;
+    --chat-w: clamp(304px, 22vw, 372px);
 
     /* Offline-first CJK-calibrated system typography */
     --font: "Segoe UI Variable Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
@@ -302,10 +307,10 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-width: 196px;
     font-size: 15.5px;
     font-weight: 700;
     letter-spacing: -.018em;
+    flex: none;
   }
 
   .mark {
@@ -317,9 +322,33 @@
     color: var(--on-primary);
     background: var(--primary);
     box-shadow: var(--shadow-sm);
+    transition: transform .22s var(--ease-nav);
+  }
+
+  .brand:hover .mark {
+    transform: translateY(-1px);
   }
 
   .mark svg { width: 16px; height: 16px; }
+
+  .pane-icon .pane-fill {
+    fill: currentColor;
+    stroke: none;
+    opacity: 0;
+    transition: opacity .18s var(--ease-out);
+  }
+
+  .pane-toggle.active {
+    color: var(--shell-text);
+  }
+
+  .pane-toggle.active .pane-fill {
+    opacity: .34;
+  }
+
+  .nav-back {
+    color: var(--shell-text);
+  }
 
   .crumb {
     font-size: 12.5px;
@@ -401,27 +430,58 @@
     gap: 8px;
   }
 
-  /* ── App Shell & Recessed Sidebar Rail ── */
+  /* ── App Shell & Recessed Sidebar Rail (Magpie collapsible & resizable) ── */
   .shell {
     display: grid;
-    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-columns: var(--side-w) minmax(0, 1fr);
     min-height: 0;
+    transition: grid-template-columns .26s var(--ease-nav);
+  }
+
+  .app.side-collapsed .shell {
+    grid-template-columns: 0px minmax(0, 1fr);
   }
 
   .sidebar {
+    position: relative;
     background: var(--shell);
     border-right: 1px solid var(--shell-line);
     color: var(--shell-muted);
     display: flex;
     flex-direction: column;
     padding: 14px 10px 12px;
-    gap: 18px;
+    gap: 16px;
     overflow: auto;
     overscroll-behavior: contain;
     min-height: 0;
+    min-width: 0;
+    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out);
+  }
+
+  .app.side-collapsed .sidebar {
+    opacity: 0;
+    pointer-events: none;
+    border-right-color: transparent;
+    overflow: hidden;
+    padding-inline: 0;
+  }
+
+  .side-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+  }
+
+  .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .workspace-switch {
+    position: relative;
+    z-index: 1;
     padding: 9px 10px;
     display: flex;
     align-items: center;
@@ -467,11 +527,13 @@
   }
 
   .nav-label {
-    font: 600 10.5px var(--mono);
+    position: relative;
+    z-index: 1;
+    font: 600 11px var(--font);
     color: var(--faint);
-    letter-spacing: .1em;
+    letter-spacing: .04em;
     padding: 0 10px;
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
 
   .nav-list {
@@ -480,7 +542,23 @@
     gap: 2px;
   }
 
+  /* Spring-gliding active pill (motion.js / Magpie navTopGo) */
+  .nav-top-hl {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 10px;
+    right: 10px;
+    border-radius: var(--control-radius);
+    background: var(--tint);
+    border: 1px solid color-mix(in oklch, var(--primary) 22%, transparent);
+    pointer-events: none;
+    will-change: transform;
+  }
+
   .nav-item {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -493,7 +571,18 @@
     font-size: 13px;
     font-weight: 480;
     color: var(--shell-muted);
-    transition: background .16s var(--ease-out), color .16s var(--ease-out), border-color .16s var(--ease-out);
+    white-space: nowrap;
+    transition: background .16s var(--ease-out), color .18s var(--ease-out), border-color .16s var(--ease-out);
+  }
+
+  .sidebar .nav-item:active {
+    transform: none;
+  }
+
+  .nav-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .nav-item:hover:not(:disabled) {
@@ -504,7 +593,7 @@
 
   .nav-item svg {
     color: var(--faint);
-    transition: color .16s var(--ease-out);
+    transition: color .18s var(--ease-out);
   }
 
   .nav-item:hover svg {
@@ -518,30 +607,59 @@
     font-weight: 620;
   }
 
+  /* Hand active surface over to gliding .nav-top-hl once mounted */
+  .sidebar.hl-on .nav-item[aria-current="page"],
+  .sidebar.hl-on .nav-item[aria-current="page"]:hover {
+    background: transparent;
+    border-color: transparent;
+  }
+
   .nav-item[aria-current="page"] svg {
     color: var(--primary);
   }
 
   .nav-item .nav-count {
     margin-left: auto;
-    font: 11px var(--mono);
+    font: 10.5px var(--mono);
     color: var(--faint);
+    padding: 1px 6px;
+    border-radius: var(--pill-radius);
+    background: color-mix(in oklch, var(--shell-text) 6%, transparent);
+  }
+
+  /* Pointer-tracking sidebar torchlight (Magpie navlamp physics, ClearType-crisp on Windows) */
+  @supports (color: color-mix(in oklab, red, blue)) {
+    .navlamp .sidebar .nav-item:hover:not([aria-current="page"]) {
+      background: color-mix(in oklch, var(--shell-hover) 55%, transparent);
+      color: var(--shell-muted);
+    }
+    .sidebar .nav-item.lit:not([aria-current="page"]) {
+      background: radial-gradient(
+        148px 56px at var(--rx, 50%) 50%,
+        color-mix(in oklch, var(--primary) calc(var(--si) * 7%), var(--shell-hover) calc(var(--si) * 62%)),
+        color-mix(in oklch, var(--shell-hover) calc(var(--si) * 32%), transparent) 74%
+      );
+    }
+    .sidebar .nav-item > .nav-text.lit {
+      color: color-mix(in oklab, var(--shell-text) calc(var(--si) * 100%), var(--shell-muted));
+      transition: none;
+    }
+    .sidebar .nav-item > svg.icon.lit {
+      --lo: var(--faint);
+      --hi: var(--primary);
+      --hot: color-mix(in oklab, var(--hi) calc(var(--si) * 100%), var(--lo));
+      --far: color-mix(in oklab, var(--shell-text) calc(var(--si) * 45%), var(--lo));
+      color: color-mix(in oklab, var(--hot) calc(var(--iw) * 100%), var(--far));
+      transition: none;
+    }
   }
 
   .sidebar-bottom {
+    position: relative;
+    z-index: 1;
     margin-top: auto;
     border-top: 1px solid var(--shell-line);
-    padding-top: 12px;
-  }
-
-  .sidebar-bottom::before {
-    content: "WORKSPACE";
-    display: block;
-    font: 600 10.5px var(--mono);
-    letter-spacing: .1em;
-    color: var(--faint);
-    padding: 0 10px;
-    margin-bottom: 6px;
+    padding-top: 10px;
   }
 
   .connection-note {
@@ -553,7 +671,47 @@
     padding: 10px 10px 2px;
   }
 
-  .connection-note .dot { background: var(--live); }
+  .connection-note .dot { background: var(--faint); }
+  .connection-note .dot.active { background: var(--live); }
+
+  /* Draggable split-pane edges (Magpie sideDrag) */
+  .pane-edge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 7px;
+    z-index: 12;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .side-edge { right: -3px; }
+  .chat-edge { left: -3px; }
+
+  .pane-edge::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: var(--primary);
+    opacity: 0;
+    transition: opacity .16s var(--ease-out);
+  }
+
+  .pane-edge:hover::after,
+  body.pane-dragging .pane-edge:active::after {
+    opacity: .65;
+  }
+
+  body.pane-dragging .shell,
+  body.pane-dragging .main-layout,
+  body.pane-dragging .sidebar,
+  body.pane-dragging .chat {
+    transition: none !important;
+    user-select: none;
+  }
 
   /* Status dot + compositor-only pulse */
   .dot {
@@ -583,11 +741,20 @@
     70%, 100% { transform: scale(2.1); opacity: 0; }
   }
 
-  /* ── Main Content & Assistant Split ── */
+  /* ── Main Content & Assistant Split (Magpie collapsible & resizable) ── */
   .main-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(304px, 22vw, 372px);
+    grid-template-columns: minmax(0, 1fr) var(--chat-w);
     min-height: 0;
+    transition: grid-template-columns .26s var(--ease-nav);
+  }
+
+  .app.chat-collapsed .main-layout {
+    grid-template-columns: minmax(0, 1fr) 0px;
+  }
+
+  .page-stage {
+    min-width: 0;
   }
 
   .workspace-main {
@@ -1055,13 +1222,23 @@
 
   /* ── Right Persistent AI Research Assistant ── */
   .chat {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
     border-left: 1px solid var(--shell-line);
     background: var(--surface);
     container-type: inline-size;
     container-name: chat;
+    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out);
+  }
+
+  .app.chat-collapsed .chat {
+    opacity: 0;
+    pointer-events: none;
+    border-left-color: transparent;
+    overflow: hidden;
   }
 
   .chat-head {
@@ -1370,8 +1547,9 @@
     text-decoration: underline;
   }
 
-  /* ── Segmented Tabs ── */
+  /* ── Segmented Tabs (with Magpie sliding .tab-thumb) ── */
   .tabs {
+    position: relative;
     display: inline-flex;
     gap: 4px;
     flex-wrap: wrap;
@@ -1382,7 +1560,23 @@
     justify-self: start;
   }
 
+  .tabs > .tab-thumb {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 0;
+    border-radius: var(--control-radius);
+    background: var(--surface);
+    border: 1px solid color-mix(in oklch, var(--primary) 24%, var(--line));
+    box-shadow: var(--shadow-sm);
+    pointer-events: none;
+    will-change: transform, width;
+    transition: opacity .15s var(--ease-out);
+  }
+
   .tabs button {
+    position: relative;
+    z-index: 1;
     padding: 6px 13px;
     font-size: 12.5px;
     font-weight: 500;
@@ -1390,7 +1584,7 @@
     border-radius: var(--control-radius);
     background: transparent;
     color: var(--muted);
-    transition: background .16s var(--ease-out), color .16s var(--ease-out), border-color .16s var(--ease-out), box-shadow .16s var(--ease-out);
+    transition: background .16s var(--ease-out), color .18s var(--ease-out), border-color .16s var(--ease-out), box-shadow .16s var(--ease-out);
   }
 
   .tabs button:hover:not(:disabled) {
@@ -1405,6 +1599,13 @@
     border-color: color-mix(in oklch, var(--primary) 24%, var(--line));
     font-weight: 640;
     box-shadow: var(--shadow-sm);
+  }
+
+  .tabs.tabs-gliding > button:is([aria-pressed="true"], [aria-pressed=""]),
+  .tabs.tabs-gliding > button:is([aria-pressed="true"], [aria-pressed=""]):hover {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
   }
 
   /* ── Ideas, Formula, Prose, Files ── */
@@ -1606,17 +1807,31 @@
   .dialog-note { font-size: 11.5px !important; margin-top: 14px !important; }
   .command-input { width: 100%; margin-bottom: 12px; padding: 10px 14px; font-size: 14px; }
 
+  .command-section-label {
+    font: 600 11px var(--font);
+    color: var(--faint);
+    letter-spacing: .04em;
+    padding: 8px 11px 3px;
+  }
+
   .command-result {
     display: flex;
     gap: 10px;
     align-items: center;
     width: 100%;
     text-align: left;
-    padding: 10px 12px;
-    margin: 4px 0;
+    padding: 7px 11px;
+    margin: 1px 0;
     font-size: 13px;
     border-color: transparent;
     background: transparent;
+  }
+
+  .command-hint {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--faint);
+    background: var(--subtle);
   }
 
   .command-result:hover:not(:disabled) {
@@ -1685,56 +1900,56 @@
 }
 
 /* Always keep 6-phase pipeline bar at the top of Overview across all viewports */
-[data-page="overview"] .workspace-main > .view > .stage-strip { order: -1; }
+[data-page="overview"] .page-stage > .view > .stage-strip { order: -1; }
 
 /* ── Desktop Two-Voice Workspace Layout (>= 1400px) ── */
 @media (min-width: 1400px) {
-  .workspace-main > .view {
+  .page-stage > .view {
     grid-template-columns: minmax(0, 1fr) clamp(310px, 27%, 360px);
   }
-  .workspace-main > .view > * { grid-column: 1; }
-  .workspace-main > .view > .view,
-  .workspace-main > .view > .tabs,
-  .workspace-main > .view > :has(table),
-  .workspace-main > .view > .stage-strip,
-  .workspace-main > .view > .alert {
+  .page-stage > .view > * { grid-column: 1; }
+  .page-stage > .view > .view,
+  .page-stage > .view > .tabs,
+  .page-stage > .view > :has(table),
+  .page-stage > .view > .stage-strip,
+  .page-stage > .view > .alert {
     grid-column: 1 / -1;
   }
 
   /* Overview: pipeline on top, NextActions || Question side-by-side, 20-stage matrix full width */
-  [data-page="overview"] .workspace-main > .view > .stage-strip { grid-row: 1; order: 0; }
-  [data-page="overview"] .workspace-main > .view > :first-child { grid-row: 2; }
-  [data-page="overview"] .workspace-main > .view > .panel.question { grid-column: 2; grid-row: 2; }
-  [data-page="overview"] .workspace-main > .view > :has(.stage-board) { grid-column: 1 / -1; grid-row: 3; }
+  [data-page="overview"] .page-stage > .view > .stage-strip { grid-row: 1; order: 0; }
+  [data-page="overview"] .page-stage > .view > :first-child { grid-row: 2; }
+  [data-page="overview"] .page-stage > .view > .panel.question { grid-column: 2; grid-row: 2; }
+  [data-page="overview"] .page-stage > .view > :has(.stage-board) { grid-column: 1 / -1; grid-row: 3; }
   [data-page="overview"] .stage-board { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
   /* Branches */
-  [data-page="branches"] .workspace-main > .view > :nth-child(1) { grid-column: 1 / -1; }
-  [data-page="branches"] .workspace-main > .view > :nth-child(2) { grid-column: 2; grid-row: 2; }
-  [data-page="branches"] .workspace-main > .view > :nth-child(3) { grid-column: 1; grid-row: 2; }
-  [data-page="branches"] .workspace-main > .view > :nth-child(5) { grid-column: 2; }
+  [data-page="branches"] .page-stage > .view > :nth-child(1) { grid-column: 1 / -1; }
+  [data-page="branches"] .page-stage > .view > :nth-child(2) { grid-column: 2; grid-row: 2; }
+  [data-page="branches"] .page-stage > .view > :nth-child(3) { grid-column: 1; grid-row: 2; }
+  [data-page="branches"] .page-stage > .view > :nth-child(5) { grid-column: 2; }
 
   /* Policies */
-  [data-page="policies"] .workspace-main > .view > :nth-child(1) { grid-column: 1 / -1; }
-  [data-page="policies"] .workspace-main > .view > :nth-child(2) { grid-column: 2; grid-row: 2; }
-  [data-page="policies"] .workspace-main > .view > :nth-child(3) { grid-column: 1; grid-row: 2; }
+  [data-page="policies"] .page-stage > .view > :nth-child(1) { grid-column: 1 / -1; }
+  [data-page="policies"] .page-stage > .view > :nth-child(2) { grid-column: 2; grid-row: 2; }
+  [data-page="policies"] .page-stage > .view > :nth-child(3) { grid-column: 1; grid-row: 2; }
 
   /* Backups */
-  [data-page="backups"] .workspace-main > .view > :nth-child(1) { grid-column: 1 / -1; }
-  [data-page="backups"] .workspace-main > .view > :nth-child(3) { grid-column: 2; }
+  [data-page="backups"] .page-stage > .view > :nth-child(1) { grid-column: 1 / -1; }
+  [data-page="backups"] .page-stage > .view > :nth-child(3) { grid-column: 2; }
 
   /* Projects: toolbar full width, balanced equal 2-column project cards */
-  [data-page="projects"] .workspace-main > .view { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  [data-page="projects"] .workspace-main > .view > :first-child { grid-column: 1 / -1; }
-  [data-page="projects"] .workspace-main > .view > * { grid-column: auto; }
+  [data-page="projects"] .page-stage > .view { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-page="projects"] .page-stage > .view > :first-child { grid-column: 1 / -1; }
+  [data-page="projects"] .page-stage > .view > * { grid-column: auto; }
 
   /* Single-column full-measure pages (including Papers so search bar & table never leave side voids) */
-  [data-page="papers"] .workspace-main > .view,
-  [data-page="ideas"] .workspace-main > .view,
-  [data-page="theory"] .workspace-main > .view,
-  [data-page="simulation"] .workspace-main > .view,
-  [data-page="reports"] .workspace-main > .view,
-  [data-page="settings"] .workspace-main > .view {
+  [data-page="papers"] .page-stage > .view,
+  [data-page="ideas"] .page-stage > .view,
+  [data-page="theory"] .page-stage > .view,
+  [data-page="simulation"] .page-stage > .view,
+  [data-page="reports"] .page-stage > .view,
+  [data-page="settings"] .page-stage > .view {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1760,7 +1975,10 @@
 @media (max-width: 1060px) {
   .app { height: auto; min-height: 100dvh; grid-template-rows: 52px 1fr 30px; }
   .main-layout { grid-template-columns: minmax(0, 1fr); }
+  .app.chat-collapsed .main-layout { grid-template-columns: minmax(0, 1fr); }
+  .app.chat-collapsed .chat { display: none; }
   .chat { border-left: 0; border-top: 1px solid var(--shell-line); min-height: 520px; max-height: 700px; }
+  .pane-edge { display: none; }
   .workspace-main { overflow: visible; }
   .chat-body { min-height: 240px; }
   .sidebar { overflow: visible; }
@@ -1770,14 +1988,15 @@
 }
 
 @media (max-width: 700px) {
+  .desktop-only { display: none !important; }
   .topbar { padding: 0 12px; gap: 10px; }
   .brand { min-width: 0; font-size: 15px; }
   .mark { width: 26px; height: 26px; }
   .crumb, .preview-pill, .search-button, .footer .footer-detail { display: none; }
   .top-actions { margin-left: auto; }
   .mobile-menu { display: inline-grid; }
-  .shell { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: none; }
+  .shell, .app.side-collapsed .shell { grid-template-columns: minmax(0, 1fr); }
+  .sidebar, .app.side-collapsed .sidebar { display: none; opacity: 1; pointer-events: auto; padding: 14px 10px 12px; }
   .nav-open .sidebar {
     display: flex;
     position: fixed;

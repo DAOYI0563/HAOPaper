@@ -152,8 +152,15 @@ Derived from `GoogleChrome/modern-web-guidance-src` for Chromium / WebView2 Ever
 - **Auto-sizing form controls & IME safety**: `field-sizing: content` on chat/form textareas, global `accent-color: var(--primary)`, and `!ev.is_composing()` guards on Enter-to-submit inputs (`PaperRow`, `TagManager`, `Chat`).
 - **Rendering performance & preferences**: `content-visibility: auto; contain-intrinsic-size: auto 76px` on `.record-row`, `scrollbar-gutter: stable`, `@media (prefers-contrast: more)`, `@media (forced-colors: active)`, and `@media (prefers-reduced-motion: reduce)`.
 
-## Signature Components
+## Signature Components & Magpie-Inspired Motion
 
+- **Functional 3-Tier Navigation Rail (`.sidebar`)**: `研究流程` (6 core pipeline stages) → `探索与演化` (Branches / Policies) → pinned footer (`项目管理` with live count badge, `备份与历史`, `模型与服务` with `Ctrl+,` hint, and workspace status dot).
+- **Smooth Motion Engine (`apps/ui/js/motion.js`)**:
+  - **Spring-physics sidebar active pill (`.nav-top-hl`)**: critically damped SwiftUI-style spring (`response: 0.36, damping: 0.88`) that sets off on `pointerdown` and redirects mid-flight with preserved velocity.
+  - **Pointer-tracking sidebar torchlight (`.navlamp`)**: radial gradient illumination following pointer X along hovered labels & icons (auto-disabled on touch and `prefers-reduced-motion`).
+  - **Gliding segmented tab thumb (`.tabs > .tab-thumb`)**: Web Animations API glide (`240ms`, `cubic-bezier(.32, .72, 0, 1)`) across all `.tabs` bars.
+  - **Collapsible & draggable split panes (`.pane-toggle`, `.pane-edge`)**: topbar left/right pane toggles (`Ctrl+Shift+S` / `Ctrl+Shift+A`) + draggable edges persisted in `localStorage` (double-click to reset) + topbar `←` history back button.
+  - **Subtle view crossfade (`.page-stage`)**: 190ms opacity + 5px settle on page navigation without blocking interaction.
 - **Sticky Wayfinding Header (`.page-heading`)**: crisp opaque mineral ground header anchoring the live pill `.heading-cue`, page title, project subtitle, and run controls across scroll with zero bleed-through.
 - **6-Phase Pipeline Track (`.stage-strip`)**: continuous porcelain capsule strip with circular phase numbers, cobalt-tinted completed connectors, and emerald-highlighted active stage; stays ordered first (`order: -1`) even on narrow viewports.
 - **20-Tile Stage Matrix (`.stage-board`)**: tactile rounded tiles with status dot indicators (`done`, `now`, `cue`, `not_started`), 5 columns on wide Overview (`>= 1400px`), 4/2/1 responsive steps below.
