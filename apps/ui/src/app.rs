@@ -68,6 +68,7 @@ pub struct Ui {
     pub auto_sync_models: RwSignal<bool>,
     pub paper_meta: RwSignal<PaperMetaState>,
     pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
+    pub online_reader: RwSignal<Option<crate::paper_hub::OnlineReaderState>>,
 }
 
 impl Ui {
@@ -357,12 +358,14 @@ pub fn App() -> impl IntoView {
         ),
         paper_meta: RwSignal::new(PaperMetaState::default()),
         reader: RwSignal::new(None),
+        online_reader: RwSignal::new(None),
     };
     provide_context(ui);
     ui.refresh();
     let has_project = Memo::new(move |_| ui.project.get().is_some());
     let dialog_open = Memo::new(move |_| !ui.modal.get().is_empty() || ui.detail.get().is_some());
-    let reader_open = Memo::new(move |_| ui.reader.get().is_some());
+    let reader_open =
+        Memo::new(move |_| ui.reader.get().is_some() || ui.online_reader.get().is_some());
     let overlay_open = Memo::new(move |_| dialog_open.get() || reader_open.get());
     let dialog_prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
     let reader_prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
@@ -516,7 +519,9 @@ pub fn App() -> impl IntoView {
                 ui.toggle_chat();
             } else if event.key() == "Escape" {
                 // 仅关闭最上层浮层，避免一次按键清空多层状态
-                if ui.reader.get_untracked().is_some() {
+                if ui.online_reader.get_untracked().is_some() {
+                    ui.online_reader.set(None);
+                } else if ui.reader.get_untracked().is_some() {
                     ui.reader.set(None);
                 } else if ui.detail.get_untracked().is_some() {
                     ui.detail.set(None);
@@ -646,6 +651,7 @@ pub fn App() -> impl IntoView {
         <Show when=move||ui.reader.get().is_some()>
             {move||ui.reader.get().map(|r|view!{<crate::reader::PdfReader project_id=r.project_id artifact_id=r.artifact_id initial_page=r.page/>})}
         </Show>
+        <crate::paper_hub::OnlineReaderModal/>
     }
 }
 
@@ -1063,6 +1069,7 @@ pub fn task_status(s: TaskStatus) -> &'static str {
 #[component]
 fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let subtab = RwSignal::new("local");
     let parse_mode = RwSignal::new("compare".to_owned());
     let language = RwSignal::new("en".to_owned());
     Effect::new(move |_| {
@@ -1074,54 +1081,61 @@ fn Papers() -> impl IntoView {
     });
     view! {
         <div class="view">
-            <div class="button-row">
-                <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
-                <button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button>
-                <button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button>
+            <div class="tabs" role="group" aria-label="文献工作区切换">
+                <button type="button" aria-pressed=move||if subtab.get()=="local"{"true"}else{"false"} on:click=move |_|subtab.set("local")>"本地论文库"</button>
+                <button type="button" aria-pressed=move||if subtab.get()=="hub"{"true"}else{"false"} on:click=move |_|subtab.set("hub")>"搜论文 · 精读 · 下载"</button>
             </div>
-            <Show when=move||ui.pro_mode.get()>
-                <PaperSearch/>
-                <crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
-            </Show>
-            <section class="panel">
-                <div class="panel-top">
-                    <h2>"本地论文"</h2>
-                    <span class="small muted">"点击「阅读」即可批注与划词翻译"</span>
-                </div>
-                <Show when=move||ui.pro_mode.get() fallback=move||view!{
-                    <div class="panel-body">
-                        <details>
-                            <summary>"解析参数（按需调整精确解析模式与语言）"</summary>
-                            <div class="form-grid mt-12">
-                                <div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div>
-                                <div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div>
-                            </div>
-                        </details>
+            <Show when=move||subtab.get()=="hub" fallback=move||view!{
+                <div class="view">
+                    <div class="button-row">
+                        <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
+                        <button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button>
+                        <button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button>
+                        <button class="button quiet" on:click=move |_|subtab.set("hub")><Icon name="search"/>"去联网搜论文 / 在线精读"</button>
                     </div>
-                }>
-                    <div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div>
-                </Show>
-                <Show when=move||ui.project.get().is_some_and(|p|p.artifacts.iter().any(|a|a.kind=="source_pdf")) fallback=||view!{
-                    <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」或「导入文件夹」，导入后即可直接精读、划线、做笔记和翻译。"</p></div>
-                }>
-                    <div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
-                        <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
-                            view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
-                        }/>
-                    </tbody></table></div>
-                </Show>
-            </section>
-            <Show when=move||ui.pro_mode.get() fallback=||view!{
-                <details>
-                    <summary>"联网检索论文（Crossref / OpenAlex / arXiv 等）"</summary>
-                    <div class="mt-12"><PaperSearch/></div>
-                </details>
-                <details>
-                    <summary>"已保存的联网文献与解析证据"</summary>
-                    <div class="mt-12"><RecordsView kinds=vec![("prior_work","联网文献"),("canonical_document","解析结果"),("evidence_claim","证据摘录")]/></div>
-                </details>
+                    <Show when=move||ui.pro_mode.get()>
+                        <PaperSearch/>
+                        <crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
+                    </Show>
+                    <section class="panel">
+                        <div class="panel-top">
+                            <h2>"本地论文"</h2>
+                            <span class="small muted">"点击「阅读」即可批注与划词翻译"</span>
+                        </div>
+                        <Show when=move||ui.pro_mode.get() fallback=move||view!{
+                            <div class="panel-body">
+                                <details>
+                                    <summary>"解析参数（按需调整精确解析模式与语言）"</summary>
+                                    <div class="form-grid mt-12">
+                                        <div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div>
+                                        <div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div>
+                                    </div>
+                                </details>
+                            </div>
+                        }>
+                            <div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div>
+                        </Show>
+                        <Show when=move||ui.project.get().is_some_and(|p|p.artifacts.iter().any(|a|a.kind=="source_pdf")) fallback=||view!{
+                            <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」，或切到「搜论文 · 精读 · 下载」直接搜索并下载入库。"</p></div>
+                        }>
+                            <div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
+                                <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
+                                    view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
+                                }/>
+                            </tbody></table></div>
+                        </Show>
+                    </section>
+                    <Show when=move||ui.pro_mode.get() fallback=||view!{
+                        <details>
+                            <summary>"已保存的联网文献与解析证据"</summary>
+                            <div class="mt-12"><RecordsView kinds=vec![("prior_work","联网文献"),("canonical_document","解析结果"),("evidence_claim","证据摘录")]/></div>
+                        </details>
+                    }>
+                        <RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/>
+                    </Show>
+                </div>
             }>
-                <RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/>
+                <crate::paper_hub::PaperHub/>
             </Show>
         </div>
     }

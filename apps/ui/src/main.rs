@@ -8,6 +8,7 @@ mod chat_sources;
 mod compute_settings;
 mod evidence;
 mod experiments;
+mod paper_hub;
 mod policy_eval;
 mod reader;
 mod recovery_preflight;

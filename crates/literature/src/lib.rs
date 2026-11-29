@@ -1,4 +1,5 @@
 pub mod bibtex;
+pub mod hub;
 pub mod mineru;
 pub mod pdf;
 pub mod sciverse;

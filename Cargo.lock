@@ -2300,6 +2300,7 @@ dependencies = [
  "directories",
  "haopaper-compute",
  "haopaper-domain",
+ "haopaper-literature",
  "haopaper-orchestrator",
  "haopaper-storage",
  "open",

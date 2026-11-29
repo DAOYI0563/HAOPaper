@@ -7,6 +7,7 @@ default-run = "haopaper"
 [dependencies]
 haopaper-domain.workspace = true
 haopaper-storage.workspace = true
+haopaper-literature.workspace = true
 haopaper-orchestrator.workspace = true
 haopaper-compute.workspace = true
 serde.workspace = true

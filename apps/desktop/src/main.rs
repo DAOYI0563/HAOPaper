@@ -197,6 +197,9 @@ fn start(root: std::path::PathBuf, credential_directory: std::path::PathBuf) -> 
 }
 
 #[cfg(windows)]
+mod paper_hub;
+
+#[cfg(windows)]
 mod desktop {
     use super::*;
     use haopaper_domain::*;
@@ -435,7 +438,15 @@ mod desktop {
                 open_browser_bundle,
                 open_research_artifact,
                 open_export,
-                quit_application
+                quit_application,
+                crate::paper_hub::paper_hub_env,
+                crate::paper_hub::paper_hub_search,
+                crate::paper_hub::paper_hub_journal_metrics,
+                crate::paper_hub::paper_hub_relations,
+                crate::paper_hub::paper_hub_read_online,
+                crate::paper_hub::paper_hub_read_resource,
+                crate::paper_hub::paper_hub_download,
+                crate::paper_hub::paper_hub_open_url
             ])
             .setup(move |app| {
                 // Single-instance forwarding runs before opening the exclusive database lock.
