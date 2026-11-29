@@ -1,20 +1,20 @@
-/* HAOPaper · Component extensions: alerts, forms, record lists, stage matrix, actions, modal overlays.
-   Built in the same Alabaster & Cobalt Atelier language as reference.css. */
+/* HAOPaper · Component extensions in Jet-Age Airline Ticket Wallet language:
+   stamped alerts, carbon-copy usage meters, hairline-ruled 20-stage ticket matrix, Carrier Navy modal chrome. */
 @layer components {
   button:disabled {
     cursor: not-allowed;
-    opacity: .48;
+    opacity: .46;
     border-color: var(--line);
     box-shadow: none;
   }
 
-  /* ── Alerts (rounded semantic banners, 1px hairline border) ── */
+  /* ── Official Stamped Alerts ── */
   .alert {
     display: flex;
     align-items: flex-start;
     gap: 10px;
     padding: 12px 15px;
-    border: 1px solid color-mix(in oklch, var(--amber) 34%, transparent);
+    border: 1px solid color-mix(in oklch, var(--amber) 52%, transparent);
     background: var(--amber-bg);
     border-radius: var(--radius);
     color: var(--amber);
@@ -30,13 +30,13 @@
   .alert.error {
     color: var(--red);
     background: var(--red-bg);
-    border-color: color-mix(in oklch, var(--red) 34%, transparent);
+    border-color: color-mix(in oklch, var(--red) 58%, transparent);
   }
 
   .alert.error .icon { color: var(--red); }
   .form-error { color: var(--red) !important; margin-top: 12px !important; font-size: 12.5px; }
 
-  /* ── Quick Actions Grid & Usage Summary (NextActions) ── */
+  /* ── Dispatch Action Grid & Carbon-Copy Telemetry Line (NextActions) ── */
   .action-grid {
     display: flex;
     flex-wrap: wrap;
@@ -48,14 +48,14 @@
     justify-content: center;
     padding: 9px 12px;
     background: var(--canvas);
-    border-color: var(--line);
+    border-color: var(--control-line);
     font-size: 12.5px;
   }
 
   .action-grid .button:hover:not(:disabled) {
-    background: var(--tint);
-    border-color: color-mix(in oklch, var(--primary) 30%, transparent);
-    color: var(--tint-text);
+    background: var(--carbon-bg);
+    border-color: var(--carbon);
+    color: var(--carbon-text);
   }
 
   .usage-line {
@@ -64,10 +64,10 @@
     gap: 6px 14px;
     padding: 9px 12px;
     border-radius: var(--control-radius);
-    background: var(--canvas);
-    border: 1px solid var(--line);
-    font: 11.5px/1.5 var(--mono);
-    color: var(--muted);
+    background: var(--carbon-bg);
+    border: 1px dashed var(--carbon-line);
+    font: 600 11.5px/1.5 var(--mono);
+    color: var(--carbon);
   }
 
   /* ── Forms & Settings Rows ── */
@@ -90,7 +90,7 @@
   }
 
   .check-field input {
-    accent-color: var(--primary);
+    accent-color: var(--carbon);
     width: 16px;
     height: 16px;
     margin: 0;
@@ -106,7 +106,7 @@
     overflow-wrap: anywhere;
   }
 
-  .provider-row + .provider-row { border-top: 1px solid var(--line); }
+  .provider-row + .provider-row { border-top: 1px dashed var(--line); }
   .provider-row > div:first-child { min-width: 0; }
 
   .sync-switch {
@@ -115,11 +115,11 @@
     gap: 7px;
     font-size: 12px;
     color: var(--muted);
-    font-weight: 480;
+    font-weight: 540;
     cursor: pointer;
   }
 
-  /* ── Record List Rows (with content-visibility: auto for performance) ── */
+  /* ── Record List Rows (with content-visibility: auto) ── */
   .record-row {
     display: flex;
     width: 100%;
@@ -138,7 +138,7 @@
   }
 
   .record-row:not(:disabled):hover {
-    background: color-mix(in oklch, var(--tint) 38%, var(--surface));
+    background: color-mix(in oklch, var(--carbon-bg) 48%, var(--surface));
   }
 
   .record-row + .record-row { border-top: 1px solid var(--line); }
@@ -150,8 +150,8 @@
     flex-wrap: wrap;
     gap: 10px;
     margin-top: 8px;
-    font: 11px var(--mono);
-    color: var(--faint);
+    font: 600 11px var(--mono);
+    color: var(--carbon);
   }
 
   .search-field {
@@ -166,11 +166,11 @@
   }
 
   .search-field:focus-within {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 15%, transparent);
+    border-color: var(--carbon);
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--carbon) 20%, transparent);
   }
 
-  .search-field svg { color: var(--faint); }
+  .search-field svg { color: var(--carbon); }
   .search-field input { flex: 1; border: 0; background: transparent; padding: 9px 4px; }
   .search-field input:focus-visible { outline: 0; }
 
@@ -180,17 +180,17 @@
     justify-content: space-between;
     gap: 14px;
     margin-top: 4px;
-    font: 11.5px var(--mono);
-    color: var(--faint);
+    font: 600 11.5px var(--mono);
+    color: var(--carbon);
   }
 
-  /* ── Signature Move 2: Sculpted 20-Tile Stage Matrix ── */
+  /* ── Signature Move 3: Official Stamped 20-Stage Ticket Matrix ── */
   .stage-board {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
     padding: 14px;
-    background: color-mix(in oklch, var(--canvas) 65%, var(--surface));
+    background: var(--canvas);
   }
 
   .stage-card {
@@ -198,13 +198,13 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 6px;
-    padding: 11px 13px;
-    min-height: 58px;
+    gap: 8px;
+    padding: 10px 12px;
+    min-height: 62px;
     border: 1px solid var(--line);
     border-radius: var(--control-radius);
     font-size: 12.5px;
-    font-weight: 540;
+    font-weight: 600;
     color: var(--text);
     background: var(--surface);
     text-align: left;
@@ -213,7 +213,7 @@
 
   .stage-card:not(:disabled):hover {
     background: var(--surface-raised);
-    border-color: color-mix(in oklch, var(--primary) 42%, var(--line));
+    border-color: var(--carbon);
     transform: translateY(-1px);
   }
 
@@ -221,47 +221,51 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-family: var(--mono);
-    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: var(--micro-radius);
+    border: 1px solid var(--line);
+    background: var(--canvas);
+    font: 650 10.5px/1.35 var(--mono);
     color: var(--faint);
   }
 
-  .stage-card .small::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--rule-strong);
-    flex: none;
-  }
-
   .stage-card.done {
-    background: color-mix(in oklch, var(--surface) 60%, var(--canvas));
+    background: var(--surface);
     color: var(--muted);
-    border-color: color-mix(in oklch, var(--line) 80%, transparent);
+    border-color: var(--line);
   }
 
-  .stage-card.done .small { color: var(--faint); }
-  .stage-card.done .small::before { background: color-mix(in oklch, var(--primary) 65%, var(--line)); }
+  .stage-card.done .small {
+    color: var(--carbon);
+    background: var(--carbon-bg);
+    border-color: var(--carbon-line);
+  }
 
   .stage-card.now {
     background: var(--live-bg);
     color: var(--live-text);
-    font-weight: 640;
-    border-color: color-mix(in oklch, var(--live) 48%, transparent);
+    font-weight: 700;
+    border-color: color-mix(in oklch, var(--live) 60%, transparent);
   }
 
-  .stage-card.now .small { color: var(--live-text); font-weight: 600; }
-  .stage-card.now .small::before { background: var(--live); }
+  .stage-card.now .small {
+    color: var(--on-primary);
+    background: var(--live);
+    border-color: var(--live);
+  }
 
   .stage-card.cue {
     background: var(--red-bg);
     color: var(--text);
-    border-color: color-mix(in oklch, var(--red) 45%, transparent);
+    border-color: color-mix(in oklch, var(--red) 62%, transparent);
   }
 
-  .stage-card.cue .small { color: var(--red); font-weight: 600; }
-  .stage-card.cue .small::before { background: var(--red); }
+  .stage-card.cue .small {
+    color: var(--red);
+    background: var(--surface);
+    border-color: var(--red);
+    letter-spacing: .04em;
+  }
 
   /* ── Welcome & Empty States ── */
   .welcome {
@@ -271,15 +275,14 @@
 
   .welcome h2 {
     font-size: 24px;
-    font-weight: 700;
+    font-weight: 740;
     letter-spacing: -.02em;
     margin-bottom: 10px;
   }
 
   .welcome-lead {
     color: var(--primary);
-    font-size: 13px;
-    font-weight: 580;
+    font: 700 13px var(--mono);
     margin-bottom: 12px;
   }
 
@@ -297,16 +300,16 @@
     gap: 10px;
     margin-top: 28px;
     padding-top: 22px;
-    border-top: 1px solid var(--line);
-    font: 12px var(--mono);
-    color: var(--muted);
+    border-top: 1px dashed var(--control-line);
+    font: 600 12px var(--mono);
+    color: var(--carbon);
   }
 
   .welcome-steps span {
     padding: 10px 12px;
     border-radius: var(--control-radius);
-    background: var(--canvas);
-    border: 1px solid var(--line);
+    background: var(--carbon-bg);
+    border: 1px solid var(--carbon-line);
   }
 
   .empty-state {
@@ -317,7 +320,7 @@
   .empty-state .icon {
     width: 30px;
     height: 30px;
-    color: var(--faint);
+    color: var(--carbon);
     margin: 0 auto 10px;
   }
 
@@ -329,7 +332,7 @@
     max-width: 48ch;
   }
 
-  /* ── Modal Overlay (single floating elevation + overscroll containment + @starting-style) ── */
+  /* ── Modal Overlay ── */
   .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -347,7 +350,7 @@
   .app-dialog {
     width: min(760px, 100%);
     max-height: 90dvh;
-    border: 1px solid var(--line);
+    border: 1.5px solid var(--rule-strong);
     border-radius: var(--float-radius);
     background: var(--surface);
     box-shadow: var(--shadow);
@@ -381,19 +384,18 @@
   .evidence-columns > div { min-width: 0; }
 
   .evidence-columns blockquote {
-    border: 1px solid color-mix(in oklch, var(--primary) 24%, var(--line));
+    border: 1px solid var(--carbon-line);
     border-radius: var(--control-radius);
     padding: 12px 14px;
-    background: var(--tint);
+    background: var(--carbon-bg);
     white-space: pre-wrap;
   }
 
   .panel-body > form { display: grid; gap: 12px; }
-  .panel-body > form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 540; }
+  .panel-body > form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; }
   .panel-body > form select, .panel-body > form textarea { width: 100%; min-width: 0; }
   .panel-body svg { max-width: 100%; }
 
-  /* Full-width paper search bar stretches input nicely */
   [data-page="papers"] form.panel .button-row input { flex: 2 1 280px; }
   [data-page="papers"] form.panel .button-row select { flex: 0 1 180px; }
   [data-page="papers"] .panel-body > form {
@@ -409,7 +411,6 @@
 
   .nav-scrim { display: none; }
 
-  /* Container-responsive panels */
   @container panel (max-width: 580px) {
     .form-grid { grid-template-columns: 1fr; }
     .provider-row { align-items: flex-start; flex-direction: column; }
