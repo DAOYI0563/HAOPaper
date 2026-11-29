@@ -185,6 +185,7 @@ const fixtures = {
   branch_tree: [branch],
   project_actions: {
     stage_label: '仿真运行', status_label: '运行中', repair_count: repairFailures.length,
+    primary_page: 'theory',
     reason: '理论复核仍有 1 条证明义务待补充显式边界条件假设。',
     next_action: '建议先在「理论工作台」补全证明义务 2，同时等待远程节点 shard-03 返回指标。',
     tasks: [{id: 't3', kind: 'theory_review', status: 'FAILED', page: 'theory', reason: '证明义务 2 缺少边界条件显式假设'}],

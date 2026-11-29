@@ -31,6 +31,14 @@ const STAFF_STAGES: [Stage; 6] = [
     Stage::ResearchPackage,
 ];
 
+#[derive(Clone, Default)]
+pub struct PaperMetaState {
+    pub project_id: String,
+    pub loaded: bool,
+    pub generation: u64,
+    pub items: Vec<PaperMeta>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Ui {
     pub workspace: RwSignal<Option<WorkspaceSnapshot>>,
@@ -50,8 +58,7 @@ pub struct Ui {
     pub side_collapsed: RwSignal<bool>,
     pub chat_collapsed: RwSignal<bool>,
     pub auto_sync_models: RwSignal<bool>,
-    pub models_synced: RwSignal<bool>,
-    pub paper_meta: RwSignal<Vec<PaperMeta>>,
+    pub paper_meta: RwSignal<PaperMetaState>,
     pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
 }
 
@@ -116,10 +123,55 @@ impl Ui {
     }
     pub fn select(self, id: String) {
         self.project.set(None);
+        self.paper_meta.update(|m| {
+            m.project_id = id.clone();
+            m.loaded = false;
+            m.generation += 1;
+            m.items.clear();
+        });
         self.selected.set(id.clone());
         self.stream.set(String::new());
         api::local_set("haopaper-project", &id);
         self.refresh();
+    }
+    pub fn reload_paper_meta(self, project_id: String) {
+        if project_id.is_empty() {
+            return;
+        }
+        let mut generation = 0_u64;
+        self.paper_meta.update(|m| {
+            m.generation += 1;
+            generation = m.generation;
+            if m.project_id != project_id {
+                m.project_id = project_id.clone();
+                m.loaded = false;
+                m.items.clear();
+            }
+        });
+        spawn_local(async move {
+            match api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList {
+                project_id: project_id.clone(),
+            })
+            .await
+            {
+                Ok(list) => {
+                    self.paper_meta.update(|m| {
+                        if m.project_id == project_id
+                            && m.generation == generation
+                            && self.selected.get_untracked() == project_id
+                        {
+                            m.items = list;
+                            m.loaded = true;
+                        }
+                    });
+                }
+                Err(e) => {
+                    if self.selected.get_untracked() == project_id {
+                        self.error.set(e);
+                    }
+                }
+            }
+        });
     }
     pub fn navigate(self, page: &str) {
         let current = self.page.get_untracked();
@@ -279,18 +331,19 @@ pub fn App() -> impl IntoView {
         auto_sync_models: RwSignal::new(
             api::local_get("haopaper-auto-sync").as_deref() != Some("0"),
         ),
-        models_synced: RwSignal::new(false),
-        paper_meta: RwSignal::new(Vec::new()),
+        paper_meta: RwSignal::new(PaperMetaState::default()),
         reader: RwSignal::new(None),
     };
     provide_context(ui);
     ui.refresh();
     let has_project = Memo::new(move |_| ui.project.get().is_some());
-    let overlay_open = Memo::new(move |_| {
-        !ui.modal.get().is_empty() || ui.detail.get().is_some() || ui.reader.get().is_some()
-    });
-    let prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
-    let was_open = StoredValue::new_local(false);
+    let dialog_open = Memo::new(move |_| !ui.modal.get().is_empty() || ui.detail.get().is_some());
+    let reader_open = Memo::new(move |_| ui.reader.get().is_some());
+    let overlay_open = Memo::new(move |_| dialog_open.get() || reader_open.get());
+    let dialog_prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let reader_prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let was_dialog = StoredValue::new_local(false);
+    let was_reader = StoredValue::new_local(false);
     spawn_local(async move {
         if let Ok(settings) = api::rpc::<Settings>(Command::ReadSettings).await {
             ui.settings.set(settings);
@@ -314,26 +367,42 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        let open = overlay_open.get();
-        let prev = was_open.get_value();
-        was_open.set_value(open);
+        let d_open = dialog_open.get();
+        let r_open = reader_open.get();
+        let prev_d = was_dialog.get_value();
+        let prev_r = was_reader.get_value();
+        was_dialog.set_value(d_open);
+        was_reader.set_value(r_open);
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-            if open && !prev {
-                let active = document
+            let capture_active = || {
+                document
                     .active_element()
-                    .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
-                prev_focus.set_value(active);
-            } else if !open && prev {
-                if let Some(el) = prev_focus.get_value() {
+                    .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            };
+            if d_open && !prev_d {
+                dialog_prev_focus.set_value(capture_active());
+            }
+            if r_open && !prev_r {
+                reader_prev_focus.set_value(capture_active());
+            }
+            if !r_open && prev_r {
+                if let Some(el) = reader_prev_focus.get_value() {
                     if el.is_connected() {
                         let _ = el.focus();
                     }
                 }
-                prev_focus.set_value(None);
+                reader_prev_focus.set_value(None);
+            } else if !d_open && prev_d && !r_open {
+                if let Some(el) = dialog_prev_focus.get_value() {
+                    if el.is_connected() {
+                        let _ = el.focus();
+                    }
+                }
+                dialog_prev_focus.set_value(None);
             }
             if let Some(body) = document.body() {
                 let style = body.style();
-                if open {
+                if d_open || r_open {
                     let _ = style.set_property("overflow", "hidden");
                 } else {
                     let _ = style.remove_property("overflow");
@@ -343,7 +412,10 @@ pub fn App() -> impl IntoView {
     });
     let tauri_cb = StoredValue::new_local(None::<Closure<dyn Fn(wasm_bindgen::JsValue)>>);
     let tauri_unlisten = StoredValue::new_local(None::<js_sys::Function>);
-    let mounted = StoredValue::new_local(true);
+    // 独立于 Leptos arena 的存活标志，避免卸载后迟到的异步回调访问已释放的 StoredValue
+    let mounted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mounted_sub = mounted.clone();
+    let mounted_cleanup = mounted.clone();
     let callback = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(move |value| {
         if let Ok(value) = serde_wasm_bindgen::from_value::<Value>(value) {
             if value["type"] == "model_delta" {
@@ -377,7 +449,7 @@ pub fn App() -> impl IntoView {
         match api::subscribe(&cb_fn).await {
             Ok(unlisten) => {
                 if let Ok(un_fn) = unlisten.dyn_into::<js_sys::Function>() {
-                    if mounted.get_value() {
+                    if mounted_sub.load(std::sync::atomic::Ordering::Relaxed) {
                         tauri_unlisten.set_value(Some(un_fn));
                     } else {
                         let _ = un_fn.call0(&wasm_bindgen::JsValue::NULL);
@@ -385,8 +457,9 @@ pub fn App() -> impl IntoView {
                 }
             }
             Err(_) => {
-                // 订阅失败时立即释放闭包，避免无效驻留
-                tauri_cb.set_value(None);
+                if mounted_sub.load(std::sync::atomic::Ordering::Relaxed) {
+                    tauri_cb.set_value(None);
+                }
             }
         }
     });
@@ -439,7 +512,7 @@ pub fn App() -> impl IntoView {
         .is_some();
     let key_cb = StoredValue::new_local(if key_attached { Some(keyboard) } else { None });
     on_cleanup(move || {
-        mounted.set_value(false);
+        mounted_cleanup.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(un_fn) = tauri_unlisten.get_value() {
             let _ = un_fn.call0(&wasm_bindgen::JsValue::NULL);
         }
@@ -457,8 +530,8 @@ pub fn App() -> impl IntoView {
         });
     });
     view! {
-        <a class="skip-link" href="#workspace-main">"跳转到研究内容"</a>
         <div class="app" prop:inert=move||overlay_open.get() class:side-collapsed=move||ui.side_collapsed.get() class:chat-collapsed=move||ui.chat_collapsed.get()>
+            <a class="skip-link" href="#workspace-main">"跳转到研究内容"</a>
             <header class="topbar">
                 <button class="icon-button mobile-menu" aria-label="打开导航" aria-controls="primary-navigation" aria-expanded=move||if ui.nav_open.get(){"true"}else{"false"} on:click=move |_|ui.nav_open.update(|open|*open=!*open)><Icon name="menu"/></button>
                 <div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
@@ -524,11 +597,11 @@ pub fn App() -> impl IntoView {
             </main><Chat/></div></div>
             <footer class="footer"><div class="footer-left"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("{} · {}",p.run.stage.label(),p.run.status.label())).unwrap_or_else(||"本地资料已就绪".into())}</span></div><FooterStaff/><span class="footer-detail">{move||ui.workspace.get().map(|w|format!("运行项目 {} / {}",w.active_projects,w.max_active_projects)).unwrap_or_default()}</span><span>"HAOPaper / 0.1"</span></footer>
         </div>
-        <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
+        <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" prop:inert=move||reader_open.get() on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
             <section class="app-dialog" role="dialog" aria-modal="true" aria-label="工作区对话框" on:click=|e|e.stop_propagation()>
                 <div class="dialog-header"><h2>{move||if ui.detail.get().is_some(){"研究资料"}else if ui.modal.get()=="create"{"新建科研项目"}else if ui.modal.get()=="revise"{"修订研究条件"}else if ui.modal.get()=="recheck"{"重审研究阶段"}else if ui.modal.get()=="tags"{"管理标签"}else{"搜索或跳转"}}</h2><button class="icon-button" aria-label="关闭对话框" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);} autofocus><Icon name="close"/></button></div>
                 <div class="dialog-content">{move||if let Some(record)=ui.detail.get(){view!{<RecordTools record=record.clone()/><h3>{record.title.clone()}</h3><p class="small muted">{format!("{} · 修订 {} · {:?}",record.id,record.research_revision,record.evidence_kind)}</p><crate::evidence::EvidenceDetail record=record/>}.into_any()}
-                else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),"tags"=>view!{<TagManager project_id=ui.selected.get_untracked() meta=ui.paper_meta/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
+                else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),"tags"=>view!{<TagManager project_id=ui.selected.get_untracked()/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
             </section></div></Show>
         <Show when=move||ui.reader.get().is_some()>
             {move||ui.reader.get().map(|r|view!{<crate::reader::PdfReader project_id=r.project_id artifact_id=r.artifact_id initial_page=r.page/>})}
@@ -859,70 +932,63 @@ fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let parse_mode = RwSignal::new("compare".to_owned());
     let language = RwSignal::new("en".to_owned());
-    let meta = ui.paper_meta;
-    let reload_meta = move || {
-        let project_id = ui.selected.get_untracked();
-        if project_id.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await {
-                Ok(list) => meta.set(list),
-                Err(e) => ui.error.set(e),
-            }
-        });
-    };
     Effect::new(move |_| {
         let _ = ui.project.get().map(|p| p.last_event);
         let project_id = ui.selected.get();
-        if project_id.is_empty() {
-            return;
+        if !project_id.is_empty() {
+            ui.reload_paper_meta(project_id);
         }
-        spawn_local(async move {
-            match api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await {
-                Ok(list) => meta.set(list),
-                Err(e) => ui.error.set(e),
-            }
-        });
     });
     view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button><button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button></div><PaperSearch/><crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
     <section class="panel"><div class="panel-top"><h2>"原始论文"</h2><span class="small muted">"原文、解析与质量复核分别保存"</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div><div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
-    <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|a.id.clone() children=move|artifact|{
-            view!{<PaperRow artifact=artifact meta=meta parse_mode=parse_mode language=language on_changed=move||reload_meta()/>}
+    <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
+            view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
     }/>
     </tbody></table></div></section><RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/></div>}
 }
 
-/// 论文行：阅读入口、标签 chips、收藏与已读。
+/// 论文行：阅读入口、标签 chips、收藏与已读（严格校验当前项目元数据已加载，防止切项目写脏）。
 #[component]
 fn PaperRow(
     artifact: Artifact,
-    meta: RwSignal<Vec<PaperMeta>>,
     parse_mode: RwSignal<String>,
     language: RwSignal<String>,
-    #[prop(into)] on_changed: Callback<()>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let project = StoredValue::new(artifact.project_id.clone());
     let paper_id = StoredValue::new(artifact.id.clone());
     let tag_input = RwSignal::new(String::new());
+    let meta_ready = move || {
+        let state = ui.paper_meta.get();
+        state.loaded && state.project_id == project.get_value()
+    };
     let current = move || {
-        meta.get()
-            .into_iter()
-            .find(|m| m.paper_id == paper_id.get_value())
-            .unwrap_or(PaperMeta {
-                paper_id: paper_id.get_value(),
-                tags: Vec::new(),
-                favorite: false,
-                is_read: false,
-            })
+        let state = ui.paper_meta.get();
+        if state.loaded && state.project_id == project.get_value() {
+            state
+                .items
+                .into_iter()
+                .find(|m| m.paper_id == paper_id.get_value())
+        } else {
+            None
+        }
+        .unwrap_or(PaperMeta {
+            paper_id: paper_id.get_value(),
+            tags: Vec::new(),
+            favorite: false,
+            is_read: false,
+        })
     };
     let save = move |mut m: PaperMeta| {
         let project_id = project.get_value();
+        let state = ui.paper_meta.get_untracked();
+        if !state.loaded || state.project_id != project_id {
+            return;
+        }
         spawn_local(async move {
             let tags = std::mem::take(&mut m.tags);
             match api::rpc::<PaperMeta>(Command::PaperMetaSet {
-                project_id,
+                project_id: project_id.clone(),
                 paper_id: m.paper_id,
                 tags,
                 favorite: m.favorite,
@@ -930,7 +996,7 @@ fn PaperRow(
             })
             .await
             {
-                Ok(_) => on_changed.run(()),
+                Ok(_) => ui.reload_paper_meta(project_id),
                 Err(e) => ui.error.set(e),
             }
         });
@@ -942,17 +1008,17 @@ fn PaperRow(
             {move || current().tags.into_iter().map(|tag| {
                 let remove = tag.clone();
                 view! {
-                    <button class="tag" title="点击删除标签" on:click=move |_| {
+                    <button class="tag" disabled=move||!meta_ready() title="点击删除标签" on:click=move |_| {
                         let mut m = current();
                         m.tags.retain(|t| *t != remove);
                         save(m);
                     }>{tag} " ×"</button>
                 }.into_any()
             }).collect_view()}
-            <input class="hp-tag-input" aria-label="添加标签" placeholder="＋ 标签" prop:value=move||tag_input.get()
+            <input class="hp-tag-input" aria-label="添加标签" placeholder="＋ 标签" disabled=move||!meta_ready() prop:value=move||tag_input.get()
                 on:input=move|e|tag_input.set(event_target_value(&e))
                 on:keydown=move|ev|{
-                    if ev.key() == "Enter" && !ev.is_composing() {
+                    if ev.key() == "Enter" && !ev.is_composing() && meta_ready() {
                         ev.prevent_default();
                         let tag = tag_input.get_untracked().trim().to_string();
                         if tag.is_empty() { return; }
@@ -967,32 +1033,31 @@ fn PaperRow(
         <button class="text-link" on:click=move |_|ui.reader.set(Some(crate::reader::ReaderRequest{project_id:project.get_value(),artifact_id:paper_id.get_value(),page:1}))>"阅读"</button>
         <button class="text-link" on:click=move |_|{let id=paper_id.get_value();let project_id=project.get_value();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_artifact",&json!({"projectId":project_id,"artifactId":id})).await{ui.error.set(e)}});}>"打开原文"</button>
         <button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:project.get_value(),artifact_id:paper_id.get_value(),model:parse_mode.get_untracked(),language:language.get_untracked()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"精确解析"</button>
-        <button class="hp-star" class:active=move||current().favorite aria-label="收藏" title="收藏" on:click=move |_|{let mut m=current();m.favorite=!m.favorite;save(m);}>{move||if current().favorite{"★"}else{"☆"}}</button>
-        <label class="hp-read-toggle"><input type="checkbox" aria-label="已读" prop:checked=move||current().is_read on:change=move |_|{let mut m=current();m.is_read=!m.is_read;save(m);}/><span>"已读"</span></label>
+        <button class="hp-star" class:active=move||current().favorite disabled=move||!meta_ready() aria-label="收藏" title="收藏" on:click=move |_|{let mut m=current();m.favorite=!m.favorite;save(m);}>{move||if current().favorite{"★"}else{"☆"}}</button>
+        <label class="hp-read-toggle"><input type="checkbox" aria-label="已读" disabled=move||!meta_ready() prop:checked=move||current().is_read on:change=move |_|{let mut m=current();m.is_read=!m.is_read;save(m);}/><span>"已读"</span></label>
     </div></td></tr>}
 }
 
 /// 标签管理：行内重命名，联动项目内全部论文（承载于顶层工作区对话框内，共享 inert 与 Escape）。
 #[component]
-fn TagManager(project_id: String, meta: RwSignal<Vec<PaperMeta>>) -> impl IntoView {
+fn TagManager(project_id: String) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let project = StoredValue::new(project_id);
     let editing = RwSignal::new(None::<String>);
     let edit_value = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
-    let reload = move || {
-        let project_id = project.get_value();
-        spawn_local(async move {
-            if let Ok(list) =
-                api::rpc::<Vec<PaperMeta>>(Command::PaperMetaList { project_id }).await
-            {
-                meta.set(list);
-            }
-        });
+    let reload = move || ui.reload_paper_meta(project.get_value());
+    let scoped_items = move || {
+        let state = ui.paper_meta.get();
+        if state.loaded && state.project_id == project.get_value() {
+            state.items
+        } else {
+            Vec::new()
+        }
     };
     let all_tags = move || {
         let mut tags: Vec<String> = Vec::new();
-        for m in meta.get() {
+        for m in scoped_items() {
             for tag in m.tags {
                 if !tags.contains(&tag) {
                     tags.push(tag);
@@ -1003,7 +1068,7 @@ fn TagManager(project_id: String, meta: RwSignal<Vec<PaperMeta>>) -> impl IntoVi
         tags
     };
     let count_of = move |tag: &str| {
-        meta.get()
+        scoped_items()
             .into_iter()
             .filter(|m| m.tags.iter().any(|t| t == tag))
             .count()

@@ -56,23 +56,35 @@ const HIGHLIGHT_COLORS: [(&str, &str); 3] = [
 ];
 
 #[wasm_bindgen(
-    inline_js = "export async function haoPdfLoad(b64){if(!window.HaoPdf)throw new Error('PDF 阅读组件未加载');return window.HaoPdf.load(b64)} export async function haoPdfRender(canvas,page,scale){return window.HaoPdf.render(canvas,page,scale)} export async function haoPdfRenderText(div,page,scale){return window.HaoPdf.renderTextLayer(div,page,scale)} export async function haoPdfClose(){return window.HaoPdf.close()} export function haoPdfClear(container){return window.HaoPdf.clear(container)} export function haoPdfReadSelection(){return window.HaoPdf.readSelection()} export function haoPdfRectFromSelection(pageEl){return window.HaoPdf.rectFromSelection(pageEl)}"
+    inline_js = "export function haoPdfBeginSession(){if(!window.HaoPdf)return 0;return window.HaoPdf.beginSession()} export async function haoPdfLoad(b64,sid){if(!window.HaoPdf)throw new Error('PDF 阅读组件未加载');return window.HaoPdf.load(b64,sid)} export async function haoPdfRender(canvas,page,scale,sid){return window.HaoPdf.render(canvas,page,scale,sid)} export async function haoPdfRenderText(div,page,scale,sid){return window.HaoPdf.renderTextLayer(div,page,scale,sid)} export async function haoPdfClose(sid){if(!window.HaoPdf)return;return window.HaoPdf.close(sid)} export function haoPdfClear(container){return window.HaoPdf.clear(container)} export function haoPdfReadSelection(){return window.HaoPdf.readSelection()} export function haoPdfRectFromSelection(pageEl){return window.HaoPdf.rectFromSelection(pageEl)} export function haoPdfPositionPopover(el,x,y){if(window.HaoPdf&&window.HaoPdf.positionPopover)window.HaoPdf.positionPopover(el,x,y)}"
 )]
 extern "C" {
+    fn haoPdfBeginSession() -> u32;
     #[wasm_bindgen(catch)]
-    async fn haoPdfLoad(b64: &str) -> Result<JsValue, JsValue>;
+    async fn haoPdfLoad(b64: &str, sid: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn haoPdfRender(canvas: &JsValue, page: u32, scale: f64) -> Result<JsValue, JsValue>;
+    async fn haoPdfRender(
+        canvas: &JsValue,
+        page: u32,
+        scale: f64,
+        sid: u32,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn haoPdfRenderText(div: &JsValue, page: u32, scale: f64) -> Result<JsValue, JsValue>;
+    async fn haoPdfRenderText(
+        div: &JsValue,
+        page: u32,
+        scale: f64,
+        sid: u32,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn haoPdfClose() -> Result<JsValue, JsValue>;
+    async fn haoPdfClose(sid: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     fn haoPdfClear(container: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     fn haoPdfReadSelection() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     fn haoPdfRectFromSelection(page_el: &JsValue) -> Result<JsValue, JsValue>;
+    fn haoPdfPositionPopover(el: &JsValue, x: f64, y: f64);
 }
 
 fn js_error(e: JsValue) -> String {
@@ -331,10 +343,33 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         menu.set(Some(SelectionMenu { x, y, quote, rect }));
     };
 
-    // 打开后取 PDF 字节并加载 pdfjs。
+    let session_id = haoPdfBeginSession();
+    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let menu_el = NodeRef::<leptos::html::Div>::new();
+    let note_el = NodeRef::<leptos::html::Div>::new();
+
+    // 浮层挂载或尺寸变化时按实际宽高钳制到视口内
+    Effect::new(move |_| {
+        if let Some(m) = menu.get() {
+            if let Some(el) = menu_el.get() {
+                haoPdfPositionPopover(&JsValue::from(el), m.x, m.y);
+            }
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(n) = note.get() {
+            if let Some(el) = note_el.get() {
+                haoPdfPositionPopover(&JsValue::from(el), n.x, n.y);
+            }
+        }
+    });
+
+    // 打开后取 PDF 字节并加载 pdfjs（读文件前已分配 session_id，关旧开新互不抢占）。
+    let alive_load = alive.clone();
     Effect::new(move |_| {
         let project_id = project.get_value();
         let artifact_id = artifact.get_value();
+        let alive_flag = alive_load.clone();
         spawn_local(async move {
             match api::invoke::<String>(
                 "read_artifact_bytes",
@@ -342,24 +377,43 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
             )
             .await
             {
-                Ok(b64) => match haoPdfLoad(&b64).await {
-                    Ok(value) => {
-                        let count = value.as_f64().unwrap_or(0.0) as u32;
-                        if count > 0 {
-                            total.set(count);
-                            loaded.set(true);
-                            page.set(initial_page.clamp(1, count.max(1)));
+                Ok(b64) => {
+                    if !alive_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    match haoPdfLoad(&b64, session_id).await {
+                        Ok(value) => {
+                            if !alive_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            let count = value.as_f64().unwrap_or(0.0) as u32;
+                            if count > 0 {
+                                total.set(count);
+                                loaded.set(true);
+                                page.set(initial_page.clamp(1, count.max(1)));
+                            }
+                        }
+                        Err(e) => {
+                            if alive_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                reader_error.set(js_error(e));
+                            }
                         }
                     }
-                    Err(e) => reader_error.set(js_error(e)),
-                },
-                Err(e) => reader_error.set(e),
+                }
+                Err(e) => {
+                    if alive_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        reader_error.set(e);
+                    }
+                }
             }
-            loading.set(false);
+            if alive_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                loading.set(false);
+            }
         });
     });
 
-    // 页码/缩放变化 → 重绘画布与文本层。
+    // 页码/缩放变化 → 重绘画布与文本层（携带 session_id，JS 侧同时校验 renderSeq）。
+    let alive_render = alive.clone();
     Effect::new(move |_| {
         if !loaded.get() {
             return;
@@ -379,14 +433,17 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         let _ = haoPdfClear(&container);
         let generation = render_gen.get_untracked() + 1;
         render_gen.set(generation);
+        let alive_flag = alive_render.clone();
         spawn_local(async move {
             let canvas_js: JsValue = canvas.clone().into();
-            match haoPdfRender(&canvas_js, current, scale).await {
+            match haoPdfRender(&canvas_js, current, scale, session_id).await {
                 Ok(value) if value.is_null() || value.is_undefined() => {
                     return;
                 }
                 Ok(value) => {
-                    if render_gen.get_untracked() != generation {
+                    if !alive_flag.load(std::sync::atomic::Ordering::Relaxed)
+                        || render_gen.get_untracked() != generation
+                    {
                         return;
                     }
                     match serde_wasm_bindgen::from_value::<RenderInfo>(value) {
@@ -395,18 +452,24 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                     }
                 }
                 Err(e) => {
-                    if render_gen.get_untracked() == generation {
+                    if alive_flag.load(std::sync::atomic::Ordering::Relaxed)
+                        && render_gen.get_untracked() == generation
+                    {
                         reader_error.set(js_error(e));
                     }
                     return;
                 }
             }
-            if render_gen.get_untracked() != generation {
+            if !alive_flag.load(std::sync::atomic::Ordering::Relaxed)
+                || render_gen.get_untracked() != generation
+            {
                 return;
             }
             let text_js: JsValue = text_div.clone().into();
-            if let Err(e) = haoPdfRenderText(&text_js, current, scale).await {
-                if render_gen.get_untracked() == generation {
+            if let Err(e) = haoPdfRenderText(&text_js, current, scale, session_id).await {
+                if alive_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    && render_gen.get_untracked() == generation
+                {
                     reader_error.set(js_error(e));
                 }
             }
@@ -420,9 +483,11 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         }
     });
 
+    let alive_close = alive.clone();
     on_cleanup(move || {
+        alive_close.store(false, std::sync::atomic::Ordering::Relaxed);
         spawn_local(async move {
-            let _ = haoPdfClose().await;
+            let _ = haoPdfClose(session_id).await;
         });
     });
 
@@ -549,7 +614,7 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                         let note_m = m.clone();
                         let translate_m = m.clone();
                         view! {
-                            <div class="hp-menu" style:left=format!("{}px", x) style:top=format!("{}px", y)>
+                            <div class="hp-menu" node_ref=menu_el style:left=format!("{}px", x) style:top=format!("{}px", y)>
                                 {HIGHLIGHT_COLORS.into_iter().map(|(color, title)| {
                                     let mm = m.clone();
                                     view! {
@@ -569,7 +634,7 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                         let y = n.y;
                         let save_n = n.clone();
                         view! {
-                            <div class="hp-note" style:left=format!("{}px", x) style:top=format!("{}px", y)>
+                            <div class="hp-note" node_ref=note_el style:left=format!("{}px", x) style:top=format!("{}px", y)>
                                 <textarea aria-label="批注内容" placeholder="写下批注…" prop:value=move||note_text.get() on:input=move|e|note_text.set(event_target_value(&e))></textarea>
                                 <div class="button-row">
                                     <button class="button primary" on:click=move |_| save_note(save_n.clone())>"保存批注"</button>

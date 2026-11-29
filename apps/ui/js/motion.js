@@ -1,7 +1,7 @@
 // HAOPaper · Smooth Motion Engine (inspired by yetone/magpie)
-// 1) Spring-physics gliding sidebar highlight (.nav-top-hl)
+// 1) Spring-physics gliding sidebar highlight (.nav-top-hl) with scroll-container clip guard
 // 2) Pointer-tracking sidebar torchlight (.navlamp) — disabled on touch & prefers-reduced-motion
-// 3) Gliding segmented-tab thumb (.tab-thumb) via Web Animations API
+// 3) Gliding segmented-tab thumb (.tab-thumb) via Web Animations API (committed ARIA state only)
 // 4) Draggable & keyboard-resizable sidebar/assistant split edges (.pane-edge) persisted in localStorage
 (() => {
   const mqReduce = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -83,9 +83,25 @@
   }
 
   function navDraw() {
-    if (!navState.hl) return;
+    if (!navState.hl || !navState.container) return;
     navState.hl.style.transform = `translateY(${navState.y.toFixed(2)}px)`;
     navState.hl.style.height = `${navState.h.toFixed(2)}px`;
+    // Clip highlight cleanly to .side-scroll viewport when active row lives inside the scroll region
+    const scrollArea = navState.row?.closest?.('.side-scroll');
+    if (scrollArea) {
+      const sideRect = navState.container.getBoundingClientRect();
+      const scrollRect = scrollArea.getBoundingClientRect();
+      const hlTop = sideRect.top + navState.y - navState.container.scrollTop;
+      const hlBottom = hlTop + navState.h;
+      const clipTop = Math.max(0, scrollRect.top - hlTop);
+      const clipBottom = Math.max(0, hlBottom - scrollRect.bottom);
+      navState.hl.style.clipPath =
+        clipTop > 0.5 || clipBottom > 0.5
+          ? `inset(${clipTop.toFixed(1)}px 0 ${clipBottom.toFixed(1)}px 0)`
+          : 'none';
+    } else {
+      navState.hl.style.clipPath = 'none';
+    }
   }
 
   function navPut(row) {
@@ -166,52 +182,6 @@
   }
 
   const activeNavRow = () => document.querySelector('.sidebar .nav-item[aria-current="page"]');
-
-  // Track pointerdown previews and snap cleanly back to committed ARIA state if user drags out
-  let previewNavEl = null;
-  let previewTabBtn = null;
-
-  function reconcilePreview() {
-    if (previewNavEl) {
-      previewNavEl = null;
-      navGo(activeNavRow(), true);
-    }
-    if (previewTabBtn) {
-      const box = previewTabBtn.parentElement;
-      previewTabBtn = null;
-      if (box && box.isConnected) glideTabs(box, null, true);
-    }
-  }
-
-  document.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !e.target?.closest) return;
-    const item = e.target.closest('.sidebar .nav-item');
-    if (item) {
-      previewNavEl = item;
-      navGo(item, true);
-      item.addEventListener('pointerleave', () => {
-        if (previewNavEl === item) reconcilePreview();
-      }, { once: true, passive: true });
-      return;
-    }
-    const tab = e.target.closest('.tabs > button');
-    if (tab && tab.parentElement) {
-      previewTabBtn = tab;
-      glideTabs(tab.parentElement, tab, true);
-      tab.addEventListener('pointerleave', () => {
-        if (previewTabBtn === tab) reconcilePreview();
-      }, { once: true, passive: true });
-    }
-  }, { passive: true });
-
-  document.addEventListener('pointerup', () => {
-    if (previewNavEl || previewTabBtn) {
-      // Wait a frame for click + Leptos ARIA update; snap back if click never fired
-      requestAnimationFrame(reconcilePreview);
-    }
-  }, { passive: true });
-
-  document.addEventListener('pointercancel', reconcilePreview, { passive: true });
 
   /* ── 2. Sidebar Pointer-Tracking Torchlight (disabled on touch & prefers-reduced-motion) ── */
   const lit = new Map();
@@ -319,7 +289,7 @@
     runLamp();
   });
 
-  /* ── 3. Gliding Segmented Tab Thumb (Magpie slide()) ── */
+  /* ── 3. Gliding Segmented Tab Thumb (committed ARIA state only, zero drag-out flash) ── */
   const tabBoxes = new WeakMap();
   const observedTabs = new Set();
   const tabRO = window.ResizeObserver
@@ -504,7 +474,6 @@
 
   function syncAll() {
     syncQueued = false;
-    // Prune disconnected .tabs from ResizeObserver
     if (tabRO) {
       for (const box of observedTabs) {
         if (!box.isConnected) {

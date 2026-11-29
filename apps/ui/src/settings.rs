@@ -142,22 +142,55 @@ fn Providers() -> impl IntoView {
     let test_result = RwSignal::new(String::new());
     let syncing = RwSignal::new(false);
     let auto_refresh = ui.auto_sync_models;
-    let sync_started = ui.models_synced;
+    let synced_providers = RwSignal::new(BTreeSet::<(
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )>::new());
     Effect::new(move |_| {
         if !auto_refresh.get() {
-            sync_started.set(false);
+            synced_providers.update(|s| s.clear());
             return;
         }
-        let providers = ui.settings.get().providers;
-        if providers.is_empty() || syncing.get() || sync_started.get_untracked() {
+        if syncing.get_untracked() {
             return;
         }
-        sync_started.set(true);
+        let already = synced_providers.get_untracked();
+        let pending: Vec<_> = ui
+            .settings
+            .get()
+            .providers
+            .into_iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                (
+                    p.id,
+                    format!("{:?}", p.protocol),
+                    p.base_url,
+                    p.endpoint,
+                    p.models_endpoint,
+                    p.credential_ref,
+                )
+            })
+            .filter(|key| !already.contains(key))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        // 按连接指纹记录当前页签已尝试的提供商：既避免同步成功/失败或切主题时重复触发，又支持新增/编辑/重进页签后自动同步
+        synced_providers.update(|s| {
+            for key in &pending {
+                s.insert(key.clone());
+            }
+        });
         syncing.set(true);
         spawn_local(async move {
-            for provider in providers.into_iter().filter(|p| p.enabled) {
+            for (provider_id, ..) in pending {
                 match api::rpc::<Value>(Command::SyncModels {
-                    provider_id: provider.id,
+                    provider_id: provider_id.clone(),
                 })
                 .await
                 {
@@ -224,7 +257,7 @@ fn Providers() -> impl IntoView {
                     auth_header:existing.as_ref().and_then(|p|p.auth_header.clone()),extra_headers:existing.as_ref().map(|p|p.extra_headers.clone()).unwrap_or_default(),secret_headers:existing.as_ref().map(|p|p.secret_headers.clone()).unwrap_or_default(),models:definitions.clone(),models_endpoint:existing.as_ref().and_then(|p|p.models_endpoint.clone()),anthropic_version:Some("2023-06-01".into())};
                 settings.providers.retain(|p|p.id!=id);settings.providers.push(provider);
                 if settings.routes.is_empty(){settings.routes.push(ModelRoute{id:new_id(),revision:settings.revision,project_id:None,stage:None,role:None,primary:ModelRef{provider_id:id.clone(),model:definitions[0].id.clone()},fallbacks:vec![],required_capabilities:BTreeSet::from(["text".into()]),system_prompt:String::new(),parameters:BTreeMap::new()});}
-                persist(ui,settings).await?;editing.set(Some(id));editing_revision.set(Some(ui.settings.get_untracked().revision));key.set(String::new());Ok::<_,String>(())
+                synced_providers.update(|s|s.retain(|k|k.0!=id));persist(ui,settings).await?;editing.set(Some(id));editing_revision.set(Some(ui.settings.get_untracked().revision));key.set(String::new());Ok::<_,String>(())
             }.await;
             if let Err(e)=result{ui.error.set(e);}busy.set(false);
         });

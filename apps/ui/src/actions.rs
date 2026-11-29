@@ -41,13 +41,19 @@ pub fn NextActions() -> impl IntoView {
         report
             .get()
             .and_then(|r| {
-                r["tasks"]
-                    .as_array()
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|t| t["status"] == "FAILED" || t["status"] == "UNKNOWN")
+                r["primary_page"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        r["tasks"]
+                            .as_array()
+                            .and_then(|arr| {
+                                arr.iter()
+                                    .find(|t| t["status"] == "FAILED" || t["status"] == "UNKNOWN")
+                            })
+                            .and_then(|t| t["page"].as_str().map(str::to_owned))
                     })
-                    .and_then(|t| t["page"].as_str().map(str::to_owned))
                     .or_else(|| {
                         if r["repair_count"].as_u64().unwrap_or(0) > 0 {
                             Some("papers".into())

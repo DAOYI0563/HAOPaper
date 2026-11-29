@@ -156,6 +156,8 @@
     align-items: center;
     gap: 6px;
     padding: 7px 10px;
+    max-width: calc(100vw - 24px);
+    flex-wrap: wrap;
     border: 1.5px solid var(--rule-strong);
     background: var(--surface-raised);
     box-shadow: var(--shadow);
@@ -176,7 +178,10 @@
   .hp-note {
     position: fixed;
     z-index: 130;
-    width: 310px;
+    width: min(310px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    overscroll-behavior: contain;
     padding: 12px;
     border: 1.5px solid var(--rule-strong);
     background: var(--surface-raised);
@@ -207,6 +212,16 @@
   }
 
   .hp-translate-head { display: flex; justify-content: space-between; align-items: center; }
+
+  .hp-translate .icon-button {
+    color: var(--muted);
+  }
+
+  .hp-translate .icon-button:hover:not(:disabled) {
+    background: var(--subtle);
+    border-color: var(--control-line);
+    color: var(--text);
+  }
 
   .hp-translate blockquote {
     border: 1px solid var(--carbon-line);

@@ -1,7 +1,8 @@
 /* HAOPaper · HaoPdf 全局桥
    供 Rust 侧（wasm-bindgen）调用。基于 pdfjs-dist 6.3.289（Apache-2.0，见 js/pdfjs/LICENSE）。
    ES module（index.html 以 type="module" 加载）：import.meta 解析 worker/cmaps 相对路径。
-   使用 sessionId + activeRenderTask + textRenderSeq 隔离快速翻页与关闭重开竞态。*/
+   使用 beginSession() 分配单调 sessionId，并结合 renderSeq / textRenderSeq 彻底隔离
+   快速翻页、慢响应回写以及关闭重开竞态。*/
 (function () {
   'use strict';
   let doc = null;
@@ -9,13 +10,9 @@
   let activeLoadTask = null;
   let activeRenderTask = null;
   let sessionId = 0;
+  let renderSeq = 0;
   let textRenderSeq = 0;
   let textId = 0;
-
-  function requireDoc() {
-    if (!doc || !pdfjs) throw new Error('PDF 尚未加载');
-    return pdfjs;
-  }
 
   function base64ToBytes(dataUrlBase64) {
     const binary = atob(dataUrlBase64);
@@ -42,8 +39,9 @@
     } catch {}
   }
 
-  async function load(dataUrlBase64) {
+  function beginSession() {
     const sid = ++sessionId;
+    renderSeq++;
     textRenderSeq++;
     cancelRenderTask();
     const prevDoc = doc;
@@ -51,12 +49,17 @@
     doc = null;
     activeLoadTask = null;
     if (prevDoc || prevLoad) {
-      await destroyResources(prevDoc, prevLoad);
+      void destroyResources(prevDoc, prevLoad);
     }
-    if (sid !== sessionId) return 0;
+    return sid;
+  }
+
+  async function load(dataUrlBase64, sid) {
+    const targetSid = typeof sid === 'number' && sid > 0 ? sid : beginSession();
+    if (targetSid !== sessionId) return 0;
 
     const lib = await import('./pdfjs/pdf.mjs');
-    if (sid !== sessionId) return 0;
+    if (targetSid !== sessionId) return 0;
     pdfjs = lib;
     lib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.mjs', import.meta.url).href;
     const task = lib.getDocument({
@@ -71,11 +74,11 @@
       loadedDoc = await task.promise;
     } catch (e) {
       if (activeLoadTask === task) activeLoadTask = null;
-      if (sid !== sessionId) return 0;
+      if (targetSid !== sessionId) return 0;
       throw e;
     }
     if (activeLoadTask === task) activeLoadTask = null;
-    if (sid !== sessionId) {
+    if (targetSid !== sessionId) {
       await destroyResources(loadedDoc, null);
       return 0;
     }
@@ -87,14 +90,16 @@
     return doc ? doc.numPages : 0;
   }
 
-  async function render(canvas, page, scale) {
-    const sid = sessionId;
+  async function render(canvas, page, scale, sid) {
+    const targetSid = typeof sid === 'number' && sid > 0 ? sid : sessionId;
+    if (targetSid !== sessionId) return null;
     const myDoc = doc;
     if (!myDoc || !pdfjs) throw new Error('PDF 尚未加载');
+    const seq = ++renderSeq;
     cancelRenderTask();
 
     const p = await myDoc.getPage(page);
-    if (sid !== sessionId || doc !== myDoc) return null;
+    if (targetSid !== sessionId || seq !== renderSeq || doc !== myDoc) return null;
 
     const dpr = window.devicePixelRatio || 1;
     const viewport = p.getViewport({ scale: (scale || 1) * dpr });
@@ -107,28 +112,31 @@
       await rt.promise;
     } catch (e) {
       if (activeRenderTask === rt) activeRenderTask = null;
-      if (sid !== sessionId || doc !== myDoc || e?.name === 'RenderingCancelledException') {
+      if (targetSid !== sessionId || seq !== renderSeq || doc !== myDoc || e?.name === 'RenderingCancelledException') {
         return null;
       }
       throw e;
     }
     if (activeRenderTask === rt) activeRenderTask = null;
-    if (sid !== sessionId || doc !== myDoc) return null;
+    if (targetSid !== sessionId || seq !== renderSeq || doc !== myDoc) return null;
 
     const width = viewport.width / dpr;
     const height = viewport.height / dpr;
     return { width, height, viewport: [0, 0, width, height] };
   }
 
-  async function renderTextLayer(div, page, scale) {
-    const sid = sessionId;
+  async function renderTextLayer(div, page, scale, sid) {
+    const targetSid = typeof sid === 'number' && sid > 0 ? sid : sessionId;
+    if (targetSid !== sessionId) return;
     const seq = ++textRenderSeq;
     const myDoc = doc;
-    const lib = requireDoc();
+    const lib = pdfjs;
+    if (!myDoc || !lib) throw new Error('PDF 尚未加载');
+
     const p = await myDoc.getPage(page);
-    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
+    if (targetSid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
     const textContent = await p.getTextContent();
-    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
+    if (targetSid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
 
     const viewport = p.getViewport({ scale: scale || 1 });
     div.replaceChildren();
@@ -150,7 +158,7 @@
       }
       frag.appendChild(span);
     }
-    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
+    if (targetSid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
     div.appendChild(frag);
   }
 
@@ -193,8 +201,34 @@
     return [x, y, w, h];
   }
 
-  async function close() {
+  /* 按浮层实际宽高钳制坐标，空间不足时向上展开；自动跟随窗口 resize。 */
+  function positionPopover(el, rawX, rawY) {
+    if (!el || !el.isConnected) return;
+    const margin = 12;
+    const place = () => {
+      if (!el.isConnected) return;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const rect = el.getBoundingClientRect();
+      const w = rect.width || 240;
+      const h = rect.height || 52;
+      const left = Math.min(Math.max(rawX, margin), Math.max(margin, vw - w - margin));
+      let top = rawY + 10;
+      if (top + h + margin > vh) {
+        top = Math.max(margin, rawY - h - 10);
+      }
+      top = Math.min(top, Math.max(margin, vh - h - margin));
+      el.style.left = `${Math.round(left)}px`;
+      el.style.top = `${Math.round(top)}px`;
+      el.style.transform = 'none';
+    };
+    requestAnimationFrame(place);
+  }
+
+  async function close(sid) {
+    if (typeof sid === 'number' && sid > 0 && sid !== sessionId) return;
     sessionId++;
+    renderSeq++;
     textRenderSeq++;
     cancelRenderTask();
     const oldDoc = doc;
@@ -205,6 +239,7 @@
   }
 
   window.HaoPdf = {
+    beginSession,
     load,
     pageCount,
     render,
@@ -212,6 +247,7 @@
     clear,
     readSelection,
     rectFromSelection,
+    positionPopover,
     close,
   };
 })();
