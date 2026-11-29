@@ -5,21 +5,28 @@ use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, closure::Closure};
 
 pub const PAGES: [(&str, &str, &str); 11] = [
-    // 研究流程（主流水线）
+    // V1 轻研核心 4 页
     ("overview", "研究总览", "grid"),
-    ("papers", "文献与证据", "book"),
-    ("ideas", "选题与辩论", "idea"),
+    ("papers", "文献与 PDF", "book"),
+    ("ideas", "选题思路", "idea"),
+    ("reports", "成果资料", "folder"),
+    // 进阶科研流水线（专业模式展开）
     ("theory", "理论工作台", "theory"),
     ("simulation", "仿真中心", "chart"),
-    ("reports", "成果资料", "folder"),
-    // 探索与演化
     ("branches", "研究分支", "tree"),
     ("policies", "策略归档", "policy"),
-    // 工作区管理（固定在侧栏底部，贴近 Magpie 分层）
+    // 工作区管理
     ("projects", "项目管理", "folder"),
     ("backups", "备份与历史", "clock"),
-    ("settings", "模型与服务", "settings"),
+    ("settings", "设置", "settings"),
 ];
+
+pub fn is_pro_only_page(page: &str) -> bool {
+    matches!(
+        page,
+        "theory" | "simulation" | "branches" | "policies" | "backups"
+    )
+}
 
 /// 六小节谱线：页脚走带与总览谱条共用同一定义，避免两处各自数到第几小节
 const STAFF_STAGES: [Stage; 6] = [
@@ -57,6 +64,7 @@ pub struct Ui {
     pub nav_open: RwSignal<bool>,
     pub side_collapsed: RwSignal<bool>,
     pub chat_collapsed: RwSignal<bool>,
+    pub pro_mode: RwSignal<bool>,
     pub auto_sync_models: RwSignal<bool>,
     pub paper_meta: RwSignal<PaperMetaState>,
     pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
@@ -174,6 +182,9 @@ impl Ui {
         });
     }
     pub fn navigate(self, page: &str) {
+        if !self.pro_mode.get_untracked() && is_pro_only_page(page) {
+            self.set_pro_mode(true);
+        }
         let current = self.page.get_untracked();
         if current != page && !current.is_empty() {
             self.history.update(|stack| {
@@ -188,6 +199,18 @@ impl Ui {
         self.page.set(page.into());
         self.nav_open.set(false);
         api::local_set("haopaper-page", page);
+    }
+    pub fn set_pro_mode(self, enabled: bool) {
+        self.pro_mode.set(enabled);
+        api::local_set("haopaper-pro-mode", if enabled { "1" } else { "0" });
+        if !enabled {
+            self.history
+                .update(|stack| stack.retain(|p| !is_pro_only_page(p)));
+            if is_pro_only_page(&self.page.get_untracked()) {
+                self.page.set("overview".into());
+                api::local_set("haopaper-page", "overview");
+            }
+        }
     }
     pub fn go_back(self) {
         let prev = self.history.try_update(|stack| stack.pop()).flatten();
@@ -303,15 +326,15 @@ fn PaneToggleIcon(right: bool) -> impl IntoView {
 
 #[component]
 pub fn App() -> impl IntoView {
+    let pro_mode_init = api::local_get("haopaper-pro-mode").as_deref() == Some("1");
+    let initial_page = api::local_get("haopaper-page")
+        .filter(|p| PAGES.iter().any(|v| v.0 == p) && (pro_mode_init || !is_pro_only_page(p)))
+        .unwrap_or_else(|| "overview".into());
     let ui = Ui {
         workspace: RwSignal::new(None),
         project: RwSignal::new(None),
         selected: RwSignal::new(api::local_get("haopaper-project").unwrap_or_default()),
-        page: RwSignal::new(
-            api::local_get("haopaper-page")
-                .filter(|p| PAGES.iter().any(|v| v.0 == p))
-                .unwrap_or_else(|| "overview".into()),
-        ),
+        page: RwSignal::new(initial_page),
         history: RwSignal::new(Vec::new()),
         error: RwSignal::new(String::new()),
         notice: RwSignal::new(String::new()),
@@ -328,6 +351,7 @@ pub fn App() -> impl IntoView {
         chat_collapsed: RwSignal::new(
             api::local_get("haopaper-chat-collapsed").as_deref() == Some("1"),
         ),
+        pro_mode: RwSignal::new(pro_mode_init),
         auto_sync_models: RwSignal::new(
             api::local_get("haopaper-auto-sync").as_deref() != Some("0"),
         ),
@@ -361,8 +385,8 @@ pub fn App() -> impl IntoView {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             if let Some(root) = document.document_element() {
                 let _ = root.set_attribute("data-theme", if dark.get() { "dark" } else { "light" });
-                // 页面身份落到根节点：布局按声部分栏，样式层需要知道现在是哪一页
                 let _ = root.set_attribute("data-page", &ui.page.get());
+                let _ = root.set_attribute("data-pro", if ui.pro_mode.get() { "1" } else { "0" });
             }
         }
     });
@@ -537,7 +561,12 @@ pub fn App() -> impl IntoView {
                 <div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
                 <button class="icon-button pane-toggle desktop-only" class:active=move||!ui.side_collapsed.get() aria-label="折叠或展开左侧导航" title="折叠/展开侧栏 (Ctrl+Shift+S)" aria-pressed=move||if !ui.side_collapsed.get(){"true"}else{"false"} on:click=move |_|ui.toggle_sidebar()><PaneToggleIcon right=false/></button>
                 <Show when=move||!ui.history.get().is_empty()><button class="icon-button nav-back" aria-label="返回上一页" title="返回上一页" on:click=move |_|ui.go_back()><Icon name="back"/></button></Show>
-                <div class="crumb"><span>"我的研究空间"</span><span>"/"</span><strong>{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"本地工作区".into())}</strong></div>
+                <div class="crumb">
+                    <span>"/"</span>
+                    <button class="crumb-button" title="切换或新建项目" on:click=move |_|ui.navigate("projects")>
+                        <span>{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"选择或新建项目".into())}</span>
+                    </button>
+                </div>
                 <div class="top-actions">
                     <button class="search-button" on:click=move |_|{ui.command_query.set(String::new());ui.modal.set("commands".into());}><Icon name="search"/><span>"搜索或跳转"</span><kbd>"Ctrl K"</kbd></button>
                     <button class="icon-button pane-toggle desktop-only" class:active=move||!ui.chat_collapsed.get() aria-label="折叠或展开研究助手" title="折叠/展开研究助手 (Ctrl+Shift+A)" aria-pressed=move||if !ui.chat_collapsed.get(){"true"}else{"false"} on:click=move |_|ui.toggle_chat()><PaneToggleIcon right=true/></button>
@@ -548,31 +577,42 @@ pub fn App() -> impl IntoView {
                 </div>
             </header>
             <div class="shell" class:nav-open=move||ui.nav_open.get()><Show when=move||ui.nav_open.get()><button class="nav-scrim" aria-label="关闭导航" on:click=move |_|ui.nav_open.set(false)></button></Show><aside class="sidebar" prop:inert=move||ui.side_collapsed.get() && !ui.nav_open.get()>
-                <button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>"我的研究空间"</strong><small>{move||format!("{} 个科研项目",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
+                <button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"我的研究空间".into())}</strong><small>{move||format!("{} 个科研项目 · 点击切换",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
                 <nav id="primary-navigation" class="side-scroll" aria-label="研究工作区">
-                    <div class="nav-group"><div class="nav-label">"研究流程"</div><div class="nav-list">{PAGES[..6].iter().map(|(id,label,icon)|{
+                    <div class="nav-group"><div class="nav-label">"核心工作区"</div><div class="nav-list">{PAGES[..4].iter().map(|(id,label,icon)|{
                         let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/><span class="nav-text">{*label}</span></button>}
                     }).collect_view()}</div></div>
-                    <div class="nav-group"><div class="nav-label">"探索与演化"</div><div class="nav-list">{PAGES[6..8].iter().map(|(id,label,icon)|{
-                        let id=*id;view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/><span class="nav-text">{*label}</span></button>}
-                    }).collect_view()}</div></div>
+                    <Show when=move||ui.pro_mode.get()>
+                        <div class="nav-group"><div class="nav-label">"进阶科研流水线"</div><div class="nav-list">{PAGES[4..8].iter().map(|(id,label,icon)|{
+                            let id=*id;view!{<button class="nav-item pro-nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/><span class="nav-text">{*label}</span></button>}
+                        }).collect_view()}</div></div>
+                    </Show>
                 </nav>
                 <div class="sidebar-bottom">
-                    <div class="nav-list">{PAGES[8..].iter().map(|(id,label,icon)|{
-                        let id=*id;
-                        let show_count = id == "projects";
-                        let show_kbd = id == "settings";
-                        view!{<button class="nav-item" aria-current=move||if ui.page.get()==id {Some("page")}else{None} on:click=move |_|ui.navigate(id)><Icon name=*icon/><span class="nav-text">{*label}</span>{show_count.then(||view!{<span class="nav-count">{move||ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0)}</span>})}{show_kbd.then(||view!{<span class="nav-count">"Ctrl ,"</span>})}</button>}
-                    }).collect_view()}</div>
-                    <div class="connection-note"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("本地 · {}",p.run.status.label())).unwrap_or_else(||"本地工作区 · 自动保存".into())}</span></div>
+                    <div class="nav-list">
+                        <Show when=move||ui.pro_mode.get()>
+                            <button class="nav-item pro-nav-item" aria-current=move||if ui.page.get()=="projects" {Some("page")}else{None} on:click=move |_|ui.navigate("projects")><Icon name="folder"/><span class="nav-text">"项目管理"</span><span class="nav-count">{move||ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0)}</span></button>
+                            <button class="nav-item pro-nav-item" aria-current=move||if ui.page.get()=="backups" {Some("page")}else{None} on:click=move |_|ui.navigate("backups")><Icon name="clock"/><span class="nav-text">"备份与历史"</span></button>
+                        </Show>
+                        <button class="nav-item" aria-current=move||if ui.page.get()=="settings" {Some("page")}else{None} on:click=move |_|ui.navigate("settings")><Icon name="settings"/><span class="nav-text">"设置"</span><span class="nav-count">"Ctrl ,"</span></button>
+                    </div>
+                    <Show when=move||ui.pro_mode.get()>
+                        <div class="connection-note"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("本地 · {}",p.run.status.label())).unwrap_or_else(||"本地自动保存".into())}</span></div>
+                    </Show>
                 </div>
                 <div class="pane-edge side-edge" data-edge="side" role="separator" aria-orientation="vertical" aria-label="调整左侧导航宽度" tabindex="0" title="拖动或使用方向键调整侧栏宽度，双击/Home 重置"></div>
             </aside>
             <div class="main-layout"><main class="workspace-main" id="workspace-main" tabindex="-1">
-                <div class="page-heading"><div class="heading-cue"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span>{move||ui.project.get().map(|p|format!("{} · {} · 第 {} 次修订",p.run.stage.label(),p.run.status.label(),p.project.revision)).unwrap_or_else(||"本地工作区 · 尚未开始".into())}</div>
-                    <div class="heading-title"><h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1><p class="subtitle">{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"从一个问题开始，逐步建立可追溯的研究证据".into())}</p></div>
-                    <Show when=move||ui.project.get().is_some()><RunButtons/></Show>
-                </div>
+                <div class="page-heading"><div class="page-heading-inner">
+                    <div class="heading-title">
+                        <h1>{move||PAGES.iter().find(|p|p.0==ui.page.get()).map(|p|p.1).unwrap_or("研究总览")}</h1>
+                        <p class="subtitle">{move||ui.project.get().map(|p|p.project.title).unwrap_or_else(||"轻量、专注的本地科研工作台".into())}</p>
+                        <Show when=move||ui.pro_mode.get() && ui.project.get().is_some()>
+                            <span class="heading-cue"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span>{move||ui.project.get().map(|p|format!("{} · 第 {} 次修订",p.run.stage.label(),p.project.revision)).unwrap_or_default()}</span>
+                        </Show>
+                    </div>
+                    <Show when=move||ui.pro_mode.get() && ui.project.get().is_some() && !matches!(ui.page.get().as_str(),"settings"|"projects"|"backups")><RunButtons/></Show>
+                </div></div>
                 <Show when=move||!ui.error.get().is_empty()><div class="alert error" role="alert"><Icon name="info"/><span>{move||ui.error.get()}</span><button class="text-link" on:click=move |_|ui.error.set(String::new())>"关闭"</button></div></Show>
                 <Show when=move||!ui.notice.get().is_empty()><div class="alert" role="status" aria-live="polite"><span>{move||ui.notice.get()}</span><button class="text-link" on:click=move |_|ui.notice.set(String::new())>"关闭"</button></div></Show>
                 <Show when=move||ui.loading.get()><p class="empty-note" role="status">"正在读取本地工作区…"</p></Show>
@@ -586,7 +626,7 @@ pub fn App() -> impl IntoView {
                     },
                     "overview"=>view!{<Overview/>}.into_any(),
                     "papers"=>view!{<Papers/>}.into_any(),
-                    "ideas"=>view!{<RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("pilot_comparison","探索比较"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>}.into_any(),
+                    "ideas"=>view!{<IdeasPage/>}.into_any(),
                     "theory"=>view!{<RecordsView kinds=vec![("theory_package","理论包"),("proof_obligation","待证明事项"),("experiment_claim_map","主张与实验"),("research_context","研究理解")]/>}.into_any(),
                     "simulation"=>view!{<Simulation/>}.into_any(),
                     "reports"=>view!{<Reports/>}.into_any(),
@@ -595,7 +635,7 @@ pub fn App() -> impl IntoView {
                     _=>view!{<Overview/>}.into_any(),
                 }}</div>
             </main><Chat/></div></div>
-            <footer class="footer"><div class="footer-left"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("{} · {}",p.run.stage.label(),p.run.status.label())).unwrap_or_else(||"本地资料已就绪".into())}</span></div><FooterStaff/><span class="footer-detail">{move||ui.workspace.get().map(|w|format!("运行项目 {} / {}",w.active_projects,w.max_active_projects)).unwrap_or_default()}</span><span>"HAOPaper / 0.1"</span></footer>
+            <footer class="footer"><div class="footer-left"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|if ui.pro_mode.get(){format!("{} · {}",p.run.stage.label(),p.run.status.label())}else{format!("{} · 就绪",p.project.title)}).unwrap_or_else(||"本地资料已就绪".into())}</span></div><Show when=move||ui.pro_mode.get()><FooterStaff/></Show><button class="footer-mode-btn" title="一键切换简洁版与专业模式（高级功能始终保留）" on:click=move |_|{let next=!ui.pro_mode.get_untracked();ui.set_pro_mode(next);ui.notice.set(if next{"已开启专业模式，完整科研流水线与高级设置已展开".into()}else{"已切回简洁版，高级功能随时可在设置或页脚恢复".into()});}>{move||if ui.pro_mode.get(){"专业模式 · 切回简洁版"}else{"简洁版 · 开启专业模式"}}</button></footer>
         </div>
         <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" prop:inert=move||reader_open.get() on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
             <section class="app-dialog" role="dialog" aria-modal="true" aria-label="工作区对话框" on:click=|e|e.stop_propagation()>
@@ -760,16 +800,109 @@ fn Overview() -> impl IntoView {
             })
             .unwrap_or(0)
     });
-    view! {<div class="view"><crate::actions::NextActions/><div class="stage-strip" aria-label="研究阶段进度">{STAFF_STAGES.into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:done=move||{current_index.get()>i} class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) aria-current=move||ui.project.get().is_some_and(|p|p.run.stage==stage).then_some("step")><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector" class:done=move||{current_index.get()>i}></span>}).collect_view()}</div>
-        <section class="panel question"><div class="panel-top"><h2>"当前研究问题"</h2><span class="tag neutral">{move||ui.project.get().map(|p|format!("第 {} 次修订",p.project.revision)).unwrap_or_default()}</span></div><div class="panel-body"><h3 class="question-title">{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h3><p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p><div class="stats"><div class="stat"><small>"论文材料"</small><strong>{move||count(ui,"source_paper")}</strong><span>"篇"</span></div><div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div><div class="stat"><small>"研究迭代"</small><strong>{move||ui.project.get().map(|p|p.run.iteration_count).unwrap_or(0)}</strong><span>"次"</span></div></div></div>
-            <div class="panel-footer"><div class="button-row"><button class="button" on:click=move |_|ui.modal.set("revise".into())>"修订条件"</button><button class="button" on:click=move |_|ui.import(false)>"添加论文"</button><button class="button quiet" on:click=move |_|ui.modal.set("recheck".into())>"重审阶段"</button></div></div>
-        </section>
-        <Show when=move||ui.project.get().is_some_and(|p|p.run.reason.is_some())><div class="alert"><Icon name="info"/><span>{move||ui.project.get().and_then(|p|p.run.reason).unwrap_or_default()}</span></div></Show>
-        <ScopeDecision/>
-        <section class="panel"><div class="panel-top"><h2>"阶段进度"</h2><span class="small muted">"按实际执行状态更新"</span></div><div class="stage-board">{Stage::SIMULATION.into_iter().filter(|s|*s!=Stage::Closed).map(|stage|view!{<button class="stage-card" class:done=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::Completed|StageProgressStatus::Reused))) class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) class:cue=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::AwaitingReview|StageProgressStatus::Blocked|StageProgressStatus::Failed))) on:click=move |_|{ui.notice.set(format!("已选中{}，可在右侧继续讨论",stage.label()));}>
-            <span>{stage.label()}</span><span class="small muted">{move||ui.project.get().and_then(|p|p.stage_progress.iter().find(|progress|progress.stage==stage).map(|progress|progress.status.label().to_owned())).unwrap_or_else(||"未开始".into())}</span></button>}).collect_view()}</div></section>
-        <Tasks/>
-    </div>}
+    let simple_step = Memo::new(move |_| {
+        let papers = ui
+            .project
+            .get()
+            .map(|p| {
+                p.artifacts
+                    .iter()
+                    .filter(|a| a.kind == "source_pdf")
+                    .count()
+            })
+            .unwrap_or(0);
+        if papers == 0 {
+            0
+        } else if count(ui, "candidate_idea") == 0 {
+            1
+        } else if count(ui, "research_package") == 0 {
+            2
+        } else {
+            3
+        }
+    });
+    view! {
+        <Show when=move||ui.pro_mode.get() fallback=move||view!{
+            <div class="view">
+                <div class="stage-strip" aria-label="轻研四步流程">
+                    {["导入论文", "精读批注", "梳理选题", "沉淀成果"].into_iter().enumerate().map(|(i, label)| view! {
+                        <div class="stage" class:done=move||{simple_step.get()>i} class:now=move||{simple_step.get()==i} aria-current=move||(simple_step.get()==i).then_some("step")>
+                            <span class="stage-no">{i + 1}</span>{label}
+                        </div>
+                        <span class="stage-connector" class:done=move||{simple_step.get()>i}></span>
+                    }).collect_view()}
+                </div>
+                <section class="panel question">
+                    <div class="panel-top">
+                        <h2>"当前研究"</h2>
+                        <span class="tag neutral">{move||ui.project.get().map(|p|format!("第 {} 次修订",p.project.revision)).unwrap_or_default()}</span>
+                    </div>
+                    <div class="panel-body">
+                        <h3 class="question-title">{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h3>
+                        <p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p>
+                        <div class="stats">
+                            <div class="stat"><small>"本地 PDF"</small><strong>{move||ui.project.get().map(|p|p.artifacts.iter().filter(|a|a.kind=="source_pdf").count()).unwrap_or(0)}</strong><span>"篇"</span></div>
+                            <div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div>
+                            <div class="stat"><small>"候选选题"</small><strong>{move||count(ui,"candidate_idea")}</strong><span>"个"</span></div>
+                        </div>
+                    </div>
+                    <div class="panel-footer">
+                        <div class="button-row">
+                            <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
+                            <button class="button" on:click=move |_|ui.modal.set("revise".into())>"修改描述"</button>
+                            <button class="button quiet" on:click=move |_|ui.navigate("projects")>"切换 / 新建项目"</button>
+                        </div>
+                    </div>
+                </section>
+                <div class="quick-grid">
+                    <button class="quick-card" on:click=move |_|ui.navigate("papers")>
+                        <span class="quick-card-ic"><Icon name="book"/></span>
+                        <strong>"文献与 PDF 精读"</strong>
+                        <span>"导入论文、打开内置阅读器划线批注、划词翻译与打标签"</span>
+                    </button>
+                    <button class="quick-card" on:click=move |_|ui.navigate("ideas")>
+                        <span class="quick-card-ic"><Icon name="idea"/></span>
+                        <strong>"梳理选题思路"</strong>
+                        <span>"沉淀研究瓶颈、候选想法与近邻工作对比，配合右侧助手打磨"</span>
+                    </button>
+                    <button class="quick-card" on:click=move |_|ui.navigate("reports")>
+                        <span class="quick-card-ic"><Icon name="download"/></span>
+                        <strong>"导出成果资料"</strong>
+                        <span>"一键生成离线报告与可编辑 Markdown，随时打包带走"</span>
+                    </button>
+                </div>
+                <Show when=move||ui.project.get().is_some_and(|p|!p.tasks.is_empty())>
+                    <details>
+                        <summary>{move||format!("近期后台任务（{}）", ui.project.get().map(|p|p.tasks.len()).unwrap_or(0))}</summary>
+                        <Tasks/>
+                    </details>
+                </Show>
+            </div>
+        }>
+            <div class="view"><crate::actions::NextActions/><div class="stage-strip" aria-label="研究阶段进度">{STAFF_STAGES.into_iter().enumerate().map(|(i,stage)|view!{<div class="stage" class:done=move||{current_index.get()>i} class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) aria-current=move||ui.project.get().is_some_and(|p|p.run.stage==stage).then_some("step")><span class="stage-no">{i+1}</span>{stage.label()}</div><span class="stage-connector" class:done=move||{current_index.get()>i}></span>}).collect_view()}</div>
+                <section class="panel question"><div class="panel-top"><h2>"当前研究问题"</h2><span class="tag neutral">{move||ui.project.get().map(|p|format!("第 {} 次修订",p.project.revision)).unwrap_or_default()}</span></div><div class="panel-body"><h3 class="question-title">{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h3><p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p><div class="stats"><div class="stat"><small>"论文材料"</small><strong>{move||count(ui,"source_paper")}</strong><span>"篇"</span></div><div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div><div class="stat"><small>"研究迭代"</small><strong>{move||ui.project.get().map(|p|p.run.iteration_count).unwrap_or(0)}</strong><span>"次"</span></div></div></div>
+                    <div class="panel-footer"><div class="button-row"><button class="button" on:click=move |_|ui.modal.set("revise".into())>"修订条件"</button><button class="button" on:click=move |_|ui.import(false)>"添加论文"</button><button class="button quiet" on:click=move |_|ui.modal.set("recheck".into())>"重审阶段"</button></div></div>
+                </section>
+                <Show when=move||ui.project.get().is_some_and(|p|p.run.reason.is_some())><div class="alert"><Icon name="info"/><span>{move||ui.project.get().and_then(|p|p.run.reason).unwrap_or_default()}</span></div></Show>
+                <ScopeDecision/>
+                <section class="panel"><div class="panel-top"><h2>"阶段进度"</h2><span class="small muted">"按实际执行状态更新"</span></div><div class="stage-board">{Stage::SIMULATION.into_iter().filter(|s|*s!=Stage::Closed).map(|stage|view!{<button class="stage-card" class:done=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::Completed|StageProgressStatus::Reused))) class:now=move||ui.project.get().is_some_and(|p|p.run.stage==stage) class:cue=move||ui.project.get().is_some_and(|p|p.stage_progress.iter().any(|progress|progress.stage==stage&&matches!(progress.status,StageProgressStatus::AwaitingReview|StageProgressStatus::Blocked|StageProgressStatus::Failed))) on:click=move |_|{ui.notice.set(format!("已选中{}，可在右侧继续讨论",stage.label()));}>
+                    <span>{stage.label()}</span><span class="small muted">{move||ui.project.get().and_then(|p|p.stage_progress.iter().find(|progress|progress.stage==stage).map(|progress|progress.status.label().to_owned())).unwrap_or_else(||"未开始".into())}</span></button>}).collect_view()}</div></section>
+                <Tasks/>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn IdeasPage() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    view! {
+        <Show when=move||ui.pro_mode.get() fallback=||view!{
+            <RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("prior_work","近邻文献")]/>
+        }>
+            <RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("pilot_comparison","探索比较"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>
+        </Show>
+    }
 }
 
 #[component]
@@ -939,12 +1072,59 @@ fn Papers() -> impl IntoView {
             ui.reload_paper_meta(project_id);
         }
     });
-    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button><button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button></div><PaperSearch/><crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
-    <section class="panel"><div class="panel-top"><h2>"原始论文"</h2><span class="small muted">"原文、解析与质量复核分别保存"</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div><div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
-    <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
-            view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
-    }/>
-    </tbody></table></div></section><RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/></div>}
+    view! {
+        <div class="view">
+            <div class="button-row">
+                <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
+                <button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button>
+                <button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button>
+            </div>
+            <Show when=move||ui.pro_mode.get()>
+                <PaperSearch/>
+                <crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
+            </Show>
+            <section class="panel">
+                <div class="panel-top">
+                    <h2>"本地论文"</h2>
+                    <span class="small muted">"点击「阅读」即可批注与划词翻译"</span>
+                </div>
+                <Show when=move||ui.pro_mode.get() fallback=move||view!{
+                    <div class="panel-body">
+                        <details>
+                            <summary>"解析参数（按需调整精确解析模式与语言）"</summary>
+                            <div class="form-grid mt-12">
+                                <div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div>
+                                <div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div>
+                            </div>
+                        </details>
+                    </div>
+                }>
+                    <div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div>
+                </Show>
+                <Show when=move||ui.project.get().is_some_and(|p|p.artifacts.iter().any(|a|a.kind=="source_pdf")) fallback=||view!{
+                    <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」或「导入文件夹」，导入后即可直接精读、划线、做笔记和翻译。"</p></div>
+                }>
+                    <div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
+                        <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
+                            view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
+                        }/>
+                    </tbody></table></div>
+                </Show>
+            </section>
+            <Show when=move||ui.pro_mode.get() fallback=||view!{
+                <details>
+                    <summary>"联网检索论文（Crossref / OpenAlex / arXiv 等）"</summary>
+                    <div class="mt-12"><PaperSearch/></div>
+                </details>
+                <details>
+                    <summary>"已保存的联网文献与解析证据"</summary>
+                    <div class="mt-12"><RecordsView kinds=vec![("prior_work","联网文献"),("canonical_document","解析结果"),("evidence_claim","证据摘录")]/></div>
+                </details>
+            }>
+                <RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/>
+            </Show>
+        </div>
+    }
 }
 
 /// 论文行：阅读入口、标签 chips、收藏与已读（严格校验当前项目元数据已加载，防止切项目写脏）。
@@ -1483,7 +1663,16 @@ fn Reports() -> impl IntoView {
     }/>
     <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_artifact").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
         let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};let directory=record.body["directory"].as_str().unwrap_or("").to_owned();let files=record.body["manifest"]["files"].as_array().map(|items|items.len()).unwrap_or(0);let valid=record.body["validation"]["passed"].as_bool().unwrap_or(false);view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("机器可读 Artifact · {} 个文件",files)}</strong><small>{directory}</small><small>{if valid{"校验通过"}else{"校验未通过"}}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_research_artifact",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开 PAPER.md"</button></div>}
-    }/></div></section><IntegrityPanel/><RecordsView kinds=vec![("research_package","成果导出"),("research_artifact","机器可读 Artifact"),("final_validation","最终复核"),("failure_report","失败记录")]/></div>}
+    }/></div></section>
+    <Show when=move||ui.pro_mode.get() fallback=||view!{
+        <details>
+            <summary>"查看导出记录与历史资料"</summary>
+            <div class="mt-12"><RecordsView kinds=vec![("research_package","成果导出"),("research_artifact","Markdown 稿件")]/></div>
+        </details>
+    }>
+        <IntegrityPanel/>
+        <RecordsView kinds=vec![("research_package","成果导出"),("research_artifact","机器可读 Artifact"),("final_validation","最终复核"),("failure_report","失败记录")]/>
+    </Show></div>}
 }
 
 fn pretty_record(value: &Value) -> String {
@@ -1515,8 +1704,9 @@ fn Commands() -> impl IntoView {
             let _ = input.focus();
         }
     });
-    let actions: [(&str, &str, &str, &str); 4] = [
+    let actions: [(&str, &str, &str, &str); 5] = [
         ("create", "新建科研项目", "plus", "新建"),
+        ("toggle-pro", "切换简洁版 / 专业模式", "settings", "模式"),
         ("toggle-side", "折叠 / 展开左侧导航", "menu", "Ctrl+Shift+S"),
         ("toggle-chat", "折叠 / 展开研究助手", "idea", "Ctrl+Shift+A"),
         ("toggle-theme", "切换明暗主题", "moon", "主题"),
@@ -1532,6 +1722,10 @@ fn Commands() -> impl IntoView {
                     ui.modal.set(String::new());
                     match id {
                         "create" => ui.modal.set("create".into()),
+                        "toggle-pro" => {
+                            let next = !ui.pro_mode.get_untracked();
+                            ui.set_pro_mode(next);
+                        }
                         "toggle-side" => ui.toggle_sidebar(),
                         "toggle-chat" => ui.toggle_chat(),
                         "toggle-theme" => {
@@ -1552,7 +1746,8 @@ fn Commands() -> impl IntoView {
         <div class="command-section-label">"页面跳转"</div>
         {move||{
             let q = ui.command_query.get();
-            PAGES.iter().filter(|p|q.is_empty()||p.1.contains(&q)||p.0.contains(&q)).map(|(id,label,icon)|{
+            let pro = ui.pro_mode.get();
+            PAGES.iter().filter(|p|(pro || !is_pro_only_page(p.0)) && (q.is_empty()||p.1.contains(&q)||p.0.contains(&q))).map(|(id,label,icon)|{
                 let id=*id;
                 view!{<button class="command-result" on:click=move |_|{ui.navigate(id);ui.modal.set(String::new());}><Icon name=*icon/><span>{*label}</span></button>}
             }).collect_view()

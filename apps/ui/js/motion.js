@@ -1,15 +1,18 @@
-// HAOPaper · Smooth Motion Engine (inspired by yetone/magpie)
-// 1) Spring-physics gliding sidebar highlight (.nav-top-hl) with scroll-container clip guard
-// 2) Pointer-tracking sidebar torchlight (.navlamp) — disabled on touch & prefers-reduced-motion
+// HAOPaper · Magpie Smooth Motion Engine (inspired by yetone/magpie)
+// 1) Spring-physics gliding sidebar pill (.nav-top-hl) with scroll-container clip guard
+// 2) Authentic Magpie pointer-tracking torchlight (.navlamp: radial text --lx + icon heat --iw)
 // 3) Gliding segmented-tab thumb (.tab-thumb) via Web Animations API (committed ARIA state only)
-// 4) Draggable & keyboard-resizable sidebar/assistant split edges (.pane-edge) persisted in localStorage
+// 4) Buoyant page view-in + subtle top-card stagger + Pro-mode sidebar cascade unroll
+// 5) Draggable & keyboard-resizable split pane edges (.pane-edge) persisted in localStorage
 (() => {
   const mqReduce = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const calm = () => Boolean(mqReduce?.matches);
   const NAV_EASE = 'cubic-bezier(.32, .72, 0, 1)';
+  const VIEW_EASE = 'cubic-bezier(.25, 1, .5, 1)';
+  const OUT_EASE = 'cubic-bezier(.16, 1, .3, 1)';
 
-  /* ── 1. Spring-physics gliding sidebar active highlight (Magpie navTopGo) ── */
-  const SPRING = { response: 0.36, damping: 0.88 };
+  /* ── 1. Spring-physics gliding sidebar active pill (Magpie navTopGo) ── */
+  const SPRING = { response: 0.32, damping: 0.86 };
   const navState = {
     container: null,
     hl: null,
@@ -61,11 +64,15 @@
         navState.ro.observe(scrollArea);
         if (!scrollArea.dataset.hlScroll) {
           scrollArea.dataset.hlScroll = '1';
-          scrollArea.addEventListener('scroll', () => {
-            if (!navState.raf && navState.row && navState.hl && !navState.hl.hidden) {
-              navPut(navState.row);
-            }
-          }, { passive: true });
+          scrollArea.addEventListener(
+            'scroll',
+            () => {
+              if (!navState.raf && navState.row && navState.hl && !navState.hl.hidden) {
+                navPut(navState.row);
+              }
+            },
+            { passive: true }
+          );
         }
       }
     }
@@ -86,7 +93,6 @@
     if (!navState.hl || !navState.container) return;
     navState.hl.style.transform = `translateY(${navState.y.toFixed(2)}px)`;
     navState.hl.style.height = `${navState.h.toFixed(2)}px`;
-    // Clip highlight cleanly to .side-scroll viewport when active row lives inside the scroll region
     const scrollArea = navState.row?.closest?.('.side-scroll');
     if (scrollArea) {
       const sideRect = navState.container.getBoundingClientRect();
@@ -133,10 +139,10 @@
     navDraw();
 
     const settled =
-      Math.abs(target.y - navState.y) < 0.35 &&
-      Math.abs(navState.vy) < 0.8 &&
-      Math.abs(target.h - navState.h) < 0.35 &&
-      Math.abs(navState.vh) < 0.8;
+      Math.abs(target.y - navState.y) < 0.3 &&
+      Math.abs(navState.vy) < 0.7 &&
+      Math.abs(target.h - navState.h) < 0.3 &&
+      Math.abs(navState.vh) < 0.7;
 
     if (settled) {
       navPut(navState.row);
@@ -164,14 +170,18 @@
     const appearing = hl.hidden;
     hl.hidden = false;
     if (!navState.seen) {
-      requestAnimationFrame(() => requestAnimationFrame(() => { navState.seen = !hl.hidden; }));
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          navState.seen = !hl.hidden;
+        })
+      );
     }
     if (appearing || !glide || calm()) {
       if (navState.raf) cancelAnimationFrame(navState.raf);
       navState.raf = 0;
       navPut(valid);
       if (appearing && glide && !calm()) {
-        hl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: NAV_EASE });
+        hl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: NAV_EASE });
       }
       return;
     }
@@ -183,7 +193,7 @@
 
   const activeNavRow = () => document.querySelector('.sidebar .nav-item[aria-current="page"]');
 
-  /* ── 2. Sidebar Pointer-Tracking Torchlight (disabled on touch & prefers-reduced-motion) ── */
+  /* ── 2. Authentic Magpie Pointer-Tracking Torchlight (navlamp.js) ── */
   const lit = new Map();
   let lampAt = null;
   let lampTx = 0;
@@ -204,6 +214,7 @@
         el.classList.remove('lit');
         el.style.removeProperty('--si');
         el.style.removeProperty('--rx');
+        el.style.removeProperty('--lx');
         el.style.removeProperty('--iw');
       }
     }
@@ -218,8 +229,9 @@
   syncLampClass();
   mqReduce?.addEventListener?.('change', syncLampClass);
 
+  // Magpie's exact 36px radial torchlight heat falloff
   const heat = (d) =>
-    d <= 0.14 ? 1 : d <= 0.48 ? 1 - ((d - 0.14) / 0.34) * 0.55 : Math.max(0, 0.45 * (1 - (d - 0.48) / 0.52));
+    d <= 0.12 ? 1 : d <= 0.45 ? 1 - ((d - 0.12) / 0.33) * 0.55 : Math.max(0, 0.45 * (1 - (d - 0.45) / 0.55));
 
   function lampFrame() {
     lampRaf = 0;
@@ -234,7 +246,7 @@
 
     for (const [label, v] of lit) {
       const to = label === row ? 1 : 0;
-      const now = v + (to - v) * (to > v ? 0.22 : 0.11);
+      const now = v + (to - v) * (to > v ? 0.22 : 0.1);
       const btn = label.parentElement;
       const ic = btn && btn.querySelector(':scope > svg.icon');
       if (!to && (now < 0.01 || !label.isConnected)) {
@@ -244,6 +256,7 @@
           el.classList.remove('lit');
           el.style.removeProperty('--si');
           el.style.removeProperty('--rx');
+          el.style.removeProperty('--lx');
           el.style.removeProperty('--iw');
         }
         continue;
@@ -257,11 +270,12 @@
       }
       label.classList.add('lit');
       label.style.setProperty('--si', now.toFixed(3));
+      label.style.setProperty('--lx', `${(lampX - label.getBoundingClientRect().left).toFixed(1)}px`);
       if (ic) {
         const b = ic.getBoundingClientRect();
         ic.classList.add('lit');
         ic.style.setProperty('--si', now.toFixed(3));
-        ic.style.setProperty('--iw', heat(Math.abs(lampX - (b.left + b.width / 2)) / 42).toFixed(3));
+        ic.style.setProperty('--iw', heat(Math.abs(lampX - (b.left + b.width / 2)) / 36).toFixed(3));
       }
     }
     if (busy) lampRaf = requestAnimationFrame(lampFrame);
@@ -271,25 +285,32 @@
     if (!calm() && !lampRaf) lampRaf = requestAnimationFrame(lampFrame);
   };
 
-  document.addEventListener('pointermove', (e) => {
-    if (calm() || e.pointerType === 'touch' || !e.target?.closest) {
-      if (lampAt) { lampAt = null; runLamp(); }
-      return;
-    }
-    const btn = e.target.closest('.sidebar .nav-item');
-    const label = btn && btn.querySelector(':scope > .nav-text');
-    if (label && !lampAt) lampX = e.clientX;
-    lampTx = e.clientX;
-    if (label !== lampAt) lampAt = label;
-    if (lampAt || lit.size) runLamp();
-  }, { passive: true });
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (calm() || e.pointerType === 'touch' || !e.target?.closest) {
+        if (lampAt) {
+          lampAt = null;
+          runLamp();
+        }
+        return;
+      }
+      const btn = e.target.closest('.sidebar .nav-item');
+      const label = btn && btn.querySelector(':scope > .nav-text');
+      if (label && !lampAt) lampX = e.clientX;
+      lampTx = e.clientX;
+      if (label !== lampAt) lampAt = label;
+      if (lampAt || lit.size) runLamp();
+    },
+    { passive: true }
+  );
 
   document.documentElement.addEventListener('pointerleave', () => {
     lampAt = null;
     runLamp();
   });
 
-  /* ── 3. Gliding Segmented Tab Thumb (committed ARIA state only, zero drag-out flash) ── */
+  /* ── 3. Gliding Segmented Tab Thumb (committed ARIA state only) ── */
   const tabBoxes = new WeakMap();
   const observedTabs = new Set();
   const tabRO = window.ResizeObserver
@@ -363,9 +384,9 @@
   }
 
   /* ── 4. Draggable & Keyboard-Resizable Split Pane Edges (Magpie sideDrag) ── */
-  const SIDE_MIN = 186;
-  const SIDE_MAX = 320;
-  const SIDE_DEFAULT = 228;
+  const SIDE_MIN = 184;
+  const SIDE_MAX = 300;
+  const SIDE_DEFAULT = 224;
   const CHAT_MIN = 280;
   const CHAT_MAX = 480;
   const CHAT_DEFAULT = 336;
@@ -392,7 +413,9 @@
     const key = kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w';
     document.documentElement.style.setProperty(prop, `${clamped}px`);
     edge?.setAttribute('aria-valuenow', String(clamped));
-    try { localStorage.setItem(key, String(clamped)); } catch {}
+    try {
+      localStorage.setItem(key, String(clamped));
+    } catch {}
     return clamped;
   }
 
@@ -401,7 +424,9 @@
     const key = kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w';
     document.documentElement.style.removeProperty(prop);
     edge?.setAttribute('aria-valuenow', String(kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT));
-    try { localStorage.removeItem(key); } catch {}
+    try {
+      localStorage.removeItem(key);
+    } catch {}
   }
 
   function wireEdge(edge) {
@@ -414,7 +439,10 @@
     edge.setAttribute('aria-valuemin', String(min));
     edge.setAttribute('aria-valuemax', String(max));
     const initEl = document.querySelector(targetSel);
-    edge.setAttribute('aria-valuenow', String(Math.round(initEl?.getBoundingClientRect().width || (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT))));
+    edge.setAttribute(
+      'aria-valuenow',
+      String(Math.round(initEl?.getBoundingClientRect().width || (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT)))
+    );
 
     edge.addEventListener('dblclick', () => resetPaneWidth(kind, edge));
 
@@ -426,7 +454,7 @@
         return;
       }
       const el = document.querySelector(targetSel);
-      const cur = el ? el.getBoundingClientRect().width : (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT);
+      const cur = el ? el.getBoundingClientRect().width : kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT;
       const delta = (e.key === 'ArrowRight' ? 16 : -16) * (kind === 'side' ? 1 : -1);
       setPaneWidth(kind, cur + delta, edge);
     });
@@ -439,7 +467,7 @@
       document.body.classList.add('pane-dragging');
       const startX = e.clientX;
       const targetEl = document.querySelector(targetSel);
-      const baseW = targetEl ? targetEl.getBoundingClientRect().width : (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT);
+      const baseW = targetEl ? targetEl.getBoundingClientRect().width : kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT;
       let width = baseW;
       let ended = false;
 
@@ -468,9 +496,51 @@
     });
   }
 
+  /* ── 5. Buoyant Page Entrance + Card Stagger + Pro Sidebar Unroll ── */
+  function animatePageEntrance() {
+    if (calm()) return;
+    const stage = document.querySelector('.page-stage');
+    if (!stage) return;
+    stage.getAnimations().forEach((a) => a.cancel());
+    stage.animate(
+      [
+        { opacity: 0, transform: 'translateY(6px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      { duration: 220, easing: VIEW_EASE }
+    );
+    const cards = stage.querySelectorAll('.view > .stage-strip, .view > .panel, .view > .quick-grid > .quick-card');
+    const limit = Math.min(cards.length, 5);
+    for (let i = 0; i < limit; i++) {
+      const el = cards[i];
+      el.animate(
+        [
+          { opacity: 0, transform: 'translateY(8px) scale(.992)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' },
+        ],
+        { duration: 260, delay: i * 26, easing: OUT_EASE, fill: 'backwards' }
+      );
+    }
+  }
+
+  function animateProSidebarUnroll() {
+    if (calm()) return;
+    const rows = document.querySelectorAll('.sidebar .pro-nav-item');
+    rows.forEach((row, i) => {
+      row.animate(
+        [
+          { opacity: 0, transform: 'translateY(-6px) scale(.985)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' },
+        ],
+        { duration: 260, delay: 20 + i * 24, easing: OUT_EASE, fill: 'backwards' }
+      );
+    });
+  }
+
   /* ── Sync observer for Leptos reactive DOM updates ── */
   let syncQueued = false;
   let lastPage = '';
+  let lastPro = '';
 
   function syncAll() {
     syncQueued = false;
@@ -484,24 +554,21 @@
     }
 
     const page = document.documentElement.getAttribute('data-page') || '';
+    const pro = document.documentElement.getAttribute('data-pro') || '';
     const pageChanged = Boolean(lastPage && page !== lastPage);
+    const proTurnedOn = lastPro === '0' && pro === '1';
     lastPage = page;
+    lastPro = pro;
 
     const currentRow = activeNavRow();
     navGo(currentRow, pageChanged || Boolean(navState.seen));
 
+    if (proTurnedOn) {
+      animateProSidebarUnroll();
+    }
+
     if (pageChanged) {
-      const stage = document.querySelector('.page-stage');
-      if (stage && !calm()) {
-        stage.getAnimations().forEach((a) => a.cancel());
-        stage.animate(
-          [
-            { opacity: 0, transform: 'translateY(5px)' },
-            { opacity: 1, transform: 'translateY(0)' },
-          ],
-          { duration: 190, easing: NAV_EASE }
-        );
-      }
+      animatePageEntrance();
       const scroller = document.querySelector('.workspace-main');
       if (scroller) scroller.scrollTop = 0;
       if (window.scrollY > 0) window.scrollTo(0, 0);
@@ -524,7 +591,7 @@
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['aria-current', 'aria-pressed', 'data-page'],
+      attributeFilter: ['aria-current', 'aria-pressed', 'data-page', 'data-pro'],
     });
     queueSync();
   };

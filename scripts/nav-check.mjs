@@ -78,12 +78,15 @@ await tab.waitForTimeout(900);
 const outDir = join(root, '.impeccable', 'review', 'nav-check');
 mkdirSync(outDir, {recursive:true});
 const results = [];
-const clicks = [['overview','研究总览'],['papers','文献与证据'],['ideas','选题与辩论'],['theory','理论工作台'],['simulation','仿真中心'],['reports','成果资料'],['branches','研究分支'],['policies','策略归档']];
-for (const [id,label] of clicks) {
+// 1. Default V1 simple mode: verify clean 5-item sidebar
+const simpleCount = await tab.locator('.sidebar .nav-item').count();
+results.push({label: 'simple-nav-count', expected: 5, page: simpleCount, heading: `${simpleCount} items`, current: []});
+const simpleClicks = [['overview','研究总览'],['papers','文献与 PDF'],['ideas','选题思路'],['reports','成果资料'],['settings','设置']];
+for (const [id,label] of simpleClicks) {
   const nav = tab.locator('.nav-item', {hasText: label}).first();
   if (!(await nav.count())) { results.push({label,error:'nav item missing'}); continue; }
   await nav.click();
-  await tab.waitForTimeout(500);
+  await tab.waitForTimeout(450);
   const state = await tab.evaluate(() => ({
     page: localStorage.getItem('haopaper-page'),
     heading: document.querySelector('.page-heading h1')?.textContent?.trim() ?? '',
@@ -93,12 +96,38 @@ for (const [id,label] of clicks) {
   results.push({label, expected:id, ...state});
   await tab.screenshot({path: join(outDir, `click-${id}.png`)});
 }
+// 2. Toggle Pro mode via footer button -> verify pro pages appear and navigate cleanly
+await tab.locator('.footer-mode-btn').click();
+await tab.waitForTimeout(450);
+const proClicks = [['theory','理论工作台'],['simulation','仿真中心'],['branches','研究分支'],['policies','策略归档']];
+for (const [id,label] of proClicks) {
+  const nav = tab.locator('.nav-item', {hasText: label}).first();
+  if (!(await nav.count())) { results.push({label,error:'pro nav item missing'}); continue; }
+  await nav.click();
+  await tab.waitForTimeout(450);
+  const state = await tab.evaluate(() => ({
+    page: localStorage.getItem('haopaper-page'),
+    heading: document.querySelector('.page-heading h1')?.textContent?.trim() ?? '',
+    current: [...document.querySelectorAll('.nav-item[aria-current="page"]')].map(e => e.textContent.trim()),
+    errors: [...document.querySelectorAll('.alert.error')].map(e => e.textContent.trim().slice(0,160)),
+  }));
+  results.push({label, expected:id, ...state});
+  await tab.screenshot({path: join(outDir, `click-${id}.png`)});
+}
+// 3. Turn Pro mode back OFF while on policies -> must safely fall back to overview!
+await tab.locator('.footer-mode-btn').click();
+await tab.waitForTimeout(450);
+const fallbackPage = await tab.evaluate(() => localStorage.getItem('haopaper-page'));
+results.push({label: 'pro-off-fallback', expected: 'overview', page: fallbackPage, heading: fallbackPage, current: []});
 const report = {results, problems:[...new Set(problems)]};
 writeFileSync(join(outDir,'report.json'), JSON.stringify(report, null, 2));
+let failed = false;
 for (const r of results) {
   const ok = r.expected === r.page;
-  console.log(`${ok?'ok':'!!'} ${r.label}: page=${r.page}${ok?'':` (expected ${r.expected})`} heading="${r.heading}" current=[${r.current.join('|')}]${r.errors?.length?` errors=${r.errors.join(' | ')}`:''}`);
+  if (!ok) failed = true;
+  console.log(`${ok?'ok':'!!'} ${r.label}: page=${r.page}${ok?'':` (expected ${r.expected})`} heading="${r.heading}" current=[${(r.current||[]).join('|')}]${r.errors?.length?` errors=${r.errors.join(' | ')}`:''}`);
 }
 console.log(`pageerrors: ${[...new Set(problems)].join(' | ') || 'none'}`);
+if (failed || problems.length) process.exitCode = 1;
 await browser.close();
 server.close(); server.closeAllConnections();

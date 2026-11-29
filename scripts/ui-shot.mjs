@@ -266,7 +266,10 @@ for (const theme of themes) {
     const tab = await context.newPage();
     const problems = [];
     tab.on('pageerror', e => problems.push(String(e.message).slice(0, 160)));
-    await tab.addInitScript(t => localStorage.setItem('haopaper-theme', t), theme);
+    await tab.addInitScript(({t, pro}) => {
+      localStorage.setItem('haopaper-theme', t);
+      localStorage.setItem('haopaper-pro-mode', pro ? '1' : '0');
+    }, {t: theme, pro: process.argv.includes('--pro') || verifySync});
     await tab.goto(`http://127.0.0.1:${server.address().port}/`, {waitUntil: 'load'});
     await tab.waitForSelector('.app', {timeout: 15000});
     await tab.evaluate(async p => {

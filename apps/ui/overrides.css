@@ -1,56 +1,111 @@
-/* HAOPaper · Component extensions in Jet-Age Airline Ticket Wallet language:
-   stamped alerts, carbon-copy usage meters, hairline-ruled 20-stage ticket matrix, Carrier Navy modal chrome. */
+/* HAOPaper · Component extensions in Magpie Quiet Desktop language:
+   V1 quick-action cards, Pro Mode toggle banner, soft alerts, smooth modal pop-in, responsive grids. */
 @layer components {
   button:disabled {
     cursor: not-allowed;
-    opacity: .46;
+    opacity: .48;
     border-color: var(--line);
     box-shadow: none;
   }
 
-  /* ── Official Stamped Alerts ── */
+  /* ── Quiet Soft Alerts ── */
   .alert {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
-    padding: 12px 15px;
-    border: 1px solid color-mix(in oklch, var(--amber) 52%, transparent);
+    gap: 9px;
+    padding: 11px 14px;
+    border: 1px solid color-mix(in srgb, var(--amber) 32%, var(--line));
     background: var(--amber-bg);
     border-radius: var(--radius);
     color: var(--amber);
-    font-size: 13px;
-    margin-bottom: 14px;
+    font-size: 12.5px;
+    margin-bottom: 12px;
     overflow-wrap: anywhere;
   }
 
-  .alert > span { flex: 1; line-height: 1.7; }
-  .alert .icon { color: var(--amber); margin-top: 3px; }
-  .alert .text-link { color: inherit; padding: 0 4px; white-space: nowrap; }
+  .alert > span { flex: 1; line-height: 1.65; }
+  .alert .icon { color: var(--amber); margin-top: 2px; }
+  .alert .text-link { color: inherit; padding: 0 5px; white-space: nowrap; }
 
   .alert.error {
     color: var(--red);
     background: var(--red-bg);
-    border-color: color-mix(in oklch, var(--red) 58%, transparent);
+    border-color: color-mix(in srgb, var(--red) 35%, var(--line));
   }
 
   .alert.error .icon { color: var(--red); }
-  .form-error { color: var(--red) !important; margin-top: 12px !important; font-size: 12.5px; }
+  .form-error { color: var(--red) !important; margin-top: 10px !important; font-size: 12.5px; }
 
-  /* ── Dispatch Action Grid & Carbon-Copy Telemetry Line (NextActions) ── */
+  /* ── V1 Quick Action Cards (Overview Simple Core) ── */
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .quick-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--card-radius);
+    background: var(--surface);
+    box-shadow: var(--card-shadow);
+    text-align: left;
+    transition: border-color .16s var(--ease), transform .18s var(--ease-out), box-shadow .18s var(--ease);
+  }
+
+  .quick-card:hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--accent-line);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(20, 22, 30, .07);
+  }
+
+  .quick-card-ic {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    margin-bottom: 2px;
+  }
+
+  .quick-card strong { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .quick-card span { font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+  /* ── Pro Mode Feature Toggle Row (Settings) ── */
+  .pro-mode-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 15px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--card-radius);
+    background: var(--surface);
+    box-shadow: var(--card-shadow);
+  }
+
+  .pro-mode-card h3 { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .pro-mode-card p { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.6; max-width: 56ch; }
+
+  /* ── NextActions (Pro Mode) ── */
   .next-action-callout {
     padding: 10px 13px;
-    border: 1px solid var(--carbon-line);
-    border-radius: var(--control-radius);
-    background: var(--carbon-bg);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius);
+    background: var(--accent-soft);
     color: var(--text);
     font-size: 13px;
-    line-height: 1.65;
+    line-height: 1.6;
   }
 
-  .next-action-callout strong {
-    color: var(--carbon);
-    font-weight: 700;
-  }
+  .next-action-callout strong { color: var(--accent-text); font-weight: 620; }
 
   .action-grid {
     display: flex;
@@ -59,40 +114,34 @@
   }
 
   .action-grid .button {
-    flex: 1 1 142px;
+    flex: 1 1 138px;
     justify-content: center;
-    padding: 9px 12px;
     font-size: 12.5px;
   }
 
-  .action-grid .button:not(.primary) {
-    background: var(--canvas);
-    border-color: var(--control-line);
-  }
-
   .action-grid .button:not(.primary):hover:not(:disabled) {
-    background: var(--carbon-bg);
-    border-color: var(--carbon);
-    color: var(--carbon-text);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent-text);
   }
 
   .usage-line {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 14px;
-    padding: 9px 12px;
-    border-radius: var(--control-radius);
-    background: var(--carbon-bg);
-    border: 1px dashed var(--carbon-line);
-    font: 600 11.5px/1.5 var(--mono);
-    color: var(--carbon);
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    border: 1px solid var(--line-2);
+    font: 500 11.5px/1.5 var(--mono);
+    color: var(--muted);
   }
 
   /* ── Forms & Settings Rows ── */
   .form-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    gap: 12px;
   }
 
   .form-grid .field { min-width: 0; margin-top: 0; }
@@ -101,16 +150,16 @@
   .check-field {
     display: flex;
     align-items: center;
-    gap: 9px;
-    margin-top: 14px;
+    gap: 8px;
+    margin-top: 12px;
     font-size: 13px;
     cursor: pointer;
   }
 
   .check-field input {
-    accent-color: var(--carbon);
-    width: 16px;
-    height: 16px;
+    accent-color: var(--fill);
+    width: 15px;
+    height: 15px;
     margin: 0;
   }
 
@@ -118,13 +167,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
-    min-height: 56px;
-    padding: 13px 4px;
+    gap: 12px;
+    min-height: 52px;
+    padding: 11px 2px;
     overflow-wrap: anywhere;
   }
 
-  .provider-row + .provider-row { border-top: 1px dashed var(--line); }
+  .provider-row + .provider-row { border-top: 1px solid var(--line-2); }
   .provider-row > div:first-child { min-width: 0; }
 
   .sync-switch {
@@ -133,82 +182,80 @@
     gap: 7px;
     font-size: 12px;
     color: var(--muted);
-    font-weight: 540;
+    font-weight: 500;
     cursor: pointer;
   }
 
-  /* ── Record List Rows (with content-visibility: auto) ── */
+  /* ── Record List Rows ── */
   .record-row {
     display: flex;
     width: 100%;
-    gap: 18px;
+    gap: 16px;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 18px;
-    min-height: 64px;
+    padding: 13px 16px;
+    min-height: 60px;
     text-align: left;
     border: 0;
     border-radius: 0;
     background: transparent;
     content-visibility: auto;
-    contain-intrinsic-size: auto 76px;
-    transition: background .14s var(--ease-out);
+    contain-intrinsic-size: auto 72px;
+    transition: background-color .14s var(--ease);
   }
 
-  .record-row:not(:disabled):hover {
-    background: color-mix(in oklch, var(--carbon-bg) 48%, var(--surface));
-  }
-
-  .record-row + .record-row { border-top: 1px solid var(--line); }
+  .record-row:active:not(:disabled) { transform: none; }
+  .record-row:not(:disabled):hover { background: var(--surface-2); }
+  .record-row + .record-row { border-top: 1px solid var(--line-2); }
   .record-row > div { min-width: 0; }
-  .record-row p { font-size: 12.5px; color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; max-width: 74ch; }
+  .record-row p { font-size: 12.5px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; max-width: 72ch; }
 
   .record-meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 8px;
-    font: 600 11px var(--mono);
-    color: var(--carbon);
+    gap: 8px;
+    margin-top: 6px;
+    font: 500 11px var(--mono);
+    color: var(--muted);
   }
 
   .search-field {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 12px;
+    gap: 9px;
+    padding: 0 11px;
     background: var(--surface);
     border: 1px solid var(--control-line);
     border-radius: var(--radius);
-    transition: border-color .16s var(--ease-out), box-shadow .16s var(--ease-out);
+    transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
   }
 
   .search-field:focus-within {
-    border-color: var(--carbon);
-    box-shadow: 0 0 0 2px color-mix(in oklch, var(--carbon) 20%, transparent);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
   }
 
-  .search-field svg { color: var(--carbon); }
-  .search-field input { flex: 1; border: 0; background: transparent; padding: 9px 4px; }
+  .search-field svg { color: var(--muted); }
+  .search-field input { flex: 1; border: 0; background: transparent; padding: 8px 2px; }
   .search-field input:focus-visible { outline: 0; }
 
   .pagination {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
-    margin-top: 4px;
-    font: 600 11.5px var(--mono);
-    color: var(--carbon);
+    gap: 12px;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--muted);
   }
 
-  /* ── Signature Move 3: Official Stamped 20-Stage Ticket Matrix ── */
+  /* ── 20-Stage Matrix (Pro Mode) ── */
   .stage-board {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
-    padding: 14px;
-    background: var(--canvas);
+    padding: 12px;
+    background: var(--surface-2);
   }
 
   .stage-card {
@@ -216,141 +263,109 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    min-height: 62px;
+    gap: 7px;
+    padding: 9px 11px;
+    min-height: 58px;
     border: 1px solid var(--line);
-    border-radius: var(--control-radius);
+    border-radius: 9px;
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: 560;
     color: var(--text);
     background: var(--surface);
     text-align: left;
-    transition: background .16s var(--ease-out), border-color .16s var(--ease-out), transform .14s var(--ease-out);
+    transition: background-color .15s var(--ease), border-color .15s var(--ease), transform .14s var(--ease-out);
   }
 
   .stage-card:not(:disabled):hover {
-    background: var(--surface-raised);
-    border-color: var(--carbon);
+    border-color: var(--accent-line);
     transform: translateY(-1px);
   }
 
   .stage-card .small {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
     padding: 1px 6px;
-    border-radius: var(--micro-radius);
-    border: 1px solid var(--line);
-    background: var(--canvas);
-    font: 650 10.5px/1.35 var(--mono);
-    color: var(--faint);
-  }
-
-  .stage-card.done {
-    background: var(--surface);
+    border-radius: var(--pill-radius);
+    background: var(--subtle);
+    font: 540 10.5px/1.35 var(--mono);
     color: var(--muted);
-    border-color: var(--line);
   }
 
-  .stage-card.done .small {
-    color: var(--carbon);
-    background: var(--carbon-bg);
-    border-color: var(--carbon-line);
-  }
-
-  .stage-card.now {
-    background: var(--live-bg);
-    color: var(--live-text);
-    font-weight: 700;
-    border-color: color-mix(in oklch, var(--live) 60%, transparent);
-  }
-
-  .stage-card.now .small {
-    color: var(--on-primary);
-    background: var(--live);
-    border-color: var(--live);
-  }
-
-  .stage-card.cue {
-    background: var(--red-bg);
-    color: var(--text);
-    border-color: color-mix(in oklch, var(--red) 62%, transparent);
-  }
-
-  .stage-card.cue .small {
-    color: var(--red);
-    background: var(--surface);
-    border-color: var(--red);
-    letter-spacing: .04em;
-  }
+  .stage-card.done { color: var(--muted); }
+  .stage-card.done .small { color: var(--accent-text); background: var(--accent-soft); }
+  .stage-card.now { background: var(--live-bg); color: var(--live-text); border-color: color-mix(in srgb, var(--live) 40%, var(--line)); }
+  .stage-card.now .small { color: #ffffff; background: var(--live); }
+  .stage-card.cue { background: var(--red-bg); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+  .stage-card.cue .small { color: var(--red); background: var(--surface); }
 
   /* ── Welcome & Empty States ── */
   .welcome {
-    padding: 40px 36px;
-    margin-top: 12px;
+    padding: 36px 32px;
+    margin-top: 8px;
   }
 
   .welcome h2 {
-    font-size: 24px;
-    font-weight: 740;
+    font-size: 22px;
+    font-weight: 660;
     letter-spacing: -.02em;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
   }
 
   .welcome-lead {
     color: var(--primary);
-    font: 700 13px var(--mono);
-    margin-bottom: 12px;
+    font-size: 13px;
+    font-weight: 560;
+    margin-bottom: 10px;
   }
 
   .welcome > p:not(.welcome-lead) {
     color: var(--muted);
-    max-width: 56ch;
-    font-size: 14px;
-    line-height: 1.85;
-    margin-bottom: 24px;
+    max-width: 54ch;
+    font-size: 13.5px;
+    line-height: 1.8;
+    margin-bottom: 20px;
   }
 
   .welcome-steps {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-    margin-top: 28px;
-    padding-top: 22px;
-    border-top: 1px dashed var(--control-line);
-    font: 600 12px var(--mono);
-    color: var(--carbon);
+    gap: 8px;
+    margin-top: 24px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-2);
+    font-size: 12px;
+    font-weight: 540;
+    color: var(--text-2);
   }
 
   .welcome-steps span {
-    padding: 10px 12px;
-    border-radius: var(--control-radius);
-    background: var(--carbon-bg);
-    border: 1px solid var(--carbon-line);
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-2);
   }
 
   .empty-state {
-    padding: 36px 24px;
+    padding: 34px 20px;
     text-align: center;
   }
 
   .empty-state .icon {
-    width: 30px;
-    height: 30px;
-    color: var(--carbon);
+    width: 28px;
+    height: 28px;
+    color: var(--muted);
     margin: 0 auto 10px;
   }
 
   .empty-state p {
     color: var(--muted);
     font-size: 12.5px;
-    line-height: 1.8;
-    margin: 8px auto 0;
-    max-width: 48ch;
+    line-height: 1.75;
+    margin: 6px auto 0;
+    max-width: 46ch;
   }
 
-  /* ── Modal Overlay ── */
+  /* ── Modal Overlay (Magpie pop-fade + pop-in) ── */
   .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -360,80 +375,79 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px;
+    padding: 20px;
     overscroll-behavior: contain;
-    transition: opacity .2s var(--ease-out);
+    animation: mp-fade .16s var(--ease-out);
   }
 
   .app-dialog {
-    width: min(760px, 100%);
+    width: min(680px, 100%);
     max-height: 90dvh;
-    border: 1.5px solid var(--rule-strong);
+    border: 1px solid var(--line);
     border-radius: var(--float-radius);
     background: var(--surface);
     box-shadow: var(--shadow);
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    transition: opacity .2s var(--ease-out), transform .24s var(--ease-enter);
+    animation: mp-pop .24s var(--ease-enter);
   }
 
-  @starting-style {
-    .modal-backdrop { opacity: 0; }
-    .app-dialog { opacity: 0; transform: translateY(10px) scale(.98); }
+  @keyframes mp-fade {
+    from { opacity: 0; }
+  }
+
+  @keyframes mp-pop {
+    from { opacity: 0; transform: translateY(8px) scale(.975); }
   }
 
   .document-content {
-    font: 13.5px/1.85 var(--font);
+    font: 13.5px/1.8 var(--font);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--text);
   }
 
-  .app-dialog:has(.evidence-columns) { width: min(1120px, 100%); }
+  .app-dialog:has(.evidence-columns) { width: min(1080px, 100%); }
 
   .evidence-columns {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 22px;
+    gap: 20px;
     align-items: start;
   }
 
   .evidence-columns > div { min-width: 0; }
 
   .evidence-columns blockquote {
-    border: 1px solid var(--carbon-line);
-    border-radius: var(--control-radius);
-    padding: 12px 14px;
-    background: var(--carbon-bg);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius);
+    padding: 11px 13px;
+    background: var(--accent-soft);
     white-space: pre-wrap;
   }
 
   .panel-body > form { display: grid; gap: 12px; }
-  .panel-body > form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; }
+  .panel-body > form label { display: grid; gap: 5px; font-size: 12.5px; font-weight: 560; }
   .panel-body > form select, .panel-body > form textarea { width: 100%; min-width: 0; }
   .panel-body svg { max-width: 100%; }
 
-  [data-page="papers"] form.panel .button-row input { flex: 2 1 280px; }
-  [data-page="papers"] form.panel .button-row select { flex: 0 1 180px; }
-  [data-page="papers"] .panel-body > form {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    align-items: end;
-  }
-  [data-page="papers"] .panel-body > form > button { justify-self: start; }
+  [data-page="papers"] form.panel .button-row input { flex: 2 1 260px; }
+  [data-page="papers"] form.panel .button-row select { flex: 0 1 160px; }
 
   .preserve-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
   .stage-strip > .stage-connector:last-child { display: none; }
-  .view > .tabs { margin-bottom: 0; }
   .button-row select { flex: 1; min-width: 120px; }
-
   .nav-scrim { display: none; }
 
-  @container panel (max-width: 580px) {
+  @container workspace (max-width: 680px) {
+    .quick-grid { grid-template-columns: 1fr; }
+  }
+
+  @container panel (max-width: 560px) {
     .form-grid { grid-template-columns: 1fr; }
     .provider-row { align-items: flex-start; flex-direction: column; }
     .welcome-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    [data-page="papers"] .panel-body > form { grid-template-columns: 1fr; }
   }
 }
 
@@ -448,25 +462,18 @@
 
 @media (max-width: 700px) {
   .form-grid { grid-template-columns: 1fr; }
-  .welcome { padding: 24px 18px; }
-  .modal-backdrop { padding: 12px; }
-  .stage-board { grid-template-columns: 1fr; }
-  .welcome-steps { grid-template-columns: 1fr; }
-  .nav-scrim {
+  .pro-mode-card { flex-direction: column; align-items: flex-start; }
+  .nav-open .nav-scrim {
     display: block;
     position: fixed;
-    inset: 52px 0 0;
-    z-index: 49;
+    inset: 46px 0 0 0;
+    z-index: 51;
     border: 0;
     border-radius: 0;
     background: var(--scrim);
-    backdrop-filter: blur(3px);
+    backdrop-filter: blur(2px);
   }
-  .nav-open .sidebar {
-    z-index: 52;
-    width: min(280px, 86vw);
-    padding-top: 14px;
-    border-right: 1px solid var(--shell-line);
-  }
-  .nav-open .sidebar .nav-item { padding-block: 10px; }
+  .modal-backdrop { padding: 12px; }
+  .app-dialog { max-height: 92dvh; }
+  .dialog-content { padding: 14px; }
 }

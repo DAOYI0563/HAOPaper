@@ -16,12 +16,69 @@ pub async fn persist(ui: Ui, settings: Settings) -> Result<(), String> {
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
+    let ui = expect_context::<Ui>();
     let tab = RwSignal::new("providers");
-    view! {<div class="view"><div class="tabs" role="group" aria-label="设置分组">{[("providers","生成模型"),("judgment","结构化判断"),("routes","阶段与角色"),("services","文献与解析"),("compute","计算目标"),("browser","浏览器"),("workspace","工作区")].into_iter().map(|(id,label)|view!{<button type="button" aria-pressed=move||if tab.get()==id{"true"}else{"false"} on:click=move |_|tab.set(id)>{label}</button>}).collect_view()}</div>{move||match tab.get(){
-        "browser"=>view!{<crate::browser::BrowserSettings/>}.into_any(),
-        "judgment"=>view!{<JudgmentSettings/>}.into_any(),
-        "routes"=>view!{<Routes/>}.into_any(),"services"=>view!{<Services/>}.into_any(),"compute"=>view!{<crate::compute_settings::ComputeSettings/>}.into_any(),"workspace"=>view!{<WorkspaceSettings/>}.into_any(),_=>view!{<Providers/><ProtocolChecks/>}.into_any()
-    }}</div>}
+    Effect::new(move |_| {
+        if !ui.pro_mode.get()
+            && matches!(
+                tab.get_untracked(),
+                "judgment" | "services" | "compute" | "browser"
+            )
+        {
+            tab.set("providers");
+        }
+    });
+    view! {
+        <div class="view">
+            <div class="tabs" role="group" aria-label="设置分组">
+                {move || {
+                    let tabs: Vec<(&'static str, &'static str)> = if ui.pro_mode.get() {
+                        vec![
+                            ("providers", "生成模型"),
+                            ("judgment", "结构化判断"),
+                            ("routes", "阶段与角色"),
+                            ("services", "文献与解析"),
+                            ("compute", "计算目标"),
+                            ("browser", "浏览器"),
+                            ("workspace", "工作区"),
+                        ]
+                    } else {
+                        vec![
+                            ("providers", "模型配置"),
+                            ("routes", "默认模型"),
+                            ("workspace", "通用偏好"),
+                        ]
+                    };
+                    tabs.into_iter()
+                        .map(|(id, label)| {
+                            view! {
+                                <button type="button" aria-pressed=move||if tab.get()==id{"true"}else{"false"} on:click=move |_|tab.set(id)>{label}</button>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </div>
+            {move || match tab.get() {
+                "browser" => view!{<crate::browser::BrowserSettings/>}.into_any(),
+                "judgment" => view!{<JudgmentSettings/>}.into_any(),
+                "routes" => view!{<Routes/>}.into_any(),
+                "services" => view!{<Services/>}.into_any(),
+                "compute" => view!{<crate::compute_settings::ComputeSettings/>}.into_any(),
+                "workspace" => view!{<WorkspaceSettings/>}.into_any(),
+                _ => view!{
+                    <Providers/>
+                    <Show when=move||ui.pro_mode.get() fallback=||view!{
+                        <details>
+                            <summary>"高级：模型协议能力测试"</summary>
+                            <div class="mt-12"><ProtocolChecks/></div>
+                        </details>
+                    }>
+                        <ProtocolChecks/>
+                    </Show>
+                }.into_any(),
+            }}
+        </div>
+    }
 }
 
 #[component]
@@ -290,11 +347,15 @@ fn Routes() -> impl IntoView {
     let project_only = RwSignal::new(false);
     let fallback = RwSignal::new(String::new());
     let fallbacks = RwSignal::new(Vec::<ModelRef>::new());
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"有效模型与继承"</h2></div><div class="panel-body"><p class="muted">"角色配置优先，其次为阶段配置，最后使用全局默认。正式辩论的提出者、主反方与裁决者必须使用三个不同模型。"</p>
-    <For each=move||ui.settings.get().routes key=|r|(r.id.clone(),r.revision) children=move|route|{
-        let selected=route.clone();view!{<button class="record-row" on:click=move |_|{primary.set(model_value(&selected.primary));stage.set(selected.stage.map(|s|serde_json::to_string(&s).unwrap()).unwrap_or_default());role.set(selected.role.clone().unwrap_or_default());project_only.set(selected.project_id.is_some());fallbacks.set(selected.fallbacks.clone());}>
-            <div><h3>{format!("{}{}{}",route.project_id.as_ref().map(|_|"当前项目 · ").unwrap_or(""),route.stage.map(|s|s.label()).unwrap_or("全局默认"),route.role.map(|r|format!(" / {r}")).unwrap_or_default())}</h3><p>{format!("{} · {} 个备用模型",route.primary.model,route.fallbacks.len())}</p></div><span class="small muted">"编辑"</span></button>}
-    }/></div></section><form class="panel" on:submit=move|event|{event.prevent_default();spawn_local(async move{
+    view! {<div class="view">
+        <section class="panel"><div class="panel-top"><h2>{move||if ui.pro_mode.get(){"有效模型与继承"}else{"当前已设模型"}}</h2></div><div class="panel-body">
+            <Show when=move||ui.pro_mode.get()><p class="muted">"角色配置优先，其次为阶段配置，最后使用全局默认。正式辩论的提出者、主反方与裁决者必须使用三个不同模型。"</p></Show>
+            <For each=move||ui.settings.get().routes key=|r|(r.id.clone(),r.revision) children=move|route|{
+                let selected=route.clone();view!{<button class="record-row" on:click=move |_|{primary.set(model_value(&selected.primary));stage.set(selected.stage.map(|s|serde_json::to_string(&s).unwrap()).unwrap_or_default());role.set(selected.role.clone().unwrap_or_default());project_only.set(selected.project_id.is_some());fallbacks.set(selected.fallbacks.clone());}>
+                    <div><h3>{format!("{}{}{}",route.project_id.as_ref().map(|_|"当前项目 · ").unwrap_or(""),route.stage.map(|s|s.label()).unwrap_or("全局默认"),route.role.map(|r|format!(" / {r}")).unwrap_or_default())}</h3><p>{format!("{} · {} 个备用模型",route.primary.model,route.fallbacks.len())}</p></div><span class="small muted">"编辑"</span></button>}
+            }/>
+        </div></section>
+        <form class="panel" on:submit=move|event|{event.prevent_default();spawn_local(async move{
         let result=async{
             let mut settings=ui.settings.get_untracked();let st=if stage.get_untracked().is_empty(){None}else{Some(serde_json::from_str::<Stage>(&stage.get_untracked()).map_err(|e|e.to_string())?)};
             let ro=if st.is_some()&&!role.get_untracked().is_empty(){Some(role.get_untracked())}else{None};
@@ -305,11 +366,23 @@ fn Routes() -> impl IntoView {
             settings.routes.retain(|r|r.id!=id);settings.routes.push(ModelRoute{id,revision:settings.revision,project_id,stage:st,role:ro,primary:selected,fallbacks:fallbacks.get_untracked(),required_capabilities:BTreeSet::from(["text".into()]),system_prompt:existing.as_ref().map(|r|r.system_prompt.clone()).unwrap_or_default(),parameters:existing.map(|r|r.parameters).unwrap_or_default()});
             persist(ui,settings).await
         }.await;if let Err(e)=result{ui.error.set(e);}
-    });}><div class="panel-top"><h2>"设置模型路由"</h2></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="route-stage">"适用阶段"</label><select id="route-stage" prop:value=move||stage.get() on:change=move|e|stage.set(event_target_value(&e))><option value="">"全局默认"</option>{Stage::SIMULATION.into_iter().map(|stage|view!{<option value=serde_json::to_string(&stage).unwrap()>{stage.label()}</option>}).collect_view()}</select></div><div class="field"><label for="route-role">"阶段内角色"</label><select id="route-role" disabled=move||stage.get().is_empty() prop:value=move||role.get() on:change=move|e|role.set(event_target_value(&e))><option value="">"阶段默认"</option><option value="proposer">"提出者"</option><option value="lead_skeptic">"主反方"</option><option value="judge">"裁决者"</option><option value="reviewer">"独立审查"</option><option value="literature">"文献审查"</option><option value="theory">"理论审查"</option><option value="experiment">"实验审查"</option></select></div></div>
-        <label class="check-field"><input type="checkbox" prop:checked=move||project_only.get() on:change=move|e|project_only.set(event_target_checked(&e))/>"只应用于当前项目"</label><div class="field"><label for="route-primary">"主模型"</label><select id="route-primary" required prop:value=move||primary.get() on:change=move|e|primary.set(event_target_value(&e))><ModelOptions/></select></div>
-        <div class="field"><label for="route-fallback">"备用模型（按添加顺序尝试）"</label><div class="button-row"><select id="route-fallback" prop:value=move||fallback.get() on:change=move|e|fallback.set(event_target_value(&e))><ModelOptions/></select><button type="button" class="button" on:click=move |_|{if let Ok(model)=serde_json::from_str::<ModelRef>(&fallback.get_untracked()){fallbacks.update(|v|{if !v.contains(&model){v.push(model);}});}}>"添加备用"</button></div></div>
-        {move||fallbacks.get().into_iter().enumerate().map(|(i,m)|view!{<div class="provider-row"><span>{format!("{}. {}",i+1,m.model)}</span><div class="button-row"><button class="text-link" type="button" disabled=i==0 on:click=move |_|fallbacks.update(|v|{if i>0&&i<v.len(){v.swap(i,i-1);}})>"上移"</button><button class="text-link" type="button" on:click=move |_|fallbacks.update(|v|{if i<v.len(){v.remove(i);}})>"移除"</button></div></div>}).collect_view()}
-        <button class="button primary mt-16">"保存路由"</button></div></form></div>}
+    });}><div class="panel-top"><h2>{move||if ui.pro_mode.get(){"设置模型路由"}else{"选择默认模型"}}</h2></div><div class="panel-body">
+        <div class="field"><label for="route-primary">"主模型"</label><select id="route-primary" required prop:value=move||primary.get() on:change=move|e|primary.set(event_target_value(&e))><ModelOptions/></select></div>
+        <Show when=move||ui.pro_mode.get() fallback=move||view!{
+            <details class="mt-12">
+                <summary>"按阶段/角色细分与备用模型（可选）"</summary>
+                <div class="form-grid mt-12"><div class="field"><label for="route-stage">"适用阶段"</label><select id="route-stage" prop:value=move||stage.get() on:change=move|e|stage.set(event_target_value(&e))><option value="">"全局默认"</option>{Stage::SIMULATION.into_iter().map(|stage|view!{<option value=serde_json::to_string(&stage).unwrap()>{stage.label()}</option>}).collect_view()}</select></div><div class="field"><label for="route-role">"阶段内角色"</label><select id="route-role" disabled=move||stage.get().is_empty() prop:value=move||role.get() on:change=move|e|role.set(event_target_value(&e))><option value="">"阶段默认"</option><option value="proposer">"提出者"</option><option value="lead_skeptic">"主反方"</option><option value="judge">"裁决者"</option><option value="reviewer">"独立审查"</option><option value="literature">"文献审查"</option><option value="theory">"理论审查"</option><option value="experiment">"实验审查"</option></select></div></div>
+                <label class="check-field"><input type="checkbox" prop:checked=move||project_only.get() on:change=move|e|project_only.set(event_target_checked(&e))/>"只应用于当前项目"</label>
+                <div class="field"><label for="route-fallback">"备用模型（按添加顺序尝试）"</label><div class="button-row"><select id="route-fallback" prop:value=move||fallback.get() on:change=move|e|fallback.set(event_target_value(&e))><ModelOptions/></select><button type="button" class="button" on:click=move |_|{if let Ok(model)=serde_json::from_str::<ModelRef>(&fallback.get_untracked()){fallbacks.update(|v|{if !v.contains(&model){v.push(model);}});}}>"添加备用"</button></div></div>
+                {move||fallbacks.get().into_iter().enumerate().map(|(i,m)|view!{<div class="provider-row"><span>{format!("{}. {}",i+1,m.model)}</span><div class="button-row"><button class="text-link" type="button" disabled=i==0 on:click=move |_|fallbacks.update(|v|{if i>0&&i<v.len(){v.swap(i,i-1);}})>"上移"</button><button class="text-link" type="button" on:click=move |_|fallbacks.update(|v|{if i<v.len(){v.remove(i);}})>"移除"</button></div></div>}).collect_view()}
+            </details>
+        }>
+            <div class="form-grid mt-12"><div class="field"><label for="route-stage">"适用阶段"</label><select id="route-stage" prop:value=move||stage.get() on:change=move|e|stage.set(event_target_value(&e))><option value="">"全局默认"</option>{Stage::SIMULATION.into_iter().map(|stage|view!{<option value=serde_json::to_string(&stage).unwrap()>{stage.label()}</option>}).collect_view()}</select></div><div class="field"><label for="route-role">"阶段内角色"</label><select id="route-role" disabled=move||stage.get().is_empty() prop:value=move||role.get() on:change=move|e|role.set(event_target_value(&e))><option value="">"阶段默认"</option><option value="proposer">"提出者"</option><option value="lead_skeptic">"主反方"</option><option value="judge">"裁决者"</option><option value="reviewer">"独立审查"</option><option value="literature">"文献审查"</option><option value="theory">"理论审查"</option><option value="experiment">"实验审查"</option></select></div></div>
+            <label class="check-field"><input type="checkbox" prop:checked=move||project_only.get() on:change=move|e|project_only.set(event_target_checked(&e))/>"只应用于当前项目"</label>
+            <div class="field"><label for="route-fallback">"备用模型（按添加顺序尝试）"</label><div class="button-row"><select id="route-fallback" prop:value=move||fallback.get() on:change=move|e|fallback.set(event_target_value(&e))><ModelOptions/></select><button type="button" class="button" on:click=move |_|{if let Ok(model)=serde_json::from_str::<ModelRef>(&fallback.get_untracked()){fallbacks.update(|v|{if !v.contains(&model){v.push(model);}});}}>"添加备用"</button></div></div>
+            {move||fallbacks.get().into_iter().enumerate().map(|(i,m)|view!{<div class="provider-row"><span>{format!("{}. {}",i+1,m.model)}</span><div class="button-row"><button class="text-link" type="button" disabled=i==0 on:click=move |_|fallbacks.update(|v|{if i>0&&i<v.len(){v.swap(i,i-1);}})>"上移"</button><button class="text-link" type="button" on:click=move |_|fallbacks.update(|v|{if i<v.len(){v.remove(i);}})>"移除"</button></div></div>}).collect_view()}
+        </Show>
+        <button class="button primary mt-16">"保存模型设置"</button></div></form></div>}
 }
 
 #[component]
@@ -354,11 +427,34 @@ fn WorkspaceSettings() -> impl IntoView {
     let proxy_host = RwSignal::new(ui.settings.get_untracked().proxy.host);
     let proxy_port = RwSignal::new(ui.settings.get_untracked().proxy.port.to_string());
     let proxy_result = RwSignal::new(String::new());
-    view! {<form class="panel" on:submit=move|event|{event.prevent_default();spawn_local(async move{let result=async{
+    view! {<div class="view">
+        <div class="pro-mode-card">
+            <div>
+                <h3>"专业模式（完整科研流水线）"</h3>
+                <p>"默认简洁版仅展示「总览 / 文献与 PDF / 选题思路 / 成果资料 / 设置」。开启专业模式后，立刻展开理论工作台、仿真中心、研究分支、策略归档、备份历史、Laya/Jev、SSH 计算目标与浏览器扩展；所有后端数据始终完整保留。"</p>
+            </div>
+            <label class="mp-switch" aria-label="切换专业模式">
+                <input type="checkbox" prop:checked=move||ui.pro_mode.get() on:change=move|e|{
+                    let next=event_target_checked(&e);
+                    ui.set_pro_mode(next);
+                    ui.notice.set(if next{"已开启专业模式，全部进阶功能已显示".into()}else{"已切回简洁版，界面保持清爽聚焦".into()});
+                }/>
+                <span class="mp-switch-track"></span>
+            </label>
+        </div>
+        <form class="panel" on:submit=move|event|{event.prevent_default();spawn_local(async move{let result=async{
         let mut settings=ui.settings.get_untracked();settings.max_active_projects=max_projects.get_untracked().parse().map_err(|_|"项目并发必须为正整数".to_owned())?;settings.max_model_requests=max_models.get_untracked().parse().map_err(|_|"模型并发必须为正整数".to_owned())?;settings.max_remote_jobs=max_jobs.get_untracked().parse().map_err(|_|"作业并发必须为正整数".to_owned())?;settings.theme=theme.get_untracked();settings.backup_directory=if backup.get_untracked().is_empty(){None}else{Some(backup.get_untracked())};settings.proxy=ProxyConfig{enabled:proxy_enabled.get_untracked(),host:proxy_host.get_untracked(),port:proxy_port.get_untracked().trim().parse().map_err(|_|"代理端口必须是 1—65535 的整数".to_owned())?};persist(ui,settings).await
     }.await;if let Err(e)=result{ui.error.set(e);}});}>
-        <div class="panel-top"><h2>"工作区设置"</h2><Icon name="settings"/></div><div class="panel-body"><p class="muted">"并发数控制同时进行的任务。科研运行按证据与完成条件推进，不设累计用量预算。"</p><div class="form-grid"><div class="field"><label for="max-projects">"同时运行的项目"</label><input id="max-projects" type="number" min="1" required prop:value=move||max_projects.get() on:input=move|e|max_projects.set(event_target_value(&e))/></div><div class="field"><label for="max-models">"同时调用的模型"</label><input id="max-models" type="number" min="1" required prop:value=move||max_models.get() on:input=move|e|max_models.set(event_target_value(&e))/></div><div class="field"><label for="max-jobs">"同时运行的远程作业"</label><input id="max-jobs" type="number" min="1" required prop:value=move||max_jobs.get() on:input=move|e|max_jobs.set(event_target_value(&e))/></div><div class="field"><label for="theme-choice">"显示主题"</label><select id="theme-choice" prop:value=move||theme.get() on:change=move|e|theme.set(event_target_value(&e))><option value="light">"浅色"</option><option value="dark">"深色"</option><option value="system">"跟随系统"</option></select></div></div>
-        <div class="field"><label for="backup-directory">"备份目录"</label><input id="backup-directory" prop:value=move||backup.get() on:input=move|e|backup.set(event_target_value(&e)) placeholder="留空使用默认本地备份目录"/></div>
-        <section class="mt-16"><h3>"网络代理"</h3><p class="small muted">"模型、文献与判断服务的外发请求经此 HTTP 代理（例如本机 Clash 的 127.0.0.1:7890）。保存后即时生效。"</p><div class="form-grid mt-16"><div class="field"><label for="proxy-enabled"><input id="proxy-enabled" type="checkbox" prop:checked=move||proxy_enabled.get() on:change=move|e|proxy_enabled.set(event_target_checked(&e))/>"启用代理"</label></div><div class="field"><label for="proxy-host">"代理主机"</label><input id="proxy-host" prop:value=move||proxy_host.get() on:input=move|e|proxy_host.set(event_target_value(&e)) placeholder="127.0.0.1"/></div><div class="field"><label for="proxy-port">"端口"</label><input id="proxy-port" type="number" min="1" max="65535" prop:value=move||proxy_port.get() on:input=move|e|proxy_port.set(event_target_value(&e)) placeholder="7890"/></div><div class="field"><span class="button-row"><button class="button" type="button" disabled=move||!proxy_enabled.get() on:click=move|_|{let host=proxy_host.get_untracked();let port=proxy_port.get_untracked();let port_value:u16=match port.trim().parse(){Ok(value)=>value,Err(_)=>{proxy_result.set("端口必须是 1—65535 的整数".into());return;}};proxy_result.set("正在测试代理…".into());spawn_local(async move{match api::rpc::<Value>(Command::ProxyTest{host,port:port_value}).await{Ok(value)=>{let text=format!("代理可用 · HTTP {} · {} ms",value["status"],value["elapsed_ms"]);proxy_result.set(text);},Err(error)=>proxy_result.set(format!("代理不可用：{error}")),}});}>"测试代理"</button></span><span class="small muted mono">{move||proxy_result.get()}</span></div></div></section>
-        <p class="small muted mt-16">{move||ui.workspace.get().map(|w|format!("研究数据目录：{}",w.data_directory)).unwrap_or_default()}</p><button class="button primary mt-16">"保存工作区设置"</button></div></form>}
+        <div class="panel-top"><h2>"显示与网络偏好"</h2><Icon name="settings"/></div><div class="panel-body">
+        <div class="field"><label for="theme-choice">"显示主题"</label><select id="theme-choice" prop:value=move||theme.get() on:change=move|e|theme.set(event_target_value(&e))><option value="light">"浅色"</option><option value="dark">"深色"</option><option value="system">"跟随系统"</option></select></div>
+        <section class="mt-16"><h3>"网络代理"</h3><p class="small muted">"模型与联网文献请求经此 HTTP 代理（例如本机 Clash 的 127.0.0.1:7890）。保存后即时生效。"</p><div class="form-grid mt-12"><div class="field"><label for="proxy-enabled"><input id="proxy-enabled" type="checkbox" prop:checked=move||proxy_enabled.get() on:change=move|e|proxy_enabled.set(event_target_checked(&e))/>"启用代理"</label></div><div class="field"><label for="proxy-host">"代理主机"</label><input id="proxy-host" prop:value=move||proxy_host.get() on:input=move|e|proxy_host.set(event_target_value(&e)) placeholder="127.0.0.1"/></div><div class="field"><label for="proxy-port">"端口"</label><input id="proxy-port" type="number" min="1" max="65535" prop:value=move||proxy_port.get() on:input=move|e|proxy_port.set(event_target_value(&e)) placeholder="7890"/></div><div class="field"><span class="button-row"><button class="button" type="button" disabled=move||!proxy_enabled.get() on:click=move|_|{let host=proxy_host.get_untracked();let port=proxy_port.get_untracked();let port_value:u16=match port.trim().parse(){Ok(value)=>value,Err(_)=>{proxy_result.set("端口必须是 1—65535 的整数".into());return;}};proxy_result.set("正在测试代理…".into());spawn_local(async move{match api::rpc::<Value>(Command::ProxyTest{host,port:port_value}).await{Ok(value)=>{let text=format!("代理可用 · HTTP {} · {} ms",value["status"],value["elapsed_ms"]);proxy_result.set(text);},Err(error)=>proxy_result.set(format!("代理不可用：{error}")),}});}>"测试代理"</button></span><span class="small muted mono">{move||proxy_result.get()}</span></div></div></section>
+        <Show when=move||ui.pro_mode.get() fallback=move||view!{
+            <details class="mt-16">
+                <summary>"高级并发与备份目录"</summary>
+                <div class="form-grid mt-12"><div class="field"><label for="max-projects">"同时运行的项目"</label><input id="max-projects" type="number" min="1" required prop:value=move||max_projects.get() on:input=move|e|max_projects.set(event_target_value(&e))/></div><div class="field"><label for="max-models">"同时调用的模型"</label><input id="max-models" type="number" min="1" required prop:value=move||max_models.get() on:input=move|e|max_models.set(event_target_value(&e))/></div><div class="field"><label for="max-jobs">"同时运行的远程作业"</label><input id="max-jobs" type="number" min="1" required prop:value=move||max_jobs.get() on:input=move|e|max_jobs.set(event_target_value(&e))/></div><div class="field"><label for="backup-directory">"备份目录"</label><input id="backup-directory" prop:value=move||backup.get() on:input=move|e|backup.set(event_target_value(&e)) placeholder="留空使用默认本地备份目录"/></div></div>
+            </details>
+        }>
+            <div class="form-grid mt-16"><div class="field"><label for="max-projects">"同时运行的项目"</label><input id="max-projects" type="number" min="1" required prop:value=move||max_projects.get() on:input=move|e|max_projects.set(event_target_value(&e))/></div><div class="field"><label for="max-models">"同时调用的模型"</label><input id="max-models" type="number" min="1" required prop:value=move||max_models.get() on:input=move|e|max_models.set(event_target_value(&e))/></div><div class="field"><label for="max-jobs">"同时运行的远程作业"</label><input id="max-jobs" type="number" min="1" required prop:value=move||max_jobs.get() on:input=move|e|max_jobs.set(event_target_value(&e))/></div><div class="field"><label for="backup-directory">"备份目录"</label><input id="backup-directory" prop:value=move||backup.get() on:input=move|e|backup.set(event_target_value(&e)) placeholder="留空使用默认本地备份目录"/></div></div>
+        </Show>
+        <p class="small muted mt-16">{move||ui.workspace.get().map(|w|format!("研究数据目录：{}",w.data_directory)).unwrap_or_default()}</p><button class="button primary mt-16">"保存偏好设置"</button></div></form></div>}
 }
