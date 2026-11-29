@@ -39,7 +39,7 @@ const project = {
   brief: ' CoCrNi 体系中溶质偏析对晶界内聚强度的影响，需要把文献证据、理论推导与远程仿真的回执串成一条可复核的链条。',
   revision: 3, created_at: at(12, '09:20'), updated_at: at(1, '12:40'), archived: false, active_run_id: 'r1',
 };
-const usage = {model_calls: 1284, input_tokens: 2810400, output_tokens: 196300, remote_jobs: 38, compute_seconds: 165600};
+const usage = {model_calls: 1284, input_tokens: 2810400, output_tokens: 196300, remote_jobs: 38, compute_seconds: 12.75};
 const run = {
   id: 'r1', project_id: 'p1', research_revision: 3, stage: 'SIMULATION_EXECUTION', status: 'RUNNING',
   reason: null, outcome: null, iteration_count: 2, created_at: at(12, '09:24'), updated_at: at(1, '12:40'),
@@ -177,13 +177,14 @@ const settings = {
   default_compute_target: 'lab-node-2', default_language: 'python',
 };
 
+const repairFailures = [];
 const fixtures = {
   workspace, project: snapshot, read_settings: settings, save_settings: settings,
   records: {items: records.slice(0, 5), total: 128, offset: 0, limit: 50}, record: records[0], policies: [],
   policy_evaluation_status: {state: 'idle', progress: 0, message: null},
   branch_tree: [branch],
   project_actions: {
-    stage_label: '仿真运行', status_label: '运行中', repair_count: 1,
+    stage_label: '仿真运行', status_label: '运行中', repair_count: repairFailures.length,
     reason: '理论复核仍有 1 条证明义务待补充显式边界条件假设。',
     next_action: '建议先在「理论工作台」补全证明义务 2，同时等待远程节点 shard-03 返回指标。',
     tasks: [{id: 't3', kind: 'theory_review', status: 'FAILED', page: 'theory', reason: '证明义务 2 缺少边界条件显式假设'}],
@@ -197,7 +198,7 @@ const fixtures = {
   recovery_state: {state: 'ready', detail: null},
   recovery_preflight: {ready: true, checks: [], message: '恢复预检通过'},
   browser_status: {installed: true, automation_ready: true, reason: null, default_browser: 'edge', host_version: '0.1.0', native_host_connected: true},
-  browser_actions: [], literature_repair_queue: {failures: [], source_pdfs: artifacts.slice(0, 2)}, research_unknown_actions: [],
+  browser_actions: [], literature_repair_queue: {failures: repairFailures, source_pdfs: artifacts.slice(0, 2)}, research_unknown_actions: [],
   experiment_summaries: [], policy_variants: [], export_result: {files: [], path: 'D:/HAOPaper/export'},
 };
 

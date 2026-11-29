@@ -37,6 +37,21 @@
   .form-error { color: var(--red) !important; margin-top: 12px !important; font-size: 12.5px; }
 
   /* ── Dispatch Action Grid & Carbon-Copy Telemetry Line (NextActions) ── */
+  .next-action-callout {
+    padding: 10px 13px;
+    border: 1px solid var(--carbon-line);
+    border-radius: var(--control-radius);
+    background: var(--carbon-bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+
+  .next-action-callout strong {
+    color: var(--carbon);
+    font-weight: 700;
+  }
+
   .action-grid {
     display: flex;
     flex-wrap: wrap;
@@ -47,12 +62,15 @@
     flex: 1 1 142px;
     justify-content: center;
     padding: 9px 12px;
-    background: var(--canvas);
-    border-color: var(--control-line);
     font-size: 12.5px;
   }
 
-  .action-grid .button:hover:not(:disabled) {
+  .action-grid .button:not(.primary) {
+    background: var(--canvas);
+    border-color: var(--control-line);
+  }
+
+  .action-grid .button:not(.primary):hover:not(:disabled) {
     background: var(--carbon-bg);
     border-color: var(--carbon);
     color: var(--carbon-text);

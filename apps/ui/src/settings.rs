@@ -141,8 +141,8 @@ fn Providers() -> impl IntoView {
     let busy = RwSignal::new(false);
     let test_result = RwSignal::new(String::new());
     let syncing = RwSignal::new(false);
-    let auto_refresh = RwSignal::new(true);
-    let sync_started = RwSignal::new(false);
+    let auto_refresh = ui.auto_sync_models;
+    let sync_started = ui.models_synced;
     Effect::new(move |_| {
         if !auto_refresh.get() {
             sync_started.set(false);
@@ -179,7 +179,7 @@ fn Providers() -> impl IntoView {
             let _ = syncing.try_set(false);
         });
     });
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"已配置的提供商"</h2><span class="small muted">"凭据保存在 Windows 当前用户下"</span><label class="sync-switch"><input type="checkbox" prop:checked=move||auto_refresh.get() on:change=move|e|auto_refresh.set(event_target_checked(&e))/>"自动同步模型"</label></div><div class="panel-body">
+    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"已配置的提供商"</h2><span class="small muted">"凭据保存在 Windows 当前用户下"</span><label class="sync-switch"><input type="checkbox" prop:checked=move||auto_refresh.get() on:change=move|e|{let checked=event_target_checked(&e);auto_refresh.set(checked);api::local_set("haopaper-auto-sync", if checked {"1"} else {"0"});}/>"自动同步模型"</label></div><div class="panel-body">
     <Show when=move||!ui.settings.get().providers.is_empty() fallback=||view!{<p class="muted">"添加一个模型提供商，再配置默认模型与辩论角色。"</p>}>
         <For each=move||ui.settings.get().providers key=|p|(p.id.clone(),p.revision) children=move|provider|{
             let edit=provider.clone();let test=provider.clone();let provider_id=provider.id.clone();

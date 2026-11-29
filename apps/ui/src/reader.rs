@@ -305,12 +305,30 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
             menu.set(None);
             return;
         };
-        menu.set(Some(SelectionMenu {
-            x: ev.client_x() as f64,
-            y: ev.client_y() as f64,
-            quote,
-            rect,
-        }));
+        let (vw, vh) = web_sys::window()
+            .map(|w| {
+                (
+                    w.inner_width()
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1280.0),
+                    w.inner_height()
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(800.0),
+                )
+            })
+            .unwrap_or((1280.0, 800.0));
+        let raw_x = ev.client_x() as f64;
+        let raw_y = ev.client_y() as f64;
+        // 按浮层尺寸预留边距，靠近右侧/底部时自动收紧或向上展开
+        let x = raw_x.clamp(12.0, (vw - 332.0).max(12.0));
+        let y = if raw_y + 180.0 > vh {
+            (raw_y - 68.0).clamp(12.0, (vh - 180.0).max(12.0))
+        } else {
+            raw_y.clamp(12.0, (vh - 64.0).max(12.0))
+        };
+        menu.set(Some(SelectionMenu { x, y, quote, rect }));
     };
 
     // 打开后取 PDF 字节并加载 pdfjs。
@@ -327,9 +345,11 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                 Ok(b64) => match haoPdfLoad(&b64).await {
                     Ok(value) => {
                         let count = value.as_f64().unwrap_or(0.0) as u32;
-                        total.set(count);
-                        loaded.set(true);
-                        page.set(initial_page.clamp(1, count.max(1)));
+                        if count > 0 {
+                            total.set(count);
+                            loaded.set(true);
+                            page.set(initial_page.clamp(1, count.max(1)));
+                        }
                     }
                     Err(e) => reader_error.set(js_error(e)),
                 },
@@ -362,19 +382,27 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
         spawn_local(async move {
             let canvas_js: JsValue = canvas.clone().into();
             match haoPdfRender(&canvas_js, current, scale).await {
+                Ok(value) if value.is_null() || value.is_undefined() => {
+                    return;
+                }
                 Ok(value) => {
-                    if render_gen.get_untracked() == generation {
-                        match serde_wasm_bindgen::from_value::<RenderInfo>(value) {
-                            Ok(info) => render_size.set(Some((info.width, info.height))),
-                            Err(e) => reader_error.set(format!("渲染结果解析失败：{e}")),
-                        }
+                    if render_gen.get_untracked() != generation {
+                        return;
+                    }
+                    match serde_wasm_bindgen::from_value::<RenderInfo>(value) {
+                        Ok(info) => render_size.set(Some((info.width, info.height))),
+                        Err(e) => reader_error.set(format!("渲染结果解析失败：{e}")),
                     }
                 }
                 Err(e) => {
                     if render_gen.get_untracked() == generation {
                         reader_error.set(js_error(e));
                     }
+                    return;
                 }
+            }
+            if render_gen.get_untracked() != generation {
+                return;
             }
             let text_js: JsValue = text_div.clone().into();
             if let Err(e) = haoPdfRenderText(&text_js, current, scale).await {

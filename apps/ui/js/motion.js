@@ -1,8 +1,8 @@
 // HAOPaper · Smooth Motion Engine (inspired by yetone/magpie)
 // 1) Spring-physics gliding sidebar highlight (.nav-top-hl)
-// 2) Pointer-tracking sidebar torchlight (.navlamp)
+// 2) Pointer-tracking sidebar torchlight (.navlamp) — disabled on touch & prefers-reduced-motion
 // 3) Gliding segmented-tab thumb (.tab-thumb) via Web Animations API
-// 4) Draggable sidebar & assistant split edges (.pane-edge) persisted in localStorage
+// 4) Draggable & keyboard-resizable sidebar/assistant split edges (.pane-edge) persisted in localStorage
 (() => {
   const mqReduce = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const calm = () => Boolean(mqReduce?.matches);
@@ -14,6 +14,7 @@
     container: null,
     hl: null,
     row: null,
+    ro: null,
     y: 0,
     h: 0,
     vy: 0,
@@ -27,14 +28,18 @@
     const side = document.querySelector('.sidebar');
     if (!side) return null;
     if (navState.container !== side) {
-      navState.container = side;
-      navState.hl = null;
-      navState.row = null;
-      navState.seen = false;
+      if (navState.ro) {
+        navState.ro.disconnect();
+        navState.ro = null;
+      }
       if (navState.raf) {
         cancelAnimationFrame(navState.raf);
         navState.raf = 0;
       }
+      navState.container = side;
+      navState.hl = null;
+      navState.row = null;
+      navState.seen = false;
     }
     let hl = side.querySelector(':scope > .nav-top-hl');
     if (!hl) {
@@ -43,12 +48,25 @@
       hl.setAttribute('aria-hidden', 'true');
       hl.hidden = true;
       side.prepend(hl);
-      if (window.ResizeObserver) {
-        new ResizeObserver(() => {
-          if (!navState.raf && navState.row && navState.hl && !navState.hl.hidden) {
-            navPut(navState.row);
-          }
-        }).observe(side);
+    }
+    if (!navState.ro && window.ResizeObserver) {
+      navState.ro = new ResizeObserver(() => {
+        if (!navState.raf && navState.row && navState.hl && !navState.hl.hidden) {
+          navPut(navState.row);
+        }
+      });
+      navState.ro.observe(side);
+      const scrollArea = side.querySelector('.side-scroll');
+      if (scrollArea) {
+        navState.ro.observe(scrollArea);
+        if (!scrollArea.dataset.hlScroll) {
+          scrollArea.dataset.hlScroll = '1';
+          scrollArea.addEventListener('scroll', () => {
+            if (!navState.raf && navState.row && navState.hl && !navState.hl.hidden) {
+              navPut(navState.row);
+            }
+          }, { passive: true });
+        }
       }
     }
     navState.hl = hl;
@@ -149,45 +167,104 @@
 
   const activeNavRow = () => document.querySelector('.sidebar .nav-item[aria-current="page"]');
 
+  // Track pointerdown previews and snap cleanly back to committed ARIA state if user drags out
+  let previewNavEl = null;
+  let previewTabBtn = null;
+
+  function reconcilePreview() {
+    if (previewNavEl) {
+      previewNavEl = null;
+      navGo(activeNavRow(), true);
+    }
+    if (previewTabBtn) {
+      const box = previewTabBtn.parentElement;
+      previewTabBtn = null;
+      if (box && box.isConnected) glideTabs(box, null, true);
+    }
+  }
+
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !e.target?.closest) return;
     const item = e.target.closest('.sidebar .nav-item');
     if (item) {
+      previewNavEl = item;
       navGo(item, true);
+      item.addEventListener('pointerleave', () => {
+        if (previewNavEl === item) reconcilePreview();
+      }, { once: true, passive: true });
       return;
     }
     const tab = e.target.closest('.tabs > button');
     if (tab && tab.parentElement) {
+      previewTabBtn = tab;
       glideTabs(tab.parentElement, tab, true);
+      tab.addEventListener('pointerleave', () => {
+        if (previewTabBtn === tab) reconcilePreview();
+      }, { once: true, passive: true });
     }
   }, { passive: true });
 
-  document.addEventListener('pointercancel', () => {
-    navGo(activeNavRow(), true);
+  document.addEventListener('pointerup', () => {
+    if (previewNavEl || previewTabBtn) {
+      // Wait a frame for click + Leptos ARIA update; snap back if click never fired
+      requestAnimationFrame(reconcilePreview);
+    }
   }, { passive: true });
 
-  /* ── 2. Sidebar Pointer-Tracking Torchlight (Magpie navlamp.js) ── */
-  document.documentElement.classList.add('navlamp');
+  document.addEventListener('pointercancel', reconcilePreview, { passive: true });
+
+  /* ── 2. Sidebar Pointer-Tracking Torchlight (disabled on touch & prefers-reduced-motion) ── */
   const lit = new Map();
   let lampAt = null;
   let lampTx = 0;
   let lampX = 0;
   let lampRaf = 0;
 
+  function clearLamp() {
+    if (lampRaf) {
+      cancelAnimationFrame(lampRaf);
+      lampRaf = 0;
+    }
+    lampAt = null;
+    for (const label of lit.keys()) {
+      const btn = label.parentElement;
+      const ic = btn && btn.querySelector(':scope > svg.icon');
+      for (const el of [btn, label, ic]) {
+        if (!el) continue;
+        el.classList.remove('lit');
+        el.style.removeProperty('--si');
+        el.style.removeProperty('--rx');
+        el.style.removeProperty('--iw');
+      }
+    }
+    lit.clear();
+  }
+
+  function syncLampClass() {
+    const enabled = !calm();
+    document.documentElement.classList.toggle('navlamp', enabled);
+    if (!enabled) clearLamp();
+  }
+  syncLampClass();
+  mqReduce?.addEventListener?.('change', syncLampClass);
+
   const heat = (d) =>
     d <= 0.14 ? 1 : d <= 0.48 ? 1 - ((d - 0.14) / 0.34) * 0.55 : Math.max(0, 0.45 * (1 - (d - 0.48) / 0.52));
 
   function lampFrame() {
     lampRaf = 0;
-    const still = calm();
+    if (calm()) {
+      clearLamp();
+      return;
+    }
     const row = lampAt && lampAt.isConnected && !lampAt.closest('[aria-current="page"]') ? lampAt : null;
     if (row && !lit.has(row)) lit.set(row, 0);
-    lampX = still ? lampTx : lampX + (lampTx - lampX) * 0.22;
+    lampX = lampX + (lampTx - lampX) * 0.22;
     let busy = Math.abs(lampTx - lampX) > 0.3;
 
     for (const [label, v] of lit) {
       const to = label === row ? 1 : 0;
-      const now = still ? to : v + (to - v) * (to > v ? 0.22 : 0.11);
+      const now = v + (to - v) * (to > v ? 0.22 : 0.11);
       const btn = label.parentElement;
       const ic = btn && btn.querySelector(':scope > svg.icon');
       if (!to && (now < 0.01 || !label.isConnected)) {
@@ -221,11 +298,11 @@
   }
 
   const runLamp = () => {
-    if (!lampRaf) lampRaf = requestAnimationFrame(lampFrame);
+    if (!calm() && !lampRaf) lampRaf = requestAnimationFrame(lampFrame);
   };
 
   document.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch' || !e.target?.closest) {
+    if (calm() || e.pointerType === 'touch' || !e.target?.closest) {
       if (lampAt) { lampAt = null; runLamp(); }
       return;
     }
@@ -244,10 +321,16 @@
 
   /* ── 3. Gliding Segmented Tab Thumb (Magpie slide()) ── */
   const tabBoxes = new WeakMap();
+  const observedTabs = new Set();
   const tabRO = window.ResizeObserver
     ? new ResizeObserver((entries) => {
         for (const { target } of entries) {
-          if (target.isConnected) glideTabs(target, null, false);
+          if (target.isConnected) {
+            glideTabs(target, null, false);
+          } else {
+            tabRO.unobserve(target);
+            observedTabs.delete(target);
+          }
         }
       })
     : null;
@@ -265,7 +348,10 @@
       thumb.setAttribute('aria-hidden', 'true');
       box.prepend(thumb);
       box.classList.add('tabs-gliding');
-      tabRO?.observe(box);
+    }
+    if (tabRO && !observedTabs.has(box)) {
+      tabRO.observe(box);
+      observedTabs.add(box);
     }
     const btn = targetBtn || activeTabOf(box);
     if (!btn || !btn.offsetWidth) {
@@ -306,11 +392,13 @@
     }
   }
 
-  /* ── 4. Draggable Split Pane Edges (Magpie sideDrag) ── */
+  /* ── 4. Draggable & Keyboard-Resizable Split Pane Edges (Magpie sideDrag) ── */
   const SIDE_MIN = 186;
   const SIDE_MAX = 320;
+  const SIDE_DEFAULT = 228;
   const CHAT_MIN = 280;
   const CHAT_MAX = 480;
+  const CHAT_DEFAULT = 336;
 
   function applySavedWidths() {
     try {
@@ -326,53 +414,87 @@
   }
   applySavedWidths();
 
+  function setPaneWidth(kind, width, edge) {
+    const min = kind === 'side' ? SIDE_MIN : CHAT_MIN;
+    const max = kind === 'side' ? SIDE_MAX : CHAT_MAX;
+    const clamped = Math.round(Math.min(max, Math.max(min, width)));
+    const prop = kind === 'side' ? '--side-w' : '--chat-w';
+    const key = kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w';
+    document.documentElement.style.setProperty(prop, `${clamped}px`);
+    edge?.setAttribute('aria-valuenow', String(clamped));
+    try { localStorage.setItem(key, String(clamped)); } catch {}
+    return clamped;
+  }
+
+  function resetPaneWidth(kind, edge) {
+    const prop = kind === 'side' ? '--side-w' : '--chat-w';
+    const key = kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w';
+    document.documentElement.style.removeProperty(prop);
+    edge?.setAttribute('aria-valuenow', String(kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT));
+    try { localStorage.removeItem(key); } catch {}
+  }
+
   function wireEdge(edge) {
     if (!edge || edge.dataset.wired) return;
     edge.dataset.wired = '1';
     const kind = edge.dataset.edge;
+    const min = kind === 'side' ? SIDE_MIN : CHAT_MIN;
+    const max = kind === 'side' ? SIDE_MAX : CHAT_MAX;
+    const targetSel = kind === 'side' ? '.sidebar' : '.chat';
+    edge.setAttribute('aria-valuemin', String(min));
+    edge.setAttribute('aria-valuemax', String(max));
+    const initEl = document.querySelector(targetSel);
+    edge.setAttribute('aria-valuenow', String(Math.round(initEl?.getBoundingClientRect().width || (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT))));
 
-    edge.addEventListener('dblclick', () => {
-      const prop = kind === 'side' ? '--side-w' : '--chat-w';
-      const key = kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w';
-      document.documentElement.style.removeProperty(prop);
-      try { localStorage.removeItem(key); } catch {}
+    edge.addEventListener('dblclick', () => resetPaneWidth(kind, edge));
+
+    edge.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home') return;
+      e.preventDefault();
+      if (e.key === 'Home') {
+        resetPaneWidth(kind, edge);
+        return;
+      }
+      const el = document.querySelector(targetSel);
+      const cur = el ? el.getBoundingClientRect().width : (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT);
+      const delta = (e.key === 'ArrowRight' ? 16 : -16) * (kind === 'side' ? 1 : -1);
+      setPaneWidth(kind, cur + delta, edge);
     });
 
     edge.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
-      edge.setPointerCapture(e.pointerId);
+      const pid = e.pointerId;
+      edge.setPointerCapture(pid);
       document.body.classList.add('pane-dragging');
       const startX = e.clientX;
-      const targetEl = kind === 'side' ? document.querySelector('.sidebar') : document.querySelector('.chat');
-      const baseW = targetEl ? targetEl.getBoundingClientRect().width : (kind === 'side' ? 228 : 336);
+      const targetEl = document.querySelector(targetSel);
+      const baseW = targetEl ? targetEl.getBoundingClientRect().width : (kind === 'side' ? SIDE_DEFAULT : CHAT_DEFAULT);
       let width = baseW;
+      let ended = false;
 
       const onMove = (m) => {
+        if (m.pointerId !== pid) return;
         const dx = m.clientX - startX;
-        if (kind === 'side') {
-          width = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, baseW + dx)));
-          document.documentElement.style.setProperty('--side-w', `${width}px`);
-        } else {
-          width = Math.round(Math.min(CHAT_MAX, Math.max(CHAT_MIN, baseW - dx)));
-          document.documentElement.style.setProperty('--chat-w', `${width}px`);
-        }
+        width = setPaneWidth(kind, kind === 'side' ? baseW + dx : baseW - dx, edge);
       };
 
-      const onEnd = () => {
+      const onEnd = (ev) => {
+        if (ended || (ev && ev.pointerId !== undefined && ev.pointerId !== pid)) return;
+        ended = true;
         edge.removeEventListener('pointermove', onMove);
         edge.removeEventListener('pointerup', onEnd);
         edge.removeEventListener('pointercancel', onEnd);
-        if (edge.hasPointerCapture(e.pointerId)) edge.releasePointerCapture(e.pointerId);
+        edge.removeEventListener('lostpointercapture', onEnd);
+        if (edge.hasPointerCapture(pid)) edge.releasePointerCapture(pid);
         document.body.classList.remove('pane-dragging');
-        try {
-          localStorage.setItem(kind === 'side' ? 'haopaper-side-w' : 'haopaper-chat-w', String(width));
-        } catch {}
+        setPaneWidth(kind, width, edge);
       };
 
       edge.addEventListener('pointermove', onMove);
       edge.addEventListener('pointerup', onEnd);
       edge.addEventListener('pointercancel', onEnd);
+      edge.addEventListener('lostpointercapture', onEnd);
     });
   }
 
@@ -382,6 +504,16 @@
 
   function syncAll() {
     syncQueued = false;
+    // Prune disconnected .tabs from ResizeObserver
+    if (tabRO) {
+      for (const box of observedTabs) {
+        if (!box.isConnected) {
+          tabRO.unobserve(box);
+          observedTabs.delete(box);
+        }
+      }
+    }
+
     const page = document.documentElement.getAttribute('data-page') || '';
     const pageChanged = Boolean(lastPage && page !== lastPage);
     lastPage = page;
@@ -403,6 +535,7 @@
       }
       const scroller = document.querySelector('.workspace-main');
       if (scroller) scroller.scrollTop = 0;
+      if (window.scrollY > 0) window.scrollTo(0, 0);
     }
 
     document.querySelectorAll('.tabs').forEach((box) => glideTabs(box, null, true));

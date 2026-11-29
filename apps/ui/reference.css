@@ -29,8 +29,8 @@
     --muted: light-dark(oklch(42% 0.036 260), oklch(77% 0.022 256));
     --faint: light-dark(oklch(49% 0.028 260), oklch(68% 0.022 256));
     --line: light-dark(oklch(82.5% 0.02 258), oklch(31.5% 0.042 262));
-    --rule-strong: light-dark(oklch(34% 0.068 262), oklch(48% 0.048 262));
-    --control-line: light-dark(oklch(58% 0.045 262), oklch(41% 0.046 262));
+    --rule-strong: light-dark(oklch(34% 0.068 262), oklch(58% 0.045 262));
+    --control-line: light-dark(oklch(58% 0.045 262), oklch(52% 0.045 262));
 
     /* Jet Red: official primary actions, /// slash prefixes, critical & VOID stamps */
     --primary: light-dark(oklch(50.5% 0.205 26), oklch(71% 0.18 24));
@@ -65,18 +65,10 @@
     --cue-on-shell: oklch(68% 0.195 25);
     --plot-muted: light-dark(oklch(53% 0.03 260), oklch(64% 0.025 258));
 
-    /* Subtle top edge sheen on night coupon faces */
-    --surface-sheen: light-dark(none, inset 0 1px 0 oklch(100% 0 0 / .05));
-
-    /* Elevation: reserved exclusively for floating overlays */
-    --shadow: light-dark(
-      0 20px 50px oklch(16% 0.05 262 / .2),
-      0 24px 60px oklch(0% 0 0 / .56)
-    );
-    --shadow-sm: light-dark(
-      0 1px 2px oklch(16% 0.05 262 / .06),
-      0 1px 2px oklch(0% 0 0 / .28)
-    );
+    /* Subtle top edge sheen & floating elevation (declared per theme, since CSS light-dark() only accepts <color>) */
+    --surface-sheen: none;
+    --shadow: 0 20px 50px oklch(16% 0.05 262 / .2);
+    --shadow-sm: 0 1px 2px oklch(16% 0.05 262 / .06);
     --scrim: light-dark(oklch(14% 0.05 262 / .48), oklch(4% 0.02 262 / .68));
 
     /* Geometry scale: crisp aviation coupon precision (2 / 3 / 4 / 6px) */
@@ -104,7 +96,12 @@
   }
 
   [data-theme="light"] { color-scheme: light; }
-  [data-theme="dark"] { color-scheme: dark; }
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --surface-sheen: inset 0 1px 0 oklch(100% 0 0 / .05);
+    --shadow: 0 24px 60px oklch(0% 0 0 / .56);
+    --shadow-sm: 0 1px 2px oklch(0% 0 0 / .28);
+  }
 }
 
 @layer base {
@@ -441,10 +438,6 @@
     transition: grid-template-columns .26s var(--ease-nav);
   }
 
-  .app.side-collapsed .shell {
-    grid-template-columns: 0px minmax(0, 1fr);
-  }
-
   .sidebar {
     position: relative;
     background: var(--shell);
@@ -453,27 +446,21 @@
     display: flex;
     flex-direction: column;
     padding: 14px 10px 12px;
-    gap: 16px;
-    overflow: auto;
-    overscroll-behavior: contain;
+    gap: 14px;
+    overflow: hidden;
     min-height: 0;
     min-width: 0;
-    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out);
-  }
-
-  .app.side-collapsed .sidebar {
-    opacity: 0;
-    pointer-events: none;
-    border-right-color: transparent;
-    overflow: hidden;
-    padding-inline: 0;
+    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out), visibility .2s allow-discrete;
   }
 
   .side-scroll {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    flex: 1 1 auto;
     min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .nav-group {
@@ -485,6 +472,7 @@
   .workspace-switch {
     position: relative;
     z-index: 1;
+    flex: none;
     padding: 9px 10px;
     display: flex;
     align-items: center;
@@ -666,6 +654,7 @@
   .sidebar-bottom {
     position: relative;
     z-index: 1;
+    flex: none;
     margin-top: auto;
     border-top: 1px dashed var(--shell-line);
     padding-top: 10px;
@@ -710,8 +699,14 @@
   }
 
   .pane-edge:hover::after,
+  .pane-edge:focus-visible::after,
   body.pane-dragging .pane-edge:active::after {
-    opacity: .85;
+    opacity: .9;
+  }
+
+  .pane-edge:focus-visible {
+    outline: 2px solid var(--carbon);
+    outline-offset: -1px;
   }
 
   body.pane-dragging .shell,
@@ -756,10 +751,6 @@
     grid-template-columns: minmax(0, 1fr) var(--chat-w);
     min-height: 0;
     transition: grid-template-columns .26s var(--ease-nav);
-  }
-
-  .app.chat-collapsed .main-layout {
-    grid-template-columns: minmax(0, 1fr) 0px;
   }
 
   .page-stage { min-width: 0; }
@@ -995,6 +986,16 @@
   .stage-connector.done {
     border-top-style: solid;
     border-top-color: var(--primary);
+  }
+
+  @container workspace (max-width: 760px) {
+    .stage-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      padding: 8px;
+    }
+    .stage-connector { display: none; }
   }
 
   /* ── Grid Views & Hairline-Ruled Coupon Panels with /// Headers ── */
@@ -1244,14 +1245,7 @@
     background: var(--surface);
     container-type: inline-size;
     container-name: chat;
-    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out);
-  }
-
-  .app.chat-collapsed .chat {
-    opacity: 0;
-    pointer-events: none;
-    border-left-color: transparent;
-    overflow: hidden;
+    transition: opacity .2s var(--ease-out), border-color .2s var(--ease-out), visibility .2s allow-discrete;
   }
 
   .chat-head {
@@ -1339,7 +1333,7 @@
 
   .avatar.user {
     background: var(--carbon);
-    color: var(--on-primary);
+    color: light-dark(oklch(99% 0.002 95), oklch(15% 0.04 262));
     border-color: var(--carbon);
   }
 
@@ -1721,6 +1715,7 @@
   }
 
   .dialog-header h2 { color: var(--shell-text); }
+  .dialog-header :is(.muted, .small) { color: var(--shell-muted); }
 
   .dialog-content {
     padding: 20px;
@@ -1975,8 +1970,34 @@
   .chat-body { padding: 20px; }
 }
 
+/* Desktop split-pane collapse scoped to desktop breakpoints so narrow drawers always open */
+@media (min-width: 701px) {
+  .app.side-collapsed .shell {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+  .app.side-collapsed .sidebar {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    border-right-color: transparent;
+    padding-inline: 0;
+  }
+}
+
+@media (min-width: 1061px) {
+  .app.chat-collapsed .main-layout {
+    grid-template-columns: minmax(0, 1fr) 0px;
+  }
+  .app.chat-collapsed .chat {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    border-left-color: transparent;
+    overflow: hidden;
+  }
+}
+
 @media (max-width: 1250px) {
-  .shell { grid-template-columns: 196px minmax(0, 1fr); }
   .brand { min-width: 164px; }
   .workspace-main { --pad: 20px; padding-bottom: 32px; }
   .stage { font-size: 11.5px; padding: 6px; gap: 6px; }
@@ -1991,7 +2012,6 @@
 @media (max-width: 1060px) {
   .app { height: auto; min-height: 100dvh; grid-template-rows: 52px 1fr 30px; }
   .main-layout { grid-template-columns: minmax(0, 1fr); }
-  .app.chat-collapsed .main-layout { grid-template-columns: minmax(0, 1fr); }
   .app.chat-collapsed .chat { display: none; }
   .chat { border-left: 0; border-top: 1.5px solid var(--rule-strong); min-height: 520px; max-height: 700px; }
   .pane-edge { display: none; }
@@ -2011,8 +2031,8 @@
   .crumb, .preview-pill, .search-button, .footer .footer-detail { display: none; }
   .top-actions { margin-left: auto; }
   .mobile-menu { display: inline-grid; }
-  .shell, .app.side-collapsed .shell { grid-template-columns: minmax(0, 1fr); }
-  .sidebar, .app.side-collapsed .sidebar { display: none; opacity: 1; pointer-events: auto; padding: 14px 10px 12px; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: none; opacity: 1; visibility: visible; pointer-events: auto; padding: 14px 10px 12px; }
   .nav-open .sidebar {
     display: flex;
     position: fixed;
@@ -2020,7 +2040,7 @@
     inset: 52px auto 0 0;
     width: min(276px, 84vw);
     box-shadow: var(--shadow);
-    overflow: auto;
+    overflow: hidden;
   }
   .workspace-main { --pad: 14px; padding-bottom: 28px; }
   .stage-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; }
@@ -2062,7 +2082,10 @@
   .nav-item[aria-current="page"],
   .tabs button[aria-pressed="true"],
   .stage.now,
-  .stage-card.now {
+  .stage-card.now,
+  .compose-box:focus-within,
+  .search-field:focus-within,
+  .pane-edge:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

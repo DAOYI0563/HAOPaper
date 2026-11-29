@@ -3,7 +3,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(
-    inline_js = "export async function command(name,args){if(!window.__TAURI__)throw new Error('请在 HAOPaper 桌面应用中打开此界面');return window.__TAURI__.core.invoke(name,args)} export async function subscribe(callback){return window.__TAURI__.event.listen('research-update',event=>callback(event.payload))}"
+    inline_js = "export async function command(name,args){if(!window.__TAURI__)throw new Error('请在 HAOPaper 桌面应用中打开此界面');return window.__TAURI__.core.invoke(name,args)} export async function subscribe(callback){const un=await window.__TAURI__.event.listen('research-update',event=>callback(event.payload));return ()=>{if(typeof un==='function')un();else if(un&&typeof un.unlisten==='function')un.unlisten();};}"
 )]
 extern "C" {
     #[wasm_bindgen(catch)]

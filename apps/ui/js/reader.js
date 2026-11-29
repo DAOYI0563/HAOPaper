@@ -1,10 +1,15 @@
 /* HAOPaper · HaoPdf 全局桥
    供 Rust 侧（wasm-bindgen）调用。基于 pdfjs-dist 6.3.289（Apache-2.0，见 js/pdfjs/LICENSE）。
-   ES module（index.html 以 type="module" 加载）：import.meta 解析 worker/cmaps 相对路径。*/
+   ES module（index.html 以 type="module" 加载）：import.meta 解析 worker/cmaps 相对路径。
+   使用 sessionId + activeRenderTask + textRenderSeq 隔离快速翻页与关闭重开竞态。*/
 (function () {
   'use strict';
   let doc = null;
   let pdfjs = null;
+  let activeLoadTask = null;
+  let activeRenderTask = null;
+  let sessionId = 0;
+  let textRenderSeq = 0;
   let textId = 0;
 
   function requireDoc() {
@@ -19,8 +24,39 @@
     return bytes;
   }
 
+  function cancelRenderTask() {
+    if (!activeRenderTask) return;
+    const rt = activeRenderTask;
+    activeRenderTask = null;
+    try {
+      rt.cancel();
+    } catch {}
+  }
+
+  async function destroyResources(oldDoc, oldLoad) {
+    try {
+      if (oldLoad && typeof oldLoad.destroy === 'function') await oldLoad.destroy();
+    } catch {}
+    try {
+      if (oldDoc && typeof oldDoc.destroy === 'function') await oldDoc.destroy();
+    } catch {}
+  }
+
   async function load(dataUrlBase64) {
+    const sid = ++sessionId;
+    textRenderSeq++;
+    cancelRenderTask();
+    const prevDoc = doc;
+    const prevLoad = activeLoadTask;
+    doc = null;
+    activeLoadTask = null;
+    if (prevDoc || prevLoad) {
+      await destroyResources(prevDoc, prevLoad);
+    }
+    if (sid !== sessionId) return 0;
+
     const lib = await import('./pdfjs/pdf.mjs');
+    if (sid !== sessionId) return 0;
     pdfjs = lib;
     lib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.mjs', import.meta.url).href;
     const task = lib.getDocument({
@@ -29,7 +65,21 @@
       cMapPacked: true,
       standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href,
     });
-    doc = await task.promise;
+    activeLoadTask = task;
+    let loadedDoc;
+    try {
+      loadedDoc = await task.promise;
+    } catch (e) {
+      if (activeLoadTask === task) activeLoadTask = null;
+      if (sid !== sessionId) return 0;
+      throw e;
+    }
+    if (activeLoadTask === task) activeLoadTask = null;
+    if (sid !== sessionId) {
+      await destroyResources(loadedDoc, null);
+      return 0;
+    }
+    doc = loadedDoc;
     return doc.numPages;
   }
 
@@ -38,23 +88,48 @@
   }
 
   async function render(canvas, page, scale) {
-    requireDoc();
-    const p = await doc.getPage(page);
+    const sid = sessionId;
+    const myDoc = doc;
+    if (!myDoc || !pdfjs) throw new Error('PDF 尚未加载');
+    cancelRenderTask();
+
+    const p = await myDoc.getPage(page);
+    if (sid !== sessionId || doc !== myDoc) return null;
+
     const dpr = window.devicePixelRatio || 1;
     const viewport = p.getViewport({ scale: (scale || 1) * dpr });
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
     const ctx = canvas.getContext('2d', { alpha: false });
-    await p.render({ canvasContext: ctx, viewport }).promise;
+    const rt = p.render({ canvasContext: ctx, viewport });
+    activeRenderTask = rt;
+    try {
+      await rt.promise;
+    } catch (e) {
+      if (activeRenderTask === rt) activeRenderTask = null;
+      if (sid !== sessionId || doc !== myDoc || e?.name === 'RenderingCancelledException') {
+        return null;
+      }
+      throw e;
+    }
+    if (activeRenderTask === rt) activeRenderTask = null;
+    if (sid !== sessionId || doc !== myDoc) return null;
+
     const width = viewport.width / dpr;
     const height = viewport.height / dpr;
     return { width, height, viewport: [0, 0, width, height] };
   }
 
   async function renderTextLayer(div, page, scale) {
+    const sid = sessionId;
+    const seq = ++textRenderSeq;
+    const myDoc = doc;
     const lib = requireDoc();
-    const p = await doc.getPage(page);
+    const p = await myDoc.getPage(page);
+    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
     const textContent = await p.getTextContent();
+    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
+
     const viewport = p.getViewport({ scale: scale || 1 });
     div.replaceChildren();
     const frag = document.createDocumentFragment();
@@ -75,6 +150,7 @@
       }
       frag.appendChild(span);
     }
+    if (sid !== sessionId || seq !== textRenderSeq || doc !== myDoc) return;
     div.appendChild(frag);
   }
 
@@ -118,13 +194,14 @@
   }
 
   async function close() {
-    try {
-      if (doc) await doc.destroy();
-    } catch (e) {
-      /* 忽略卸载期异常 */
-    }
+    sessionId++;
+    textRenderSeq++;
+    cancelRenderTask();
+    const oldDoc = doc;
+    const oldLoad = activeLoadTask;
     doc = null;
-    pdfjs = null;
+    activeLoadTask = null;
+    await destroyResources(oldDoc, oldLoad);
   }
 
   window.HaoPdf = {

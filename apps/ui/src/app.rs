@@ -49,6 +49,9 @@ pub struct Ui {
     pub nav_open: RwSignal<bool>,
     pub side_collapsed: RwSignal<bool>,
     pub chat_collapsed: RwSignal<bool>,
+    pub auto_sync_models: RwSignal<bool>,
+    pub models_synced: RwSignal<bool>,
+    pub paper_meta: RwSignal<Vec<PaperMeta>>,
     pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
 }
 
@@ -273,11 +276,21 @@ pub fn App() -> impl IntoView {
         chat_collapsed: RwSignal::new(
             api::local_get("haopaper-chat-collapsed").as_deref() == Some("1"),
         ),
+        auto_sync_models: RwSignal::new(
+            api::local_get("haopaper-auto-sync").as_deref() != Some("0"),
+        ),
+        models_synced: RwSignal::new(false),
+        paper_meta: RwSignal::new(Vec::new()),
         reader: RwSignal::new(None),
     };
     provide_context(ui);
     ui.refresh();
     let has_project = Memo::new(move |_| ui.project.get().is_some());
+    let overlay_open = Memo::new(move |_| {
+        !ui.modal.get().is_empty() || ui.detail.get().is_some() || ui.reader.get().is_some()
+    });
+    let prev_focus = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let was_open = StoredValue::new_local(false);
     spawn_local(async move {
         if let Ok(settings) = api::rpc::<Settings>(Command::ReadSettings).await {
             ui.settings.set(settings);
@@ -301,20 +314,36 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        let open =
-            !ui.modal.get().is_empty() || ui.detail.get().is_some() || ui.reader.get().is_some();
-        if let Some(body) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.body())
-        {
-            let style = body.style();
-            if open {
-                let _ = style.set_property("overflow", "hidden");
-            } else {
-                let _ = style.remove_property("overflow");
+        let open = overlay_open.get();
+        let prev = was_open.get_value();
+        was_open.set_value(open);
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            if open && !prev {
+                let active = document
+                    .active_element()
+                    .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+                prev_focus.set_value(active);
+            } else if !open && prev {
+                if let Some(el) = prev_focus.get_value() {
+                    if el.is_connected() {
+                        let _ = el.focus();
+                    }
+                }
+                prev_focus.set_value(None);
+            }
+            if let Some(body) = document.body() {
+                let style = body.style();
+                if open {
+                    let _ = style.set_property("overflow", "hidden");
+                } else {
+                    let _ = style.remove_property("overflow");
+                }
             }
         }
     });
+    let tauri_cb = StoredValue::new_local(None::<Closure<dyn Fn(wasm_bindgen::JsValue)>>);
+    let tauri_unlisten = StoredValue::new_local(None::<js_sys::Function>);
+    let mounted = StoredValue::new_local(true);
     let callback = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(move |value| {
         if let Ok(value) = serde_wasm_bindgen::from_value::<Value>(value) {
             if value["type"] == "model_delta" {
@@ -339,12 +368,33 @@ pub fn App() -> impl IntoView {
             }
         }
     });
+    let cb_fn: js_sys::Function = callback
+        .as_ref()
+        .unchecked_ref::<js_sys::Function>()
+        .clone();
+    tauri_cb.set_value(Some(callback));
     spawn_local(async move {
-        let _ = api::subscribe(callback.as_ref().unchecked_ref()).await;
-        callback.forget();
+        match api::subscribe(&cb_fn).await {
+            Ok(unlisten) => {
+                if let Ok(un_fn) = unlisten.dyn_into::<js_sys::Function>() {
+                    if mounted.get_value() {
+                        tauri_unlisten.set_value(Some(un_fn));
+                    } else {
+                        let _ = un_fn.call0(&wasm_bindgen::JsValue::NULL);
+                    }
+                }
+            }
+            Err(_) => {
+                // 订阅失败时立即释放闭包，避免无效驻留
+                tauri_cb.set_value(None);
+            }
+        }
     });
     let keyboard =
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            if event.is_composing() || event.default_prevented() {
+                return;
+            }
             let accel = event.ctrl_key() || event.meta_key();
             if accel && event.key().eq_ignore_ascii_case("k") {
                 event.prevent_default();
@@ -353,30 +403,62 @@ pub fn App() -> impl IntoView {
             } else if accel && event.key() == "," {
                 event.prevent_default();
                 ui.navigate("settings");
-            } else if accel && event.shift_key() && event.key().eq_ignore_ascii_case("s") {
+            } else if accel
+                && event.shift_key()
+                && !event.repeat()
+                && event.key().eq_ignore_ascii_case("s")
+            {
                 event.prevent_default();
                 ui.toggle_sidebar();
-            } else if accel && event.shift_key() && event.key().eq_ignore_ascii_case("a") {
+            } else if accel
+                && event.shift_key()
+                && !event.repeat()
+                && event.key().eq_ignore_ascii_case("a")
+            {
                 event.prevent_default();
                 ui.toggle_chat();
-            }
-            if event.key() == "Escape" {
+            } else if event.key() == "Escape" {
+                // 仅关闭最上层浮层，避免一次按键清空多层状态
                 if ui.reader.get_untracked().is_some() {
                     ui.reader.set(None);
-                } else {
-                    ui.modal.set(String::new());
+                } else if ui.detail.get_untracked().is_some() {
                     ui.detail.set(None);
+                } else if !ui.modal.get_untracked().is_empty() {
+                    ui.modal.set(String::new());
+                } else if ui.nav_open.get_untracked() {
+                    ui.nav_open.set(false);
                 }
             }
         });
-    if let Some(window) = web_sys::window() {
-        let _ =
-            window.add_event_listener_with_callback("keydown", keyboard.as_ref().unchecked_ref());
-    }
-    keyboard.forget();
+    let key_attached = web_sys::window()
+        .and_then(|window| {
+            window
+                .add_event_listener_with_callback("keydown", keyboard.as_ref().unchecked_ref())
+                .ok()
+        })
+        .is_some();
+    let key_cb = StoredValue::new_local(if key_attached { Some(keyboard) } else { None });
+    on_cleanup(move || {
+        mounted.set_value(false);
+        if let Some(un_fn) = tauri_unlisten.get_value() {
+            let _ = un_fn.call0(&wasm_bindgen::JsValue::NULL);
+        }
+        tauri_unlisten.set_value(None);
+        tauri_cb.set_value(None);
+        key_cb.update_value(|slot| {
+            if let Some(cb) = slot.take() {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.remove_event_listener_with_callback(
+                        "keydown",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+        });
+    });
     view! {
         <a class="skip-link" href="#workspace-main">"跳转到研究内容"</a>
-        <div class="app" class:side-collapsed=move||ui.side_collapsed.get() class:chat-collapsed=move||ui.chat_collapsed.get()>
+        <div class="app" prop:inert=move||overlay_open.get() class:side-collapsed=move||ui.side_collapsed.get() class:chat-collapsed=move||ui.chat_collapsed.get()>
             <header class="topbar">
                 <button class="icon-button mobile-menu" aria-label="打开导航" aria-controls="primary-navigation" aria-expanded=move||if ui.nav_open.get(){"true"}else{"false"} on:click=move |_|ui.nav_open.update(|open|*open=!*open)><Icon name="menu"/></button>
                 <div class="brand"><span class="mark"><Icon name="book"/></span>"HAOPaper"</div>
@@ -392,7 +474,7 @@ pub fn App() -> impl IntoView {
                     }><Show when=move||dark.get() fallback=||view!{<Icon name="moon"/>}><Icon name="sun"/></Show></button>
                 </div>
             </header>
-            <div class="shell" class:nav-open=move||ui.nav_open.get()><Show when=move||ui.nav_open.get()><button class="nav-scrim" aria-label="关闭导航" on:click=move |_|ui.nav_open.set(false)></button></Show><aside class="sidebar">
+            <div class="shell" class:nav-open=move||ui.nav_open.get()><Show when=move||ui.nav_open.get()><button class="nav-scrim" aria-label="关闭导航" on:click=move |_|ui.nav_open.set(false)></button></Show><aside class="sidebar" prop:inert=move||ui.side_collapsed.get() && !ui.nav_open.get()>
                 <button class="workspace-switch" on:click=move |_|ui.navigate("projects")><span class="workspace-initial">"H"</span><span><strong>"我的研究空间"</strong><small>{move||format!("{} 个科研项目",ui.workspace.get().map(|w|w.projects.len()).unwrap_or(0))}</small></span></button>
                 <nav id="primary-navigation" class="side-scroll" aria-label="研究工作区">
                     <div class="nav-group"><div class="nav-label">"研究流程"</div><div class="nav-list">{PAGES[..6].iter().map(|(id,label,icon)|{
@@ -411,7 +493,7 @@ pub fn App() -> impl IntoView {
                     }).collect_view()}</div>
                     <div class="connection-note"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span><span>{move||ui.project.get().map(|p|format!("本地 · {}",p.run.status.label())).unwrap_or_else(||"本地工作区 · 自动保存".into())}</span></div>
                 </div>
-                <div class="pane-edge side-edge" data-edge="side" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度，双击重置"></div>
+                <div class="pane-edge side-edge" data-edge="side" role="separator" aria-orientation="vertical" aria-label="调整左侧导航宽度" tabindex="0" title="拖动或使用方向键调整侧栏宽度，双击/Home 重置"></div>
             </aside>
             <div class="main-layout"><main class="workspace-main" id="workspace-main" tabindex="-1">
                 <div class="page-heading"><div class="heading-cue"><span class="dot" class:active=move||ui.project.get().is_some_and(|p|matches!(p.run.status,RunStatus::Running|RunStatus::Queued))></span>{move||ui.project.get().map(|p|format!("{} · {} · 第 {} 次修订",p.run.stage.label(),p.run.status.label(),p.project.revision)).unwrap_or_else(||"本地工作区 · 尚未开始".into())}</div>
@@ -444,9 +526,9 @@ pub fn App() -> impl IntoView {
         </div>
         <Show when=move||!ui.modal.get().is_empty()||ui.detail.get().is_some()><div class="modal-backdrop" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);}>
             <section class="app-dialog" role="dialog" aria-modal="true" aria-label="工作区对话框" on:click=|e|e.stop_propagation()>
-                <div class="dialog-header"><h2>{move||if ui.detail.get().is_some(){"研究资料"}else if ui.modal.get()=="create"{"新建科研项目"}else if ui.modal.get()=="revise"{"修订研究条件"}else if ui.modal.get()=="recheck"{"重审研究阶段"}else{"搜索或跳转"}}</h2><button class="icon-button" aria-label="关闭对话框" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);} autofocus><Icon name="close"/></button></div>
+                <div class="dialog-header"><h2>{move||if ui.detail.get().is_some(){"研究资料"}else if ui.modal.get()=="create"{"新建科研项目"}else if ui.modal.get()=="revise"{"修订研究条件"}else if ui.modal.get()=="recheck"{"重审研究阶段"}else if ui.modal.get()=="tags"{"管理标签"}else{"搜索或跳转"}}</h2><button class="icon-button" aria-label="关闭对话框" on:click=move |_|{ui.modal.set(String::new());ui.detail.set(None);} autofocus><Icon name="close"/></button></div>
                 <div class="dialog-content">{move||if let Some(record)=ui.detail.get(){view!{<RecordTools record=record.clone()/><h3>{record.title.clone()}</h3><p class="small muted">{format!("{} · 修订 {} · {:?}",record.id,record.research_revision,record.evidence_kind)}</p><crate::evidence::EvidenceDetail record=record/>}.into_any()}
-                else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
+                else{match ui.modal.get().as_str(){"create"=>view!{<CreateProject/>}.into_any(),"revise"=>view!{<ReviseProject/>}.into_any(),"recheck"=>view!{<RecheckStage/>}.into_any(),"tags"=>view!{<TagManager project_id=ui.selected.get_untracked() meta=ui.paper_meta/>}.into_any(),_=>view!{<Commands/>}.into_any()}}}</div>
             </section></div></Show>
         <Show when=move||ui.reader.get().is_some()>
             {move||ui.reader.get().map(|r|view!{<crate::reader::PdfReader project_id=r.project_id artifact_id=r.artifact_id initial_page=r.page/>})}
@@ -777,8 +859,7 @@ fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let parse_mode = RwSignal::new("compare".to_owned());
     let language = RwSignal::new("en".to_owned());
-    let meta = RwSignal::new(Vec::<PaperMeta>::new());
-    let tag_modal = RwSignal::new(false);
+    let meta = ui.paper_meta;
     let reload_meta = move || {
         let project_id = ui.selected.get_untracked();
         if project_id.is_empty() {
@@ -804,8 +885,7 @@ fn Papers() -> impl IntoView {
             }
         });
     });
-    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button><button class="button quiet" on:click=move |_|tag_modal.set(true)>"管理标签"</button></div><PaperSearch/><crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
-    <Show when=move||tag_modal.get()><TagManager project_id=ui.selected.get_untracked() meta=meta on_close=move||{tag_modal.set(false);reload_meta();}/></Show>
+    view! {<div class="view"><div class="button-row"><button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button><button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button><button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button></div><PaperSearch/><crate::evidence::LiteratureRepairQueue project_id=ui.selected.get_untracked()/>
     <section class="panel"><div class="panel-top"><h2>"原始论文"</h2><span class="small muted">"原文、解析与质量复核分别保存"</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div><div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
     <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|a.id.clone() children=move|artifact|{
             view!{<PaperRow artifact=artifact meta=meta parse_mode=parse_mode language=language on_changed=move||reload_meta()/>}
@@ -892,13 +972,9 @@ fn PaperRow(
     </div></td></tr>}
 }
 
-/// 标签管理：行内重命名，联动项目内全部论文。
+/// 标签管理：行内重命名，联动项目内全部论文（承载于顶层工作区对话框内，共享 inert 与 Escape）。
 #[component]
-fn TagManager(
-    project_id: String,
-    meta: RwSignal<Vec<PaperMeta>>,
-    #[prop(into)] on_close: Callback<()>,
-) -> impl IntoView {
+fn TagManager(project_id: String, meta: RwSignal<Vec<PaperMeta>>) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let project = StoredValue::new(project_id);
     let editing = RwSignal::new(None::<String>);
@@ -963,41 +1039,36 @@ fn TagManager(
             }
         });
     };
-    view! {<div class="modal-backdrop" on:click=move |_|on_close.run(())>
-        <section class="app-dialog" role="dialog" aria-modal="true" aria-label="管理标签" on:click=|e|e.stop_propagation()>
-            <div class="dialog-header"><h2>"管理标签"</h2><button class="icon-button" aria-label="关闭" on:click=move |_|on_close.run(()) autofocus><Icon name="close"/></button></div>
-            <div class="dialog-content">
-                <p class="muted">"重命名后，项目内引用该标签的论文会同步更新。"</p>
-                <p class="form-error">{move||error.get()}</p>
-                <Show when=move||all_tags().is_empty() fallback=move||view!{
-                    {move || all_tags().into_iter().map(|tag| {
-                        let t = tag.clone();
-                        view! {
-                            <div class="hp-tag-row">
-                                {if editing.get() == Some(t.clone()) {
-                                    let t_enter = t.clone();
-                                    let t_save = t.clone();
-                                    view! {
-                                        <input aria-label="新标签名" prop:value=move||edit_value.get() on:input=move|e|edit_value.set(event_target_value(&e)) on:keydown=move|ev|{if ev.key()=="Enter" && !ev.is_composing(){ev.prevent_default();save_rename(t_enter.clone());}}/>
-                                        <button class="button" on:click=move |_|save_rename(t_save.clone())>"保存"</button>
-                                        <button class="button quiet" on:click=move |_|editing.set(None)>"取消"</button>
-                                    }.into_any()
-                                } else {
-                                    view! {
-                                        <span class="tag">{tag}</span>
-                                        <span class="small muted">{format!("{} 篇论文", count_of(&t))}</span>
-                                        <button class="text-link" on:click=move |_|{editing.set(Some(t.clone()));edit_value.set(t.clone());}>"重命名"</button>
-                                    }.into_any()
-                                }}
-                            </div>
-                        }.into_any()
-                    }).collect_view()}
-                }>
-                    <p class="empty-note">"还没有标签。在「原始论文」列表给论文添加标签后，可在此统一管理。"</p>
-                </Show>
-            </div>
-        </section>
-    </div>}
+    view! {
+        <p class="muted">"重命名后，项目内引用该标签的论文会同步更新。"</p>
+        <p class="form-error">{move||error.get()}</p>
+        <Show when=move||all_tags().is_empty() fallback=move||view!{
+            {move || all_tags().into_iter().map(|tag| {
+                let t = tag.clone();
+                view! {
+                    <div class="hp-tag-row">
+                        {if editing.get() == Some(t.clone()) {
+                            let t_enter = t.clone();
+                            let t_save = t.clone();
+                            view! {
+                                <input aria-label="新标签名" prop:value=move||edit_value.get() on:input=move|e|edit_value.set(event_target_value(&e)) on:keydown=move|ev|{if ev.key()=="Enter" && !ev.is_composing(){ev.prevent_default();save_rename(t_enter.clone());}}/>
+                                <button class="button" on:click=move |_|save_rename(t_save.clone())>"保存"</button>
+                                <button class="button quiet" on:click=move |_|editing.set(None)>"取消"</button>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <span class="tag">{tag}</span>
+                                <span class="small muted">{format!("{} 篇论文", count_of(&t))}</span>
+                                <button class="text-link" on:click=move |_|{editing.set(Some(t.clone()));edit_value.set(t.clone());}>"重命名"</button>
+                            }.into_any()
+                        }}
+                    </div>
+                }.into_any()
+            }).collect_view()}
+        }>
+            <p class="empty-note">"还没有标签。在「原始论文」列表给论文添加标签后，可在此统一管理。"</p>
+        </Show>
+    }
 }
 
 #[component]
@@ -1474,7 +1545,7 @@ fn Chat() -> impl IntoView {
             sending.set(false);
         });
     };
-    view! {<aside class="chat" aria-label="项目研究助手"><div class="pane-edge chat-edge" data-edge="chat" role="separator" aria-orientation="vertical" title="拖动调整助手宽度，双击重置"></div><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"围绕当前项目与证据讨论"</p></div></div><span class="tag neutral">"项目内"</span></div><div class="chat-body">
+    view! {<aside class="chat" prop:inert=move||ui.chat_collapsed.get() aria-label="项目研究助手"><div class="pane-edge chat-edge" data-edge="chat" role="separator" aria-orientation="vertical" aria-label="调整右侧研究助手宽度" tabindex="0" title="拖动或使用方向键调整助手宽度，双击/Home 重置"></div><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"围绕当前项目与证据讨论"</p></div></div><span class="tag neutral">"项目内"</span></div><div class="chat-body">
         <div class="chat-context"><span class="dot"></span>{move||ui.project.get().map(|p|format!("{} · 修订 {}",p.run.stage.label(),p.project.revision)).unwrap_or_else(||"创建或打开项目后开始讨论".into())}</div>
         <For each=move||ui.project.get().map(|p|p.messages).unwrap_or_default() key=|m|(m.id.clone(),m.state.clone()) children=move|message|view!{
             <article class="message" class:from-user=message.role=="user"><div class="speaker"><span class="avatar" class:user=message.role=="user">{if message.role=="user"{"你"}else{"H"}}</span>{if message.role=="user"{"研究者"}else{"研究助手"}}</div><crate::chat_sources::ChatContent content=message.content/><span class="small muted">{match message.state.as_str(){"queued"=>"消息已受理","historical"=>"历史修订下的回复","interrupted"=>"回复中断，其余内容待核对",_=>""}}</span></article>
