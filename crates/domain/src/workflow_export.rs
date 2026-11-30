@@ -177,7 +177,14 @@ pub fn render_bibtex(archive: &ResearchArchive) -> (String, usize) {
         let authors = authors_list(&record.body);
         let year = year_field(&record.body);
         let journal = str_field(&record.body, &["journal", "venue"]);
-        let doi = str_field(&record.body, &["doi"]);
+        let doi_raw = str_field(&record.body, &["doi"]);
+        let doi = doi_raw
+            .trim()
+            .trim_start_matches("https://doi.org/")
+            .trim_start_matches("http://doi.org/")
+            .trim_start_matches("doi:")
+            .trim_start_matches("DOI:")
+            .trim();
         let arxiv = str_field(&record.body, &["arxiv_id"]);
         let url = str_field(&record.body, &["url"]);
         let entry_type = if !journal.is_empty() {

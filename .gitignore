@@ -18,6 +18,7 @@ apps/desktop/browser-extension/
 eval/runs/
 
 /release/
+/test-runs/
 
 # Local Impeccable review screenshots, temporary mocks and decision sessions
 /.impeccable/review/

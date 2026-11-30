@@ -537,6 +537,165 @@ fn split_authors(raw: &Value) -> Vec<String> {
     Vec::new()
 }
 
+fn cli_paper_list(raw: &Value, default_source: &str) -> Vec<HubPaper> {
+    let data = &raw["data"];
+    if let Some(arr) = data["papers"]
+        .as_array()
+        .or_else(|| data["data"].as_array())
+        .or_else(|| data["results"].as_array())
+        .or_else(|| data.as_array())
+    {
+        return arr
+            .iter()
+            .filter_map(|item| parse_cli_paper(item, default_source))
+            .collect();
+    }
+    if data.is_object() {
+        return parse_cli_paper(data, default_source).into_iter().collect();
+    }
+    Vec::new()
+}
+
+fn parse_openalex_work(w: &Value) -> Option<HubPaper> {
+    let title = w["title"]
+        .as_str()
+        .or_else(|| w["display_name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let doi = w["doi"]
+        .as_str()
+        .map(normalize_doi)
+        .filter(|s| !s.is_empty());
+    let id = w["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| doi.clone())
+        .unwrap_or_else(haopaper_domain::new_id);
+    let authors = w["authorships"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["author"]["display_name"].as_str().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let journal = w["primary_location"]["source"]["display_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let url = w["primary_location"]["landing_page_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| doi.as_ref().map(|d| format!("https://doi.org/{d}")))
+        .unwrap_or_default();
+    let pdf_url = w["open_access"]["oa_url"]
+        .as_str()
+        .or_else(|| w["primary_location"]["pdf_url"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let arxiv_id = extract_arxiv_id(&url).or_else(|| doi.as_deref().and_then(extract_arxiv_id));
+    let vendor = match_vendor(&url, doi.as_deref(), &journal);
+    Some(HubPaper {
+        id,
+        title,
+        authors,
+        year: w["publication_year"].as_u64().map(|y| y as u32),
+        journal,
+        doi,
+        pmid: None,
+        arxiv_id,
+        doc_id: None,
+        unique_id: None,
+        url,
+        pdf_url,
+        abstract_text: String::new(),
+        snippet: None,
+        offset: None,
+        page_no: None,
+        citation_count: w["cited_by_count"].as_u64(),
+        source: "openalex".into(),
+        is_content_accessible: false,
+        vendor,
+    })
+}
+
+async fn openalex_relations(doi: &str, relation: &str, limit: u32, proxy: Option<&str>) -> Vec<HubPaper> {
+    let Ok(client) = crate::client_with_proxy(proxy) else {
+        return Vec::new();
+    };
+    let clean = normalize_doi(doi);
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let work_url = format!("https://api.openalex.org/works/https://doi.org/{clean}");
+    let Ok(resp) = client
+        .get(&work_url)
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(work) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let query_url = if relation == "references" {
+        let ids: Vec<String> = work["referenced_works"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|u| u.rsplit('/').next())
+            .take(limit as usize)
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        format!(
+            "https://api.openalex.org/works?filter=openalex:{}&per-page={limit}",
+            ids.join("|")
+        )
+    } else {
+        let Some(short_id) = work["id"].as_str().and_then(|u| u.rsplit('/').next()) else {
+            return Vec::new();
+        };
+        format!(
+            "https://api.openalex.org/works?filter=cites:{short_id}&sort=cited_by_count:desc&per-page={limit}"
+        )
+    };
+    let Ok(rel_resp) = client
+        .get(&query_url)
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !rel_resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = rel_resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(parse_openalex_work)
+        .collect()
+}
+
 fn parse_cli_paper(v: &Value, default_source: &str) -> Option<HubPaper> {
     let title = v["title"]
         .as_str()
@@ -919,17 +1078,7 @@ pub async fn hub_search(
                 };
                 let _ = &mut args;
                 let raw = run_paper_search_cli(&args, proxy).await?;
-                let papers: Vec<HubPaper> = if let Some(arr) = raw["data"].as_array() {
-                    arr.iter()
-                        .filter_map(|item| parse_cli_paper(item, &req.source))
-                        .collect()
-                } else if raw["data"].is_object() {
-                    parse_cli_paper(&raw["data"], &req.source)
-                        .into_iter()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let papers = cli_paper_list(&raw, &req.source);
                 let total = papers.len();
                 return Ok(HubSearchResponse {
                     mode: "search".into(),
@@ -1013,31 +1162,40 @@ pub async fn hub_relations(
     proxy: Option<&str>,
 ) -> Result<Vec<HubPaper>> {
     let limit = req.limit.clamp(1, 30);
-    // Prefer SciVerse relations if unique_id is present or relation == "related"
+    let cred = sciverse_cred.or_else(sciverse::resolve_local_credentials);
+    let rel_sciverse = match req.relation.as_str() {
+        "references" => "REFERENCES",
+        "related" => "RELATED_WORKS",
+        _ => "CITATIONS",
+    };
+
+    // 1. Prefer SciVerse relations when unique_id is already known
     if let Some(uid) = req.unique_id.as_deref().filter(|s| !s.is_empty()) {
-        if let Some((base, token)) = sciverse_cred.or_else(sciverse::resolve_local_credentials) {
-            let rel = match req.relation.as_str() {
-                "references" => "REFERENCES",
-                "related" => "RELATED_WORKS",
-                _ => "CITATIONS",
-            };
-            let client = SciVerseClient::from_base_with_proxy(&base, proxy)?;
-            let raw = client
-                .relations(
-                    json!({"unique_id": uid, "relation": rel, "page": 1, "page_size": limit}),
-                    &token,
-                )
-                .await?;
-            let list = raw["results"]
-                .as_array()
-                .or_else(|| raw["papers"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|item| parse_sciverse_hit(item, false))
-                .collect::<Vec<_>>();
-            return Ok(list);
+        if let Some((base, token)) = cred.as_ref() {
+            if let Ok(client) = SciVerseClient::from_base_with_proxy(base, proxy) {
+                if let Ok(raw) = client
+                    .relations(
+                        json!({"unique_id": uid, "relation": rel_sciverse, "page": 1, "page_size": limit}),
+                        token,
+                    )
+                    .await
+                {
+                    let list: Vec<HubPaper> = raw["results"]
+                        .as_array()
+                        .or_else(|| raw["papers"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| parse_sciverse_hit(item, false))
+                        .collect();
+                    if !list.is_empty() {
+                        return Ok(list);
+                    }
+                }
+            }
         }
     }
+
+    // 2. Try paper-search CLI (Semantic Scholar)
     let tool = if req.relation == "references" {
         "get_paper_references"
     } else {
@@ -1049,9 +1207,14 @@ pub async fn hub_relations(
         "--arg".into(),
         format!("limit={limit}"),
     ];
-    if let Some(doi) = req.doi.as_deref().filter(|s| !s.trim().is_empty()) {
+    let norm_doi = req
+        .doi
+        .as_deref()
+        .map(normalize_doi)
+        .filter(|s| !s.is_empty());
+    if let Some(doi) = norm_doi.as_deref() {
         args.push("--arg".into());
-        args.push(format!("doi={}", normalize_doi(doi)));
+        args.push(format!("doi={doi}"));
     } else if let Some(aid) = req.arxiv_id.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--arg".into());
         args.push(format!("arxivId={aid}"));
@@ -1061,14 +1224,62 @@ pub async fn hub_relations(
     } else {
         bail!("需要已知的 DOI、arXiv ID 或 paperId 才能查询引文关系");
     }
-    let raw = run_paper_search_cli(&args, proxy).await?;
-    let papers = raw["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| parse_cli_paper(item, "semantic_scholar"))
-        .collect();
-    Ok(papers)
+    if let Ok(raw) = run_paper_search_cli(&args, proxy).await {
+        let papers = cli_paper_list(&raw, "semantic_scholar");
+        if !papers.is_empty() {
+            return Ok(papers);
+        }
+    }
+
+    // 3. Fallback when Semantic Scholar rate-limits/403s: SciVerse DOI -> unique_id -> relations, then OpenAlex
+    if let Some(doi) = norm_doi.as_deref() {
+        if let Some((base, token)) = cred.as_ref() {
+            if let Ok(client) = SciVerseClient::from_base_with_proxy(base, proxy) {
+                if let Ok(meta) = client
+                    .search(
+                        json!({
+                            "collection": "papers",
+                            "page_size": 1,
+                            "filters": [{"field": "doi", "operator": "FILTER_OP_EQ", "value": doi}]
+                        }),
+                        token,
+                    )
+                    .await
+                {
+                    if let Some(uid) = meta["results"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|r| r["unique_id"].as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Ok(raw) = client
+                            .relations(
+                                json!({"unique_id": uid, "relation": rel_sciverse, "page": 1, "page_size": limit}),
+                                token,
+                            )
+                            .await
+                        {
+                            let list: Vec<HubPaper> = raw["results"]
+                                .as_array()
+                                .or_else(|| raw["papers"].as_array())
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|item| parse_sciverse_hit(item, false))
+                                .collect();
+                            if !list.is_empty() {
+                                return Ok(list);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let oa = openalex_relations(doi, &req.relation, limit, proxy).await;
+        if !oa.is_empty() {
+            return Ok(oa);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Online full-text reader (`/paper-read` + `/paper-sci`):
@@ -1431,7 +1642,7 @@ fn html_to_readable_text(html: &str) -> String {
     static RE_BLANKS: OnceLock<Regex> = OnceLock::new();
 
     let noise = RE_NOISE.get_or_init(|| {
-        Regex::new(r"(?is)<(script|style|nav|header|footer|noscript)[^>]*>.*?</(script|style|nav|header|footer|noscript)>").unwrap()
+        Regex::new(r"(?is)<(script|style|nav|header|footer|noscript|form|dialog)[^>]*>.*?</(script|style|nav|header|footer|noscript|form|dialog)>").unwrap()
     });
     let block = RE_BLOCK.get_or_init(|| {
         Regex::new(r"(?i)</?(p|div|section|article|h[1-6]|li|br|tr)[^>]*>").unwrap()
@@ -1439,7 +1650,15 @@ fn html_to_readable_text(html: &str) -> String {
     let tags = RE_TAGS.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
     let blanks = RE_BLANKS.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
 
-    let s = noise.replace_all(html, " ");
+    let scoped = html
+        .find("<article")
+        .and_then(|start| {
+            html[start..]
+                .rfind("</article>")
+                .map(|end| &html[start..start + end + "</article>".len()])
+        })
+        .unwrap_or(html);
+    let s = noise.replace_all(scoped, " ");
     let s = block.replace_all(&s, "\n");
     let s = tags.replace_all(&s, "");
     let s = s
@@ -1515,5 +1734,24 @@ mod tests {
     fn rejects_non_sciverse_base_url() {
         assert!(sciverse::validate_sciverse_base("https://api.sciverse.space").is_ok());
         assert!(sciverse::validate_sciverse_base("https://evil.example.com").is_err());
+    }
+
+    #[test]
+    fn parses_multi_source_paper_search_wrapper() {
+        let raw = json!({
+            "ok": true,
+            "data": {
+                "query": "VMD",
+                "total": 2,
+                "papers": [
+                    {"paper_id": "W1", "title": "Variational Mode Decomposition", "authors": "K. Dragomiretskiy; D. Zosso", "year": 2014, "doi": "10.1109/tsp.2013.2288675", "source": "openalex"},
+                    {"paper_id": "W2", "title": "Successive VMD", "authors": "M. Nazari", "year": 2020, "source": "crossref"}
+                ]
+            }
+        });
+        let items = cli_paper_list(&raw, "auto");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].doi.as_deref(), Some("10.1109/tsp.2013.2288675"));
+        assert_eq!(items[0].authors.len(), 2);
     }
 }

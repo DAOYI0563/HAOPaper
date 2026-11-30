@@ -258,8 +258,12 @@ impl Engine {
             .context("缺少离线阅读资源")?;
         let store = Arc::clone(&self.store);
         let project_id = task.project_id.clone();
-        let archive =
+        let mut archive =
             tokio::task::spawn_blocking(move || store.export_snapshot(&project_id)).await??;
+        // Exclude the currently executing export task/attempt itself from the frozen snapshot;
+        // every other in-flight or unknown task/attempt still triggers integrity failure.
+        archive.tasks.retain(|t| t.id != task.id);
+        archive.attempts.retain(|a| a.id != attempt.id);
         let destination = task.input["destination"]
             .as_str()
             .map(PathBuf::from)
@@ -291,7 +295,7 @@ impl Engine {
                 "导出前需要人类确认研究范围、完整性与已知限制",
             )?;
             bail!(
-                "导出需要人类确认：已创建 export_complete 决策，请在“研究分支/待处理决策”中批准后重试"
+                "导出需要人类确认：已创建 export_complete 决策，请在当前「成果资料」页点击「确认范围并正式导出」（或在专业模式「研究分支」中批准）"
             );
         }
         let integrity = haopaper_integrity::audit(&archive);
@@ -410,7 +414,7 @@ impl Engine {
                 &task.id,
                 &attempt.id,
                 json!({"directory":result.directory,"artifact_directory":artifact_directory}),
-                vec![record, artifact_record],
+                vec![record],
                 vec![],
                 None,
                 usage.clone(),

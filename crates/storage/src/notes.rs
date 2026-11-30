@@ -39,6 +39,9 @@ fn ensure_prior_work_contract(title: &str, body: &mut Map<String, Value>, fallba
         .and_then(Value::as_str)
         .map(normalize_doi)
         .filter(|s| !s.is_empty());
+    if let Some(d) = doi.as_deref() {
+        body.insert("doi".into(), json!(d));
+    }
     let arxiv = body
         .get("arxiv_id")
         .and_then(Value::as_str)
