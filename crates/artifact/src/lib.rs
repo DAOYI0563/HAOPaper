@@ -122,6 +122,14 @@ pub fn export(archive: &ResearchArchive, destination: &Path) -> Result<ArtifactM
         "related_work",
         &mut files,
     )?;
+    let (bibtex, _) = haopaper_domain::workflow_export::render_bibtex(archive);
+    write_file(
+        destination,
+        "references.bib",
+        bibtex.as_bytes(),
+        "bibtex",
+        &mut files,
+    )?;
     write_file(
         destination,
         "logic/assumptions.md",
@@ -347,7 +355,7 @@ fn render_paper(archive: &ResearchArchive, integrity: &IntegrityReport) -> Strin
             .join(", ")
     };
     format!(
-        "# {}\n\n> Artifact schema v{schema} · revision {revision} · {stage}\n\n## 研究范围\n\n{brief}\n\n## 当前状态\n\n- run status: `{status}`\n- research revision: {revision}\n- outcome: {outcome}\n\n## 索引\n\n- [claims](logic/claims.md)\n- [experiments](logic/experiments.md)\n- [related work](logic/related_work.md)\n- [assumptions](logic/assumptions.md)\n- [exploration trace](trace/exploration_tree.json)\n- [receipts](evidence/receipts.json)\n- [sources](src/README.md)\n- [integrity report]({integrity_file})\n\n## 完整性\n\n- passed: `{passed}`\n- {counts}\n",
+        "# {}\n\n> Artifact schema v{schema} · revision {revision} · {stage}\n\n## 研究范围\n\n{brief}\n\n## 当前状态\n\n- run status: `{status}`\n- research revision: {revision}\n- outcome: {outcome}\n\n## 索引\n\n- [claims](logic/claims.md)\n- [experiments](logic/experiments.md)\n- [related work](logic/related_work.md)\n- [bibtex references](references.bib)\n- [assumptions](logic/assumptions.md)\n- [exploration trace](trace/exploration_tree.json)\n- [receipts](evidence/receipts.json)\n- [sources](src/README.md)\n- [integrity report]({integrity_file})\n\n## 完整性\n\n- passed: `{passed}`\n- {counts}\n",
         archive.project.title,
         schema = ARTIFACT_SCHEMA_VERSION,
         revision = archive.run.research_revision,
@@ -389,6 +397,27 @@ fn render_claims(archive: &ResearchArchive) -> String {
             output.push_str(&format!(
                 "| {} | evidence | located | {} | {} r{} |\n",
                 escape(&record.id),
+                escape(statement),
+                escape(&record.id),
+                record.revision
+            ));
+        }
+        if matches!(record.kind.as_str(), "annotation" | "reading_note")
+            && record.applicability != haopaper_domain::Applicability::Superseded
+            && record.body.get("deleted").and_then(Value::as_bool) != Some(true)
+        {
+            let statement = record
+                .body
+                .get("takeaway")
+                .or_else(|| record.body.get("text"))
+                .or_else(|| record.body.get("quote"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&record.title);
+            output.push_str(&format!(
+                "| {} | {} | user_note | {} | {} r{} |\n",
+                escape(&record.id),
+                escape(&record.kind),
                 escape(statement),
                 escape(&record.id),
                 record.revision

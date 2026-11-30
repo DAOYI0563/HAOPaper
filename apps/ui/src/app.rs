@@ -69,6 +69,9 @@ pub struct Ui {
     pub paper_meta: RwSignal<PaperMetaState>,
     pub reader: RwSignal<Option<crate::reader::ReaderRequest>>,
     pub online_reader: RwSignal<Option<crate::paper_hub::OnlineReaderState>>,
+    pub chat_prefill: RwSignal<Option<String>>,
+    pub papers_tab: RwSignal<String>,
+    pub hub_query: RwSignal<Option<String>>,
 }
 
 impl Ui {
@@ -231,6 +234,19 @@ impl Ui {
         self.chat_collapsed.set(next);
         api::local_set("haopaper-chat-collapsed", if next { "1" } else { "0" });
     }
+    pub fn ask_assistant(self, prompt: String) {
+        if self.selected.get_untracked().is_empty() {
+            self.error.set("请先创建或打开一个科研项目再向研究助手提问".into());
+            return;
+        }
+        if self.chat_collapsed.get_untracked() {
+            self.chat_collapsed.set(false);
+            api::local_set("haopaper-chat-collapsed", "0");
+        }
+        self.chat_prefill.set(Some(prompt));
+        self.notice
+            .set("已将问题填入右侧研究助手，可按需修改后按 Enter 发送".into());
+    }
     pub fn control(self, action: RunControl) {
         let project_id = self.selected.get_untracked();
         if project_id.is_empty() {
@@ -359,6 +375,9 @@ pub fn App() -> impl IntoView {
         paper_meta: RwSignal::new(PaperMetaState::default()),
         reader: RwSignal::new(None),
         online_reader: RwSignal::new(None),
+        chat_prefill: RwSignal::new(None),
+        papers_tab: RwSignal::new("local".into()),
+        hub_query: RwSignal::new(None),
     };
     provide_context(ui);
     ui.refresh();
@@ -807,34 +826,43 @@ fn Overview() -> impl IntoView {
             .unwrap_or(0)
     });
     let simple_step = Memo::new(move |_| {
-        let papers = ui
+        let pdfs = ui
             .project
             .get()
             .map(|p| {
                 p.artifacts
                     .iter()
                     .filter(|a| a.kind == "source_pdf")
-                    .count()
+                    .count() as u64
             })
             .unwrap_or(0);
-        if papers == 0 {
+        let lit_total = pdfs + count(ui, "prior_work");
+        let notes_total =
+            count(ui, "annotation") + count(ui, "reading_note") + count(ui, "evidence_claim");
+        let ideas_total = count(ui, "candidate_idea") + count(ui, "research_limitation");
+        if lit_total == 0 {
             0
-        } else if count(ui, "candidate_idea") == 0 {
+        } else if notes_total == 0 && ideas_total == 0 {
             1
-        } else if count(ui, "research_package") == 0 {
+        } else if ideas_total == 0 {
             2
-        } else {
+        } else if count(ui, "research_package") == 0 {
             3
+        } else {
+            4
         }
     });
     view! {
         <Show when=move||ui.pro_mode.get() fallback=move||view!{
             <div class="view">
-                <div class="stage-strip" aria-label="轻研四步流程">
-                    {["导入论文", "精读批注", "梳理选题", "沉淀成果"].into_iter().enumerate().map(|(i, label)| view! {
-                        <div class="stage" class:done=move||{simple_step.get()>i} class:now=move||{simple_step.get()==i} aria-current=move||(simple_step.get()==i).then_some("step")>
+                <div class="stage-strip" aria-label="轻研四步闭环">
+                    {[("发现与入库", "papers", "hub"), ("精读与矩阵", "papers", "matrix"), ("假设与诊断", "ideas", ""), ("溯源与导出", "reports", "")].into_iter().enumerate().map(|(i, (label, target_page, tab))| view! {
+                        <button type="button" class="stage stage-link" class:done=move||{simple_step.get()>i} class:now=move||{simple_step.get()==i} aria-current=move||(simple_step.get()==i).then_some("step") on:click=move |_| {
+                            if !tab.is_empty() { ui.papers_tab.set(tab.into()); }
+                            ui.navigate(target_page);
+                        }>
                             <span class="stage-no">{i + 1}</span>{label}
-                        </div>
+                        </button>
                         <span class="stage-connector" class:done=move||{simple_step.get()>i}></span>
                     }).collect_view()}
                 </div>
@@ -847,34 +875,35 @@ fn Overview() -> impl IntoView {
                         <h3 class="question-title">{move||ui.project.get().map(|p|p.project.title).unwrap_or_default()}</h3>
                         <p class="preserve-lines">{move||ui.project.get().map(|p|p.project.brief).unwrap_or_default()}</p>
                         <div class="stats">
-                            <div class="stat"><small>"本地 PDF"</small><strong>{move||ui.project.get().map(|p|p.artifacts.iter().filter(|a|a.kind=="source_pdf").count()).unwrap_or(0)}</strong><span>"篇"</span></div>
-                            <div class="stat"><small>"研究证据"</small><strong>{move||count(ui,"evidence_claim")}</strong><span>"条"</span></div>
-                            <div class="stat"><small>"候选选题"</small><strong>{move||count(ui,"candidate_idea")}</strong><span>"个"</span></div>
+                            <div class="stat"><small>"文献库"</small><strong>{move||ui.project.get().map(|p|p.artifacts.iter().filter(|a|a.kind=="source_pdf").count() as u64).unwrap_or(0) + count(ui,"prior_work")}</strong><span>"篇"</span></div>
+                            <div class="stat"><small>"批注与笔记"</small><strong>{move||count(ui,"annotation") + count(ui,"reading_note") + count(ui,"evidence_claim")}</strong><span>"条"</span></div>
+                            <div class="stat"><small>"假设与瓶颈"</small><strong>{move||count(ui,"candidate_idea") + count(ui,"research_limitation")}</strong><span>"个"</span></div>
                         </div>
                     </div>
                     <div class="panel-footer">
                         <div class="button-row">
-                            <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
+                            <button class="button primary" on:click=move |_|{ui.papers_tab.set("hub".into());ui.navigate("papers");}><Icon name="search"/>"搜论文 / 在线精读"</button>
+                            <button class="button" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入本地 PDF"</button>
                             <button class="button" on:click=move |_|ui.modal.set("revise".into())>"修改描述"</button>
                             <button class="button quiet" on:click=move |_|ui.navigate("projects")>"切换 / 新建项目"</button>
                         </div>
                     </div>
                 </section>
                 <div class="quick-grid">
-                    <button class="quick-card" on:click=move |_|ui.navigate("papers")>
+                    <button class="quick-card" on:click=move |_|{ui.papers_tab.set("matrix".into());ui.navigate("papers");}>
                         <span class="quick-card-ic"><Icon name="book"/></span>
-                        <strong>"文献与 PDF 精读"</strong>
-                        <span>"导入论文、打开内置阅读器划线批注、划词翻译与打标签"</span>
+                        <strong>"文献矩阵与 PDF 精读"</strong>
+                        <span>"多源检索、在线精读、PDF 划线批注，沉淀横向对比矩阵与真实 BibTeX"</span>
                     </button>
                     <button class="quick-card" on:click=move |_|ui.navigate("ideas")>
                         <span class="quick-card-ic"><Icon name="idea"/></span>
-                        <strong>"梳理选题思路"</strong>
-                        <span>"沉淀研究瓶颈、候选想法与近邻工作对比，配合右侧助手打磨"</span>
+                        <strong>"假设与最小诊断卡"</strong>
+                        <span>"记录瓶颈、最强基线与继续/放弃信号，一键调用右侧助手做压力测试"</span>
                     </button>
                     <button class="quick-card" on:click=move |_|ui.navigate("reports")>
                         <span class="quick-card-ic"><Icon name="download"/></span>
-                        <strong>"导出成果资料"</strong>
-                        <span>"一键生成离线报告与可编辑 Markdown，随时打包带走"</span>
+                        <strong>"溯源导出成果资料"</strong>
+                        <span>"随时复制或落盘 BibTeX、对比矩阵、批注汇编与完整研究简报"</span>
                     </button>
                 </div>
                 <Show when=move||ui.project.get().is_some_and(|p|!p.tasks.is_empty())>
@@ -903,11 +932,17 @@ fn Overview() -> impl IntoView {
 fn IdeasPage() -> impl IntoView {
     let ui = expect_context::<Ui>();
     view! {
-        <Show when=move||ui.pro_mode.get() fallback=||view!{
-            <RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("prior_work","近邻文献")]/>
-        }>
-            <RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("pilot_comparison","探索比较"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>
-        </Show>
+        <div class="view">
+            <crate::workflow::IdeaWorkbench/>
+            <Show when=move||ui.pro_mode.get() fallback=||view!{
+                <details>
+                    <summary>"查看底层候选、瓶颈与近邻文献记录"</summary>
+                    <div class="mt-12"><RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("prior_work","近邻文献")]/></div>
+                </details>
+            }>
+                <RecordsView kinds=vec![("candidate_idea","候选选题"),("research_limitation","研究瓶颈"),("pilot_comparison","探索比较"),("debate","多模型辩论"),("novelty_review","创新核查"),("prior_work","近邻工作")]/>
+            </Show>
+        </div>
     }
 }
 
@@ -1069,7 +1104,7 @@ pub fn task_status(s: TaskStatus) -> &'static str {
 #[component]
 fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let subtab = RwSignal::new("local");
+    let subtab = ui.papers_tab;
     let parse_mode = RwSignal::new("compare".to_owned());
     let language = RwSignal::new("en".to_owned());
     Effect::new(move |_| {
@@ -1082,16 +1117,21 @@ fn Papers() -> impl IntoView {
     view! {
         <div class="view">
             <div class="tabs" role="group" aria-label="文献工作区切换">
-                <button type="button" aria-pressed=move||if subtab.get()=="local"{"true"}else{"false"} on:click=move |_|subtab.set("local")>"本地论文库"</button>
-                <button type="button" aria-pressed=move||if subtab.get()=="hub"{"true"}else{"false"} on:click=move |_|subtab.set("hub")>"搜论文 · 精读 · 下载"</button>
+                <button type="button" aria-pressed=move||if subtab.get()=="local"{"true"}else{"false"} on:click=move |_|subtab.set("local".into())>"本地论文库"</button>
+                <button type="button" aria-pressed=move||if subtab.get()=="matrix"{"true"}else{"false"} on:click=move |_|subtab.set("matrix".into())>"文献对比矩阵"</button>
+                <button type="button" aria-pressed=move||if subtab.get()=="hub"{"true"}else{"false"} on:click=move |_|subtab.set("hub".into())>"搜论文 · 精读 · 下载"</button>
             </div>
-            <Show when=move||subtab.get()=="hub" fallback=move||view!{
+            {move || match subtab.get().as_str() {
+                "hub" => view! { <crate::paper_hub::PaperHub/> }.into_any(),
+                "matrix" => view! { <crate::workflow::LiteratureMatrix/> }.into_any(),
+                _ => view! {
                 <div class="view">
                     <div class="button-row">
                         <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
                         <button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button>
                         <button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button>
-                        <button class="button quiet" on:click=move |_|subtab.set("hub")><Icon name="search"/>"去联网搜论文 / 在线精读"</button>
+                        <button class="button quiet" on:click=move |_|subtab.set("matrix".into())><Icon name="book"/>"文献对比矩阵"</button>
+                        <button class="button quiet" on:click=move |_|subtab.set("hub".into())><Icon name="search"/>"去联网搜论文 / 在线精读"</button>
                     </div>
                     <Show when=move||ui.pro_mode.get()>
                         <PaperSearch/>
@@ -1100,7 +1140,7 @@ fn Papers() -> impl IntoView {
                     <section class="panel">
                         <div class="panel-top">
                             <h2>"本地论文"</h2>
-                            <span class="small muted">"点击「阅读」即可批注与划词翻译"</span>
+                            <span class="small muted">"点击「阅读」即可批注、划词翻译或一键发给研究助手"</span>
                         </div>
                         <Show when=move||ui.pro_mode.get() fallback=move||view!{
                             <div class="panel-body">
@@ -1116,7 +1156,7 @@ fn Papers() -> impl IntoView {
                             <div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div>
                         </Show>
                         <Show when=move||ui.project.get().is_some_and(|p|p.artifacts.iter().any(|a|a.kind=="source_pdf")) fallback=||view!{
-                            <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」，或切到「搜论文 · 精读 · 下载」直接搜索并下载入库。"</p></div>
+                            <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」，或切到「搜论文 · 精读 · 下载」直接搜索、在线精读并加入文献矩阵。"</p></div>
                         }>
                             <div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
                                 <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
@@ -1128,15 +1168,14 @@ fn Papers() -> impl IntoView {
                     <Show when=move||ui.pro_mode.get() fallback=||view!{
                         <details>
                             <summary>"已保存的联网文献与解析证据"</summary>
-                            <div class="mt-12"><RecordsView kinds=vec![("prior_work","联网文献"),("canonical_document","解析结果"),("evidence_claim","证据摘录")]/></div>
+                            <div class="mt-12"><RecordsView kinds=vec![("prior_work","联网文献"),("reading_note","精读笔记"),("canonical_document","解析结果"),("evidence_claim","证据摘录")]/></div>
                         </details>
                     }>
-                        <RecordsView kinds=vec![("prior_work","联网文献"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/>
+                        <RecordsView kinds=vec![("prior_work","联网文献"),("reading_note","精读笔记"),("source_paper","论文状态"),("paper_download","原文获取"),("prior_work_reading","近邻全文"),("canonical_document","解析结果"),("evidence_claim","证据地图"),("research_landscape","领域地图"),("search_trace","检索记录")]/>
                     </Show>
                 </div>
-            }>
-                <crate::paper_hub::PaperHub/>
-            </Show>
+            }.into_any()
+            }}
         </div>
     }
 }
@@ -1670,8 +1709,8 @@ fn IntegrityPanel() -> impl IntoView {
 #[component]
 fn Reports() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    view! {<div class="view"><section class="panel"><div class="panel-top"><h2>"科研资料"</h2><span class="tag neutral">"仿真阶段"</span></div><div class="panel-body"><p class="muted">"从同一冻结研究版本导出离线 HTML、可编辑 Markdown 和原始材料。尚未完成的证明、对比和验证会列明状态。"</p><div class="button-row mt-16"><button class="button primary" on:click=move |_|{let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<CommandReceipt>(Command::ExportProject{project_id,destination:None}).await{Ok(r)=>{ui.notice.set(format!("{}，完成后可打开离线报告",r.message));ui.refresh();},Err(e)=>{ui.error.set(e);ui.refresh();}}});}>
-    <Icon name="download"/>"导出当前研究成果"</button></div><p class="small muted mt-16">"真实硬件验证：本版本未纳入。"</p>
+    view! {<div class="view"><crate::workflow::InstantExports/><section class="panel"><div class="panel-top"><h2>"正式科研资料包"</h2><span class="tag neutral">"仿真阶段 · 含完整性审计"</span></div><div class="panel-body"><p class="muted">"从同一冻结研究版本导出离线 HTML、可编辑 Markdown、references.bib 与原始材料。尚未完成的证明、对比和验证会列明状态。"</p><div class="button-row mt-16"><button class="button primary" on:click=move |_|{let project_id=ui.selected.get_untracked();spawn_local(async move{match api::rpc::<CommandReceipt>(Command::ExportProject{project_id,destination:None}).await{Ok(r)=>{ui.notice.set(format!("{}，完成后可打开离线报告",r.message));ui.refresh();},Err(e)=>{ui.error.set(e);ui.refresh();}}});}>
+    <Icon name="download"/>"导出正式成果包"</button></div><p class="small muted mt-16">"真实硬件验证：本版本未纳入。"</p>
     <For each=move||ui.project.get().map(|p|p.records.into_iter().filter(|r|r.kind=="research_package").collect::<Vec<_>>()).unwrap_or_default() key=|r|(r.id.clone(),r.revision) children=move|record|{
         let project=record.project_id.clone();let reference=ObjectRef{id:record.id.clone(),revision:record.revision};view!{<div class="file-row mt-16"><Icon name="folder"/><div><strong>{format!("研究修订 {}",record.research_revision)}</strong><small>{record.body["directory"].as_str().unwrap_or("").to_owned()}</small></div><button class="button" on:click=move |_|{let project=project.clone();let reference=reference.clone();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_export",&json!({"projectId":project,"reference":reference})).await{ui.error.set(e)}});}>"打开离线报告"</button></div>}
     }/>
@@ -1775,10 +1814,49 @@ fn Chat() -> impl IntoView {
     let draft = RwSignal::new(String::new());
     let sending = RwSignal::new(false);
     let retry_id = RwSignal::new(None::<String>);
+    let input_ref = NodeRef::<leptos::html::Textarea>::new();
     Effect::new(move |_| {
         let id = ui.selected.get();
         draft.set(api::local_get(&format!("draft-{id}")).unwrap_or_default());
         retry_id.set(None);
+    });
+    Effect::new(move |_| {
+        if let Some(prompt) = ui.chat_prefill.get() {
+            let id = ui.selected.get_untracked();
+            draft.set(prompt.clone());
+            retry_id.set(None);
+            if !id.is_empty() {
+                api::local_set(&format!("draft-{id}"), &prompt);
+            }
+            ui.chat_prefill.set(None);
+            if let Some(el) = input_ref.get_untracked() {
+                let _ = el.focus();
+            }
+        }
+    });
+    let page_recipes = Memo::new(move |_| -> Vec<(&'static str, &'static str)> {
+        match ui.page.get().as_str() {
+            "papers" => vec![
+                ("横向对比文献", "请基于当前项目文献库与精读批注，按「问题/方法取舍/隐含假设与局限/最强基线」生成横向对比，并标出证据缺口。"),
+                ("提炼共同瓶颈", "请从我已保存的文献与批注中提炼 2-3 个尚未解决的共同技术瓶颈，只引用真实记录。"),
+                ("起草 Related Work", "请仅基于当前项目已保存的真实文献起草一段 Related Work 综述，按方法演进对比，不编造引用。"),
+            ],
+            "ideas" => vec![
+                ("犀利批判选题", "请从第一性原理犀利审视我当前的选题假设：分别评估思路合理性、最近邻重合度与真实新增价值，区分已有证据/合理推测/待验证假设。"),
+                ("设计最小诊断", "请为当前选题设计一个最小成本诊断实验（区分竞争假设），写明最强可比基线、继续信号和放弃信号。"),
+                ("核查近邻重合", "结合当前文献库，指出我的假设与最接近工作在核心机制上的重合与差异。"),
+            ],
+            "reports" => vec![
+                ("核对论证缺口", "请通读当前项目的文献矩阵、批注与假设卡，找出支撑论点最薄弱的 3 处证据或基线缺口。"),
+                ("提炼摘要与贡献", "请基于已有真实记录整理一段结构化论文摘要草稿（背景-瓶颈-核心机制-预期验证），不夸大未完成的实验。"),
+                ("当前进度", "当前进度"),
+            ],
+            _ => vec![
+                ("梳理下一步", "请结合当前项目的文献、批注与假设卡，给我最聚焦的下一步科研行动建议（按投入产出比排序）。"),
+                ("诊断证据缺口", "当前研究在文献对比、最强基线和可证伪假设上还缺少哪些关键证据？"),
+                ("当前进度", "当前进度"),
+            ],
+        }
     });
     let send = move || {
         if sending.get_untracked()
@@ -1819,12 +1897,17 @@ fn Chat() -> impl IntoView {
             sending.set(false);
         });
     };
-    view! {<aside class="chat" prop:inert=move||ui.chat_collapsed.get() aria-label="项目研究助手"><div class="pane-edge chat-edge" data-edge="chat" role="separator" aria-orientation="vertical" aria-label="调整右侧研究助手宽度" tabindex="0" title="拖动或使用方向键调整助手宽度，双击/Home 重置"></div><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"围绕当前项目与证据讨论"</p></div></div><span class="tag neutral">"项目内"</span></div><div class="chat-body">
+    view! {<aside class="chat" prop:inert=move||ui.chat_collapsed.get() aria-label="项目研究助手"><div class="pane-edge chat-edge" data-edge="chat" role="separator" aria-orientation="vertical" aria-label="调整右侧研究助手宽度" tabindex="0" title="拖动或使用方向键调整助手宽度，双击/Home 重置"></div><div class="chat-head"><div class="chat-title"><Icon name="idea"/><div><h2>"研究助手"</h2><p>"关联文献矩阵、批注与假设卡"</p></div></div><span class="tag neutral">"Copilot"</span></div><div class="chat-body">
         <div class="chat-context"><span class="dot"></span>{move||ui.project.get().map(|p|format!("{} · 修订 {}",p.run.stage.label(),p.project.revision)).unwrap_or_else(||"创建或打开项目后开始讨论".into())}</div>
         <For each=move||ui.project.get().map(|p|p.messages).unwrap_or_default() key=|m|(m.id.clone(),m.state.clone()) children=move|message|view!{
             <article class="message" class:from-user=message.role=="user"><div class="speaker"><span class="avatar" class:user=message.role=="user">{if message.role=="user"{"你"}else{"H"}}</span>{if message.role=="user"{"研究者"}else{"研究助手"}}</div><crate::chat_sources::ChatContent content=message.content/><span class="small muted">{match message.state.as_str(){"queued"=>"消息已受理","historical"=>"历史修订下的回复","interrupted"=>"回复中断，其余内容待核对",_=>""}}</span></article>
         }/>
         <Show when=move||!ui.stream.get().is_empty()><article class="message"><div class="speaker"><span class="avatar">"H"</span>"正在生成"</div><p class="preserve-lines">{move||ui.stream.get()}</p><span class="small muted">"以保存后的任务回执为准"</span></article></Show>
-    </div><form class="chat-compose" on:submit=move|e|{e.prevent_default();send();}><div class="suggestions"><button type="button" on:click=move |_|draft.set("当前进度".into())>"当前进度"</button><button type="button" on:click=move |_|draft.set("当前研究缺少哪些证据？".into())>"证据缺口"</button></div><div class="compose-box"><label class="sr-only" for="chat-input">"项目消息"</label><textarea id="chat-input" rows="3" placeholder="补充想法，或询问当前研究…" disabled=move||ui.selected.get().is_empty() prop:value=move||draft.get() on:input=move|e|{let value=event_target_value(&e);draft.set(value.clone());retry_id.set(None);api::local_set(&format!("draft-{}",ui.selected.get_untracked()),&value);} on:keydown=move|event|{if event.key()=="Enter"&&!event.shift_key()&&!event.is_composing(){event.prevent_default();send();}}/>
-        <div class="compose-toolbar"><span>"Enter 发送 · Shift Enter 换行"</span><button type="submit" aria-label="发送消息" disabled=move||sending.get()||draft.get().trim().is_empty()><Icon name="send"/></button></div></div><p class="compose-footnote">"结论关联证据，执行状态以实际回执为准"</p></form></aside>}
+    </div><form class="chat-compose" on:submit=move|e|{e.prevent_default();send();}><div class="suggestions">{move||page_recipes.get().into_iter().map(|(label, prompt)| view! {
+        <button type="button" on:click=move |_| {
+            draft.set(prompt.into());
+            if let Some(el) = input_ref.get_untracked() { let _ = el.focus(); }
+        }>{label}</button>
+    }).collect_view()}</div><div class="compose-box"><label class="sr-only" for="chat-input">"项目消息"</label><textarea node_ref=input_ref id="chat-input" rows="3" placeholder="补充想法，或点击上方科研指令…" disabled=move||ui.selected.get().is_empty() prop:value=move||draft.get() on:input=move|e|{let value=event_target_value(&e);draft.set(value.clone());retry_id.set(None);api::local_set(&format!("draft-{}",ui.selected.get_untracked()),&value);} on:keydown=move|event|{if event.key()=="Enter"&&!event.shift_key()&&!event.is_composing(){event.prevent_default();send();}}/>
+        <div class="compose-toolbar"><span>"Enter 发送 · Shift Enter 换行"</span><button type="submit" aria-label="发送消息" disabled=move||sending.get()||draft.get().trim().is_empty()><Icon name="send"/></button></div></div><p class="compose-footnote">"结论关联真实证据，拒绝伪造文献与结果"</p></form></aside>}
 }

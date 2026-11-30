@@ -578,12 +578,45 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                                         let page_number = annotation.page;
                                         let quote_when = quote.clone();
                                         let text_when = text.clone();
+                                        let q_ask = quote.clone();
+                                        let t_ask = text.clone();
+                                        let q_lim = quote.clone();
+                                        let t_lim = text.clone();
                                         view! {
                                             <div class="hp-anno" on:click=move |_| jump_to(&jump_annotation, page, flash)>
                                                 <div class="hp-anno-meta">
                                                     <span class="hp-color-dot" style:background-color=color.clone()></span>
                                                     <span>{format!("第 {} 页", page_number)}</span>
                                                     <span style="margin-left:auto" class="hp-anno-actions">
+                                                        <button class="text-link" on:click=move |ev| {
+                                                            ev.stop_propagation();
+                                                            ui.reader.set(None);
+                                                            ui.ask_assistant(format!("请解读我在当前 PDF 第 {page_number} 页的批注：\n原文：{q_ask}\n批注：{t_ask}\n\n请指出隐含前提、方法取舍或潜在改进切入点。"));
+                                                        }>"问助手"</button>
+                                                        <button class="text-link" on:click=move |ev| {
+                                                            ev.stop_propagation();
+                                                            let project_id = project.get_value();
+                                                            let desc = if t_lim.is_empty() { q_lim.clone() } else { t_lim.clone() };
+                                                            let title = format!("PDF 第 {page_number} 页瓶颈：{}", desc.chars().take(36).collect::<String>());
+                                                            let body = json!({
+                                                                "bottleneck": desc,
+                                                                "affected_methods": artifact.get_value(),
+                                                                "evidence_quote": q_lim,
+                                                            });
+                                                            spawn_local(async move {
+                                                                match api::rpc::<Record>(Command::SaveWorkflowCard {
+                                                                    project_id,
+                                                                    kind: "research_limitation".into(),
+                                                                    record_id: None,
+                                                                    title,
+                                                                    body,
+                                                                    source_refs: vec![],
+                                                                }).await {
+                                                                    Ok(_) => { ui.notice.set("已从 PDF 批注沉淀为「选题思路」中的研究瓶颈".into()); ui.refresh(); }
+                                                                    Err(e) => report_error(e),
+                                                                }
+                                                            });
+                                                        }>"记瓶颈"</button>
                                                         <button class="text-link" aria-label="删除批注" on:click=move |ev| {
                                                             ev.stop_propagation();
                                                             let id = delete_id.clone();
@@ -613,6 +646,7 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                         let y = m.y;
                         let note_m = m.clone();
                         let translate_m = m.clone();
+                        let ask_quote = m.quote.clone();
                         view! {
                             <div class="hp-menu" node_ref=menu_el style:left=format!("{}px", x) style:top=format!("{}px", y)>
                                 {HIGHLIGHT_COLORS.into_iter().map(|(color, title)| {
@@ -624,6 +658,13 @@ pub fn PdfReader(project_id: String, artifact_id: String, initial_page: u32) -> 
                                 <span class="hp-menu-sep"></span>
                                 <button class="button" on:click=move |_| open_note(note_m.clone())>"批注"</button>
                                 <button class="button" disabled=move||translating.get() on:click=move |_| translate(translate_m.clone())>"翻译"</button>
+                                <button class="button" on:click=move |_| {
+                                    let p = page.get_untracked();
+                                    menu.set(None);
+                                    clear_selection();
+                                    ui.reader.set(None);
+                                    ui.ask_assistant(format!("请深入解读我在论文第 {p} 页选中的这段原文：\n「{ask_quote}」\n\n请用通俗直观的方式解释核心机制，并指出它依赖的隐含前提或局限。"));
+                                }>"问助手"</button>
                             </div>
                         }
                     })}

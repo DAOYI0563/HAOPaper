@@ -34,7 +34,14 @@ pub(crate) fn compact_snapshot(
     let mut used = base_tokens.saturating_add(64);
     let current_revision = snapshot.run.research_revision;
 
-    let mut candidates = snapshot.records.iter().enumerate().collect::<Vec<_>>();
+    let mut candidates = snapshot
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| {
+            record.body.get("deleted").and_then(Value::as_bool) != Some(true)
+        })
+        .collect::<Vec<_>>();
     candidates.sort_by_key(|(index, record)| {
         (
             u8::from(record.research_revision != current_revision),
@@ -145,6 +152,9 @@ pub(crate) fn retrieve_snapshot(
         .records
         .iter()
         .enumerate()
+        .filter(|(_, record)| {
+            record.body.get("deleted").and_then(Value::as_bool) != Some(true)
+        })
         .map(|(i, record)| {
             let text = format!(
                 "{} {} {} {}",
@@ -373,7 +383,13 @@ fn record_rank(kind: &str) -> u8 {
         "stage_gate" => 0,
         "theory_package" | "simulation_review" => 1,
         "research_package" => 2,
-        "candidate_idea" | "idea_selection" | "idea_debate" | "novelty_review" => 2,
+        "candidate_idea"
+        | "research_limitation"
+        | "reading_note"
+        | "annotation"
+        | "idea_selection"
+        | "idea_debate"
+        | "novelty_review" => 2,
         "experiment_claim_map" | "simulation_plan" | "simulation_code" | "simulation_result" => 3,
         "research_landscape" | "problem_map" => 4,
         "prior_work" | "source_paper" | "evidence_claim" => 5,

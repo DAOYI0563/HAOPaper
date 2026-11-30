@@ -8,6 +8,7 @@ mod policy;
 mod research;
 mod science;
 mod simulation;
+pub mod workflow_export;
 
 pub use api::*;
 pub use backup::*;

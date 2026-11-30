@@ -21,11 +21,15 @@ pub const SECTIONS: [(&str, &str, &[&str]); 28] = [
     ),
     (
         "03_evidence_map",
-        "证据地图",
-        &["evidence_claim", "evidence_chunk"],
+        "证据地图与精读批注",
+        &["evidence_claim", "evidence_chunk", "annotation", "reading_note"],
     ),
     ("04_research_landscape", "领域地图", &["research_landscape"]),
-    ("05_problem_map", "研究问题", &["problem_map"]),
+    (
+        "05_problem_map",
+        "研究问题与瓶颈",
+        &["problem_map", "research_limitation"],
+    ),
     (
         "06_candidate_ideas",
         "候选选题",

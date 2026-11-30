@@ -222,6 +222,9 @@ impl Engine {
                 | Command::Record { .. }
                 | Command::PaperMetaList { .. }
                 | Command::AnnotationList { .. }
+                | Command::WorkflowExport {
+                    write_file: false, ..
+                }
                 | Command::TranslateText { .. }
                 | Command::ProxyTest { .. }
                 | Command::Messages { .. }
@@ -492,6 +495,27 @@ impl Engine {
                 project_id,
                 annotation_id,
             } => self.store.delete_annotation(id, &project_id, &annotation_id),
+            Command::SaveWorkflowCard {
+                project_id,
+                kind,
+                record_id,
+                title,
+                body,
+                source_refs,
+            } => self.store.save_workflow_card(
+                id,
+                &project_id,
+                &kind,
+                record_id.as_deref(),
+                &title,
+                body,
+                source_refs,
+            ),
+            Command::WorkflowExport {
+                project_id,
+                kind,
+                write_file,
+            } => self.workflow_export(&project_id, &kind, write_file),
             Command::TranslateText {
                 project_id,
                 text,
@@ -1049,6 +1073,55 @@ impl Engine {
     }
 
     /// 代理连通性测试：经指定代理请求 Google 204 探针，报告状态与耗时。
+    fn workflow_export(&self, project_id: &str, kind: &str, write_file: bool) -> Result<Value> {
+        let archive = self.store.export_snapshot(project_id)?;
+        let (content, count, base_name, ext) = match kind {
+            "bibtex" => {
+                let (c, n) = workflow_export::render_bibtex(&archive);
+                (c, n, "references", "bib")
+            }
+            "matrix" => {
+                let (c, n) = workflow_export::render_literature_matrix(&archive);
+                (c, n, "literature-matrix", "md")
+            }
+            "notes" => {
+                let (c, n) = workflow_export::render_reading_notes(&archive);
+                (c, n, "reading-notes", "md")
+            }
+            "dossier" => {
+                let (c, n) = workflow_export::render_research_dossier(&archive);
+                (c, n, "research-brief", "md")
+            }
+            _ => bail!("不支持的导出格式：{kind}"),
+        };
+        let mut filename = format!("{base_name}.{ext}");
+        let mut saved_path: Option<String> = None;
+        if write_file {
+            let dir = self.store.project_directory(project_id)?.join("exports");
+            std::fs::create_dir_all(&dir)?;
+            let stamp: String = now()
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .take(14)
+                .collect();
+            filename = format!("{base_name}-{stamp}.{ext}");
+            let mut full = dir.join(&filename);
+            if full.exists() {
+                filename = format!("{base_name}-{stamp}-{}.{ext}", &new_id()[..6]);
+                full = dir.join(&filename);
+            }
+            std::fs::write(&full, content.as_bytes())?;
+            saved_path = Some(full.to_string_lossy().into_owned());
+        }
+        Ok(json!({
+            "kind": kind,
+            "filename": filename,
+            "path": saved_path,
+            "count": count,
+            "content": content,
+        }))
+    }
+
     async fn proxy_test(&self, host: &str, port: u16) -> Result<Value> {
         let host = host.trim();
         if host.is_empty() || host.len() > 253 || port == 0 {

@@ -13,6 +13,7 @@ mod policy_eval;
 mod reader;
 mod recovery_preflight;
 mod settings;
+mod workflow;
 use leptos::prelude::*;
 
 fn main() {

@@ -199,3 +199,33 @@ pub async fn paper_hub_open_url(url: String, prefer_ego: bool) -> AppResult<Stri
     open::that(&clean_url).map_err(|e| AppError::new("open_url_failed", e.to_string()))?;
     Ok("system-browser".into())
 }
+
+#[tauri::command]
+pub async fn open_workflow_export(
+    engine: tauri::State<'_, Arc<Engine>>,
+    project_id: String,
+    filename: String,
+) -> AppResult<()> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['/', '\\'])
+        || trimmed.contains("..")
+        || trimmed.starts_with('.')
+    {
+        return Err(AppError::new("invalid_filename", "导出文件名无效"));
+    }
+    let dir = engine
+        .store
+        .project_directory(&project_id)
+        .map_err(|e| AppError::new("project_not_found", e.to_string()))?
+        .join("exports");
+    let canonical_dir = std::fs::canonicalize(&dir)
+        .map_err(|_| AppError::new("export_missing", "导出目录尚不存在"))?;
+    let target = std::fs::canonicalize(canonical_dir.join(trimmed))
+        .map_err(|_| AppError::new("export_missing", "找不到对应的导出文件"))?;
+    if !target.starts_with(&canonical_dir) || !target.is_file() {
+        return Err(AppError::new("invalid_path", "导出文件路径越界"));
+    }
+    open::that(&target).map_err(|e| AppError::new("open_failed", e.to_string()))?;
+    Ok(())
+}

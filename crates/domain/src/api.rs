@@ -197,6 +197,22 @@ pub enum Command {
         project_id: String,
         annotation_id: String,
     },
+    SaveWorkflowCard {
+        project_id: String,
+        kind: String,
+        #[serde(default)]
+        record_id: Option<String>,
+        title: String,
+        body: Value,
+        #[serde(default)]
+        source_refs: Vec<ObjectRef>,
+    },
+    WorkflowExport {
+        project_id: String,
+        kind: String,
+        #[serde(default)]
+        write_file: bool,
+    },
     TranslateText {
         project_id: Option<String>,
         text: String,

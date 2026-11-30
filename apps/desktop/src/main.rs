@@ -446,7 +446,8 @@ mod desktop {
                 crate::paper_hub::paper_hub_read_online,
                 crate::paper_hub::paper_hub_read_resource,
                 crate::paper_hub::paper_hub_download,
-                crate::paper_hub::paper_hub_open_url
+                crate::paper_hub::paper_hub_open_url,
+                crate::paper_hub::open_workflow_export
             ])
             .setup(move |app| {
                 // Single-instance forwarding runs before opening the exclusive database lock.

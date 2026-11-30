@@ -7,6 +7,7 @@ pub mod checkpoint;
 mod credentials;
 mod evidence;
 mod migrations;
+mod notes;
 mod paper_meta;
 mod policies;
 mod research;

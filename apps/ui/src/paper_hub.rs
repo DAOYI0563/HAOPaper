@@ -3,10 +3,11 @@ use crate::{
     app::{Icon, Ui},
     reader::ReaderRequest,
 };
+use haopaper_domain::{Command, Record};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct HubEnvironment {
@@ -184,6 +185,8 @@ pub fn PaperHub() -> impl IntoView {
     let reading_id = RwSignal::new(None::<String>);
     let relations_for = RwSignal::new(None::<(String, String, Vec<HubPaper>)>);
     let relations_loading = RwSignal::new(None::<String>);
+    let saved_ids = RwSignal::new(BTreeSet::<String>::new());
+    let saving_id = RwSignal::new(None::<String>);
 
     // 启动检测本机 paper-search / SciVerse / ego-browser 环境
     Effect::new(move |_| {
@@ -193,6 +196,75 @@ pub fn PaperHub() -> impl IntoView {
             }
         });
     });
+
+    // 支持从「选题思路」等页面带词跳转检索近邻文献
+    Effect::new(move |_| {
+        if let Some(q) = ui.hub_query.get() {
+            query.set(q);
+            mode.set("search".into());
+            ui.hub_query.set(None);
+        }
+    });
+
+    let save_to_library = move |paper: HubPaper| {
+        let project_id = ui.selected.get_untracked();
+        if project_id.is_empty() {
+            ui.error.set("请先创建或打开一个科研项目再加入文献库".into());
+            return;
+        }
+        if saving_id.get_untracked().is_some() {
+            return;
+        }
+        let pid = paper.id.clone();
+        saving_id.set(Some(pid.clone()));
+        let metrics_badge = inline_metrics
+            .get_untracked()
+            .get(&paper.journal)
+            .map(format_metric_badge)
+            .filter(|b| !b.is_empty() && b != "未查到期刊指标");
+        let body = json!({
+            "title": paper.title,
+            "authors": paper.authors,
+            "year": paper.year,
+            "journal": paper.journal,
+            "doi": paper.doi,
+            "pmid": paper.pmid,
+            "arxiv_id": paper.arxiv_id,
+            "doc_id": paper.doc_id,
+            "url": paper.url,
+            "pdf_url": paper.pdf_url,
+            "abstract": paper.abstract_text,
+            "snippet": paper.snippet,
+            "citation_count": paper.citation_count,
+            "source": paper.source,
+            "metrics_badge": metrics_badge,
+            "matrix": { "decision": "keep" }
+        });
+        let title = paper.title.clone();
+        spawn_local(async move {
+            match api::rpc::<Record>(Command::SaveWorkflowCard {
+                project_id,
+                kind: "prior_work".into(),
+                record_id: None,
+                title,
+                body,
+                source_refs: vec![],
+            })
+            .await
+            {
+                Ok(_) => {
+                    saved_ids.update(|s| {
+                        s.insert(pid);
+                    });
+                    ui.notice
+                        .set("已加入「文献对比矩阵」，随时可补齐对比笔记或导出 BibTeX".into());
+                    ui.refresh();
+                }
+                Err(e) => ui.error.set(e),
+            }
+            saving_id.set(None);
+        });
+    };
 
     let run_search = move || {
         let q = query.get_untracked().trim().to_owned();
@@ -591,10 +663,15 @@ pub fn PaperHub() -> impl IntoView {
                                         {papers.into_iter().map(|paper| {
                                         let p_read = paper.clone();
                                         let p_dl = paper.clone();
+                                        let p_save = paper.clone();
+                                        let p_ask = paper.clone();
                                         let p_cite = paper.clone();
                                         let p_ref = paper.clone();
                                         let pid_dl = paper.id.clone();
                                         let pid_dl_lbl = paper.id.clone();
+                                        let pid_save = paper.id.clone();
+                                        let pid_save_lbl = paper.id.clone();
+                                        let pid_saved_chk = paper.id.clone();
                                         let pid_read = paper.id.clone();
                                         let pid_read_lbl = paper.id.clone();
                                         let pid_rel = paper.id.clone();
@@ -672,7 +749,7 @@ pub fn PaperHub() -> impl IntoView {
                                                     view! { <p class="hub-abstract">{format!("{short}{suffix}")}</p> }
                                                 })}
 
-                                                // 四大核心动作：在线精读 / 下载 PDF 入库 / 施引参考 / 机构获取(LAS)
+                                                // 核心动作：在线精读 / 加入文献矩阵 / 下载 PDF 入库 / 问助手解读 / 施引参考 / 机构获取(LAS)
                                                 <div class="button-row mt-12">
                                                     <button
                                                         class=if can_fast_read { "button primary" } else { "button" }
@@ -686,12 +763,40 @@ pub fn PaperHub() -> impl IntoView {
                                                     <button
                                                         class="button"
                                                         type="button"
+                                                        disabled=move||saving_id.get().as_deref()==Some(pid_save.as_str())
+                                                        on:click=move |_| save_to_library(p_save.clone())
+                                                    >
+                                                        <Icon name="plus"/>
+                                                        {move||if saving_id.get().as_deref()==Some(pid_save_lbl.as_str()) {"入库中…"} else if saved_ids.get().contains(&pid_saved_chk) {"已入矩阵 ✓"} else {"加入文献库"}}
+                                                    </button>
+                                                    <button
+                                                        class="button"
+                                                        type="button"
                                                         disabled=move||downloading_id.get().as_deref()==Some(pid_dl.as_str())
                                                         on:click=move |_| trigger_download(p_dl.clone())
                                                     >
                                                         <Icon name="download"/>
                                                         {move||if downloading_id.get().as_deref()==Some(pid_dl_lbl.as_str()) {"下载校验中…"} else {"下载 PDF 入库"}}
                                                     </button>
+                                                    <button
+                                                        class="button quiet"
+                                                        type="button"
+                                                        on:click=move |_| {
+                                                            let snippet_or_abs = p_ask
+                                                                .snippet
+                                                                .as_deref()
+                                                                .filter(|s| !s.is_empty())
+                                                                .unwrap_or(&p_ask.abstract_text);
+                                                            let excerpt: String = snippet_or_abs.chars().take(600).collect();
+                                                            ui.ask_assistant(format!(
+                                                                "请帮我快速精读并评估这篇搜到的论文与我当前项目的关系：\n标题：{}\n年份/期刊：{} {}\nDOI：{}\n摘要/片段：{excerpt}\n\n请拆解：1) 核心方法取舍；2) 隐含假设与局限；3) 是否可作为最强基线或近邻对照。",
+                                                                p_ask.title,
+                                                                p_ask.year.map(|y| y.to_string()).unwrap_or_default(),
+                                                                p_ask.journal,
+                                                                p_ask.doi.as_deref().unwrap_or("无"),
+                                                            ));
+                                                        }
+                                                    >"问助手"</button>
                                                     <button
                                                         class="button quiet"
                                                         type="button"
@@ -794,6 +899,63 @@ pub fn PaperHub() -> impl IntoView {
 #[component]
 pub fn OnlineReaderModal() -> impl IntoView {
     let ui = expect_context::<Ui>();
+    let note_tag = RwSignal::new("方法取舍".to_owned());
+    let note_quote = RwSignal::new(String::new());
+    let note_takeaway = RwSignal::new(String::new());
+    let saving_note = RwSignal::new(false);
+
+    let save_reading_note = move |title: String, doi: Option<String>, url: String| {
+        if saving_note.get_untracked() {
+            return;
+        }
+        let takeaway = note_takeaway.get_untracked().trim().to_owned();
+        let quote = note_quote.get_untracked().trim().to_owned();
+        if takeaway.is_empty() && quote.is_empty() {
+            ui.error.set("请填写精读笔记或原文摘录".into());
+            return;
+        }
+        let project_id = ui.selected.get_untracked();
+        if project_id.is_empty() {
+            ui.error.set("请先打开一个科研项目再保存笔记".into());
+            return;
+        }
+        let tag = note_tag.get_untracked();
+        let card_title = if takeaway.is_empty() {
+            format!("{} · 原文摘录", title.chars().take(36).collect::<String>())
+        } else {
+            takeaway.chars().take(48).collect::<String>()
+        };
+        saving_note.set(true);
+        spawn_local(async move {
+            match api::rpc::<Record>(Command::SaveWorkflowCard {
+                project_id,
+                kind: "reading_note".into(),
+                record_id: None,
+                title: card_title,
+                body: json!({
+                    "paper_title": title,
+                    "doi": doi,
+                    "url": url,
+                    "tag": tag,
+                    "quote": quote,
+                    "takeaway": takeaway,
+                }),
+                source_refs: vec![],
+            })
+            .await
+            {
+                Ok(_) => {
+                    note_quote.set(String::new());
+                    note_takeaway.set(String::new());
+                    ui.notice.set("精读笔记已保存，已同步进入「文献对比矩阵」与导出汇编".into());
+                    ui.refresh();
+                }
+                Err(e) => ui.error.set(e),
+            }
+            saving_note.set(false);
+        });
+    };
+
     let load_more_online = move |_| {
         let Some(cur) = ui.online_reader.get_untracked() else {
             return;
@@ -883,7 +1045,46 @@ pub fn OnlineReaderModal() -> impl IntoView {
                                     let u_open = st.landing_url.clone();
                                     let has_more = st.more;
                                     let loading_more = st.loading_more;
+                                    let note_paper = st.title.clone();
+                                    let note_doi = st.doi.clone();
+                                    let note_url = st.landing_url.clone();
+                                    let ask_paper = st.title.clone();
+                                    let ask_doi = st.doi.clone();
+                                    let ask_excerpt: String = st.text.chars().take(1200).collect();
                                     view! {
+                                        <div class="hub-note-bar mb-12">
+                                            <div class="button-row" style:justify-content="space-between">
+                                                <strong class="small">"边读边记（自动锚定 DOI / 标题进入项目笔记流）"</strong>
+                                                <button class="button quiet" type="button" on:click=move |_| {
+                                                    ui.online_reader.set(None);
+                                                    ui.ask_assistant(format!(
+                                                        "我正在精读论文《{ask_paper}》{}，以下是正文前段节选：\n{ask_excerpt}\n\n请帮我提炼它的核心机制、隐含假设、最强对比基线以及值得怀疑的薄弱点。",
+                                                        ask_doi.as_deref().map(|d| format!("（DOI: {d}）")).unwrap_or_default()
+                                                    ));
+                                                }><Icon name="idea"/>"发给右侧助手解读"</button>
+                                            </div>
+                                            <div class="form-grid mt-12">
+                                                <div class="field">
+                                                    <label>"笔记标签"</label>
+                                                    <select prop:value=move||note_tag.get() on:change=move|e|note_tag.set(event_target_value(&e))>
+                                                        <option value="方法取舍">"方法取舍"</option>
+                                                        <option value="局限/瓶颈">"局限/瓶颈"</option>
+                                                        <option value="证据">"原文证据"</option>
+                                                        <option value="反例">"反例/异议"</option>
+                                                    </select>
+                                                </div>
+                                                <div class="field">
+                                                    <label>"核心收获 / 批注"</label>
+                                                    <input prop:value=move||note_takeaway.get() on:input=move|e|note_takeaway.set(event_target_value(&e)) placeholder="一句总结关键发现或局限…"/>
+                                                </div>
+                                            </div>
+                                            <div class="button-row mt-12">
+                                                <input style:flex="1" prop:value=move||note_quote.get() on:input=move|e|note_quote.set(event_target_value(&e)) placeholder="可选：粘贴下方关键原文片段作为溯源引文"/>
+                                                <button class="button primary" type="button" disabled=move||saving_note.get() on:click=move |_| save_reading_note(note_paper.clone(), note_doi.clone(), note_url.clone())>
+                                                    {move||if saving_note.get(){"保存中…"}else{"存为精读笔记"}}
+                                                </button>
+                                            </div>
+                                        </div>
                                         <div class="hub-online-text">{st.text.clone()}</div>
                                         <div class="button-row mt-16">
                                             {has_more.then(|| view!{

@@ -626,11 +626,102 @@
 
   .preserve-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
   .stage-strip > .stage-connector:last-child { display: none; }
+  .stage-link { cursor: pointer; background: transparent; border: 0; font: inherit; color: inherit; padding: 2px 6px; border-radius: var(--radius); transition: background .16s ease, color .16s ease; }
+  .stage-link:hover { background: var(--accent-soft); color: var(--accent); }
   .button-row select { flex: 1; min-width: 120px; }
   .nav-scrim { display: none; }
 
+  /* ── Research Workflow Components (Matrix, Idea Workbench, Instant Exports) ── */
+  .wf-filter-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .wf-chip {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font: 12px/1.4 var(--font);
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+  }
+  .wf-chip:hover { color: var(--text); border-color: var(--accent-line); }
+  .wf-chip.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); font-weight: 560; }
+
+  .wf-matrix-list { display: grid; gap: 12px; padding: 14px 16px; }
+  .wf-matrix-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 14px 16px;
+    transition: border-color .16s ease;
+  }
+  .wf-matrix-card:hover { border-color: var(--accent-line); }
+  .wf-card-head { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+  .wf-card-head h3 { font-size: 14.5px; font-weight: 600; margin: 0 0 4px; color: var(--text); }
+  .wf-meta-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+
+  .wf-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .wf-kv {
+    border: 1px solid var(--line);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 8px 10px;
+    background: var(--surface-2, var(--surface));
+  }
+  .wf-kv small { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; font-weight: 560; }
+  .wf-kv p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wf-kv-wide { grid-column: 1 / -1; }
+  .wf-kv-ok { border-color: color-mix(in srgb, #10b981 36%, var(--line)); }
+  .wf-kv-warn { border-color: color-mix(in srgb, #f59e0b 40%, var(--line)); }
+
+  .wf-editor { border-top: 1px dashed var(--line); padding-top: 12px; }
+  .wf-status-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 8px; border-top: 1px solid var(--line); }
+
+  .wf-notes-list { display: grid; gap: 10px; padding: 14px 16px; }
+  .wf-note-row {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 10px 13px;
+    background: var(--surface);
+    display: grid;
+    gap: 6px;
+  }
+  .wf-note-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  .wf-export-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .wf-export-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 13px 15px;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .wf-export-card strong { font-size: 14px; color: var(--text); }
+  .wf-export-preview {
+    max-height: 360px;
+    overflow: auto;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2, var(--surface));
+    font: 12.5px/1.6 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .hub-note-bar {
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    background: var(--accent-soft);
+  }
+  .mb-12 { margin-bottom: 12px; }
+
   @container workspace (max-width: 680px) {
     .quick-grid { grid-template-columns: 1fr; }
+    .wf-kv-grid, .wf-export-grid { grid-template-columns: 1fr; }
   }
 
   @container panel (max-width: 560px) {
