@@ -234,7 +234,7 @@ pub(crate) fn retrieve_snapshot(
         next.extend(bundle);
         candidate["records"] = json!(
             next.iter()
-                .map(|i| full_record(&snapshot.records[*i]))
+                .map(|i| retrieval_record(&snapshot.records[*i], &terms))
                 .collect::<Vec<_>>()
         );
         candidate["context_retrieval"]["selected_records"] = json!(next.len());
@@ -294,6 +294,106 @@ fn full_record(record: &Record) -> Value {
     let mut value = compact_record(record);
     value["body"] = record.body.clone();
     value
+}
+
+/// For `canonical_document` records (OXR-parsed PDFs or imported full-text Markdown papers),
+/// dumping both `markdown` and duplicated `blocks` + layout `raw` easily exceeds the entire
+/// chat token budget and causes the whole paper to be omitted. Serve a clean, query-focused
+/// Markdown view (preserving full equations & tables) while keeping all other record kinds exact.
+fn retrieval_record(record: &Record, terms: &[String]) -> Value {
+    if record.kind != "canonical_document" {
+        return full_record(record);
+    }
+    const MAX_CANONICAL_CHARS: usize = 10_000;
+    let markdown = record.body["markdown"].as_str().unwrap_or("");
+    let total_chars = markdown.chars().count();
+    let (excerpt, truncated) = if total_chars <= MAX_CANONICAL_CHARS {
+        (markdown.to_owned(), false)
+    } else {
+        (select_relevant_markdown(markdown, terms, MAX_CANONICAL_CHARS), true)
+    };
+    let mut value = compact_record(record);
+    value["body"] = json!({
+        "source_pdf": record.body.get("source_pdf"),
+        "model": record.body.get("model"),
+        "original_markdown_name": record.body.get("original_markdown_name"),
+        "review_state": record.body.get("review_state"),
+        "quality": {
+            "headings": record.body["quality"].get("headings"),
+            "formulas": record.body["quality"].get("formulas"),
+            "tables": record.body["quality"].get("tables"),
+            "passed_automatic_checks": record.body["quality"].get("passed_automatic_checks"),
+            "issues": record.body["quality"].get("issues"),
+        },
+        "markdown_total_chars": total_chars,
+        "markdown_excerpt_only": truncated,
+        "markdown": excerpt,
+    });
+    value
+}
+
+fn select_relevant_markdown(markdown: &str, terms: &[String], max_chars: usize) -> String {
+    // Split into heading-delimited sections so equations & tables stay intact.
+    let mut sections: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in markdown.lines() {
+        if line.trim_start().starts_with('#') && !current.trim().is_empty() {
+            sections.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        sections.push(current);
+    }
+    if sections.is_empty() {
+        return markdown.chars().take(max_chars).collect();
+    }
+    let mut chosen = vec![false; sections.len()];
+    let mut used = 0usize;
+    // Always keep title/abstract header (capped to 2,200 chars).
+    let intro_cap = (max_chars / 4).min(2_200);
+    let intro: String = sections[0].chars().take(intro_cap).collect();
+    used += intro.chars().count();
+    chosen[0] = true;
+
+    let mut scored: Vec<(usize, usize)> = sections
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(idx, sec)| {
+            let lower = sec.to_lowercase();
+            let hits = terms
+                .iter()
+                .filter(|t| lower.contains(t.as_str()))
+                .count();
+            (idx, hits)
+        })
+        .collect();
+    scored.sort_by_key(|(idx, hits)| (Reverse(*hits), *idx));
+    for (idx, _) in scored {
+        let len = sections[idx].chars().count();
+        if used + len + 16 <= max_chars {
+            chosen[idx] = true;
+            used += len + 16;
+        }
+    }
+    let mut out = String::new();
+    for (idx, sec) in sections.iter().enumerate() {
+        if !chosen[idx] {
+            continue;
+        }
+        if idx == 0 {
+            out.push_str(&intro);
+            if sections[0].chars().count() > intro_cap {
+                out.push_str("\n…\n");
+            }
+        } else {
+            out.push_str("\n---\n");
+            out.push_str(sec);
+        }
+    }
+    out
 }
 
 fn collect_record_refs(value: &Value, refs: &mut Vec<(String, u32)>) {
@@ -390,7 +490,11 @@ fn record_rank(kind: &str) -> u8 {
         | "idea_selection"
         | "idea_debate"
         | "novelty_review" => 2,
-        "experiment_claim_map" | "simulation_plan" | "simulation_code" | "simulation_result" => 3,
+        "experiment_claim_map"
+        | "simulation_plan"
+        | "simulation_code"
+        | "simulation_result"
+        | "canonical_document" => 3,
         "research_landscape" | "problem_map" => 4,
         "prior_work" | "source_paper" | "evidence_claim" => 5,
         "model_trace" | "search_trace" | "document_review" => 8,
@@ -821,5 +925,36 @@ mod tests {
         );
         assert!(value["summary"].as_str().unwrap().chars().count() <= 1_601);
         assert_eq!(value["items"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn canonical_document_retrieval_extracts_relevant_formula_section_within_budget() {
+        let filler = "Background discussion on classical time-frequency signal analysis. ".repeat(350);
+        let markdown = format!(
+            "# Variational Mode Decomposition\n\nAbstract: concurrent narrow-band mode extraction.\n\n# I. Introduction\n\n{filler}\n\n# II. ADMM Optimization\n\nThe center frequency update solves:\n\n$$\n\\omega_k^{{n+1}} = \\frac{{\\int_0^\\infty \\omega |\\hat u_k(\\omega)|^2 d\\omega}}{{\\int_0^\\infty |\\hat u_k(\\omega)|^2 d\\omega}}\n$$\n\n# III. Experiments\n\n{filler}\n"
+        );
+        let doc = record(
+            "canonical_document",
+            2,
+            "2026-01-05T00:00:00Z",
+            json!({
+                "source_pdf": "pdf-1",
+                "model": "local_markdown",
+                "review_state": "user_imported",
+                "markdown": markdown,
+                "blocks": (0..120).map(|i| json!({"id": format!("p1-b{i}"), "page": 1, "kind": "text", "text": "duplicated block payload ".repeat(20)})).collect::<Vec<_>>(),
+                "quality": {"headings": 4, "formulas": 1, "tables": 0, "passed_automatic_checks": true, "issues": []}
+            }),
+        );
+        let result = retrieve_snapshot(&snapshot(vec![doc]), "ADMM center frequency omega", 6_000);
+        let records = result.value["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(result.value["context_retrieval"]["oversized_bundles"], 0);
+        let body = &records[0]["body"];
+        assert!(body.get("blocks").is_none());
+        let excerpt = body["markdown"].as_str().unwrap();
+        assert!(excerpt.contains("ADMM Optimization"));
+        assert!(excerpt.contains("\\omega_k^{n+1}"));
+        assert!(result.estimated_tokens <= 6_000);
     }
 }

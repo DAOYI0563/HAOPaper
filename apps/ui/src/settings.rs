@@ -389,25 +389,128 @@ fn Routes() -> impl IntoView {
 #[component]
 fn Services() -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let kind = RwSignal::new("mineru".to_owned());
-    let base = RwSignal::new("https://mineru.net/api/v4".to_owned());
+    let initial_oxr_base = ui
+        .settings
+        .get_untracked()
+        .services
+        .into_iter()
+        .find(|s| s.kind == "oxr")
+        .map(|s| s.base_url)
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "https://oxr.example.com/v1".to_owned());
+    let kind = RwSignal::new("oxr".to_owned());
+    let base = RwSignal::new(initial_oxr_base);
     let key = RwSignal::new(String::new());
-    let language = RwSignal::new("en".to_owned());
     let email = RwSignal::new(String::new());
-    view! {<section class="panel"><div class="panel-top"><h2>"文献服务"</h2></div><div class="panel-body"><For each=move||ui.settings.get().services key=|s|s.id.clone() children=move|service|view!{<div class="provider-row"><div><h3>{service.name}</h3><p class="small muted">{service.base_url}</p></div><span class="tag neutral">{if service.enabled{"已配置"}else{"已停用"}}</span></div>}/>
-        <form on:submit=move|event|{event.prevent_default();spawn_local(async move{
+    let oxr_status = RwSignal::new(String::new());
+    let oxr_testing = RwSignal::new(false);
+    let visible_services = move || {
+        ui.settings
+            .get()
+            .services
+            .into_iter()
+            .filter(|s| s.kind != "mineru")
+            .collect::<Vec<_>>()
+    };
+    view! {<section class="panel"><div class="panel-top"><h2>"文献与解析服务"</h2><span class="tag ok">"OXR 自部署默认已接入"</span></div><div class="panel-body">
+        <p class="small muted">"PDF 精确解析使用自部署 OXR（默认地址 https://oxr.example.com/v1，自动走系统代理并读取本机环境变量 local_API_KEY）；也支持在「文献与 PDF」页直接导入已有 Markdown 全文。"</p>
+        <div class="mt-12"><For each=visible_services key=|s|s.id.clone() children=move|service|view!{<div class="provider-row"><div><h3>{service.name}</h3><p class="small muted">{service.base_url}</p></div><span class="tag neutral">{if service.enabled{"已配置"}else{"已停用"}}</span></div>}/></div>
+        <form class="mt-12" on:submit=move|event|{event.prevent_default();spawn_local(async move{
             let result=async{
-                let mut settings=ui.settings.get_untracked();let service_kind=kind.get_untracked();let id=settings.services.iter().find(|s|s.kind==service_kind).map(|s|s.id.clone()).unwrap_or_else(new_id);
+                let mut settings=ui.settings.get_untracked();
+                let service_kind=kind.get_untracked();
+                let id=settings.services.iter().find(|s|s.kind==service_kind).map(|s|s.id.clone()).unwrap_or_else(new_id);
                 let mut reference=settings.services.iter().find(|s|s.id==id).and_then(|s|s.credential_ref.clone());
-                if !key.get_untracked().is_empty(){let r=format!("service-{id}");let _:Value=api::rpc(Command::SaveSecret{reference:r.clone(),secret:key.get_untracked()}).await?;reference=Some(r);}
+                if !key.get_untracked().is_empty(){
+                    let r=format!("service-{id}");
+                    let _:Value=api::rpc(Command::SaveSecret{reference:r.clone(),secret:key.get_untracked()}).await?;
+                    reference=Some(r);
+                }
                 let mut options=settings.services.iter().find(|s|s.id==id).map(|s|s.options.clone()).unwrap_or_default();
-                options.insert("language".into(),json!(language.get_untracked()));if service_kind=="unpaywall"{options.insert("email".into(),json!(email.get_untracked().trim()));}
-                settings.services.retain(|s|s.id!=id);settings.services.push(ServiceConfig{id,kind:service_kind.clone(),name:service_kind,base_url:base.get_untracked(),credential_ref:reference,enabled:true,options});
-                persist(ui,settings).await?;key.set(String::new());Ok::<_,String>(())
-            }.await;if let Err(e)=result{ui.error.set(e);}
-        });}><div class="field"><label for="service-kind">"服务类型"</label><select id="service-kind" on:change=move|e|{let selected=event_target_value(&e);base.set(match selected.as_str(){"mineru"=>"https://mineru.net/api/v4","crossref"=>"https://api.crossref.org","openalex"=>"https://api.openalex.org","semantic_scholar"=>"https://api.semanticscholar.org/graph/v1","unpaywall"=>"https://api.unpaywall.org/v2","easyscholar"=>"https://www.easyscholar.cc",_=>""}.into());if let Some(existing)=ui.settings.get_untracked().services.into_iter().find(|s|s.kind==selected){base.set(existing.base_url);language.set(existing.options.get("language").and_then(Value::as_str).unwrap_or("en").into());email.set(existing.options.get("email").and_then(Value::as_str).unwrap_or("").into());}else{email.set(String::new());}key.set(String::new());kind.set(selected);}>
-            <option value="mineru">"MinerU 精确解析"</option><option value="sciverse">"SciVerse"</option><option value="crossref">"Crossref"</option><option value="openalex">"OpenAlex"</option><option value="semantic_scholar">"Semantic Scholar"</option><option value="easyscholar">"EasyScholar 期刊指标"</option><option value="unpaywall">"Unpaywall 原文发现"</option></select></div>
-            <Show when=move||kind.get()=="unpaywall"><div class="field"><label for="unpaywall-email">"Unpaywall 请求邮箱"</label><input id="unpaywall-email" type="email" required prop:value=move||email.get() on:input=move|e|email.set(event_target_value(&e))/></div></Show><div class="field"><label for="service-base">"服务地址"</label><input id="service-base" type="url" required prop:value=move||base.get() on:input=move|e|base.set(event_target_value(&e))/></div><div class="form-grid"><div class="field"><label for="service-key">"API Key（按服务要求填写）"</label><input id="service-key" type="password" prop:value=move||key.get() on:input=move|e|key.set(event_target_value(&e))/></div><div class="field"><label for="paper-language">"论文实际语言"</label><select id="paper-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div><button class="button primary mt-16">"保存服务"</button></form>
+                if service_kind=="unpaywall"{options.insert("email".into(),json!(email.get_untracked().trim()));}
+                let display_name = match service_kind.as_str() {
+                    "oxr" => "OXR 自部署解析",
+                    "sciverse" => "SciVerse",
+                    "crossref" => "Crossref",
+                    "openalex" => "OpenAlex",
+                    "semantic_scholar" => "Semantic Scholar",
+                    "easyscholar" => "EasyScholar 期刊指标",
+                    "unpaywall" => "Unpaywall 原文发现",
+                    other => other,
+                }
+                .to_owned();
+                settings.services.retain(|s|s.id!=id && s.kind!="mineru");
+                settings.services.push(ServiceConfig{id,kind:service_kind,name:display_name,base_url:base.get_untracked(),credential_ref:reference,enabled:true,options});
+                persist(ui,settings).await?;
+                key.set(String::new());
+                Ok::<_,String>(())
+            }.await;
+            if let Err(e)=result{ui.error.set(e);}
+        });}>
+            <div class="field"><label for="service-kind">"服务类型"</label><select id="service-kind" prop:value=move||kind.get() on:change=move|e|{
+                let selected=event_target_value(&e);
+                base.set(match selected.as_str(){
+                    "oxr"=>"https://oxr.example.com/v1",
+                    "crossref"=>"https://api.crossref.org",
+                    "openalex"=>"https://api.openalex.org",
+                    "semantic_scholar"=>"https://api.semanticscholar.org/graph/v1",
+                    "unpaywall"=>"https://api.unpaywall.org/v2",
+                    "easyscholar"=>"https://www.easyscholar.cc",
+                    _=>""
+                }.into());
+                if let Some(existing)=ui.settings.get_untracked().services.into_iter().find(|s|s.kind==selected){
+                    base.set(existing.base_url);
+                    email.set(existing.options.get("email").and_then(Value::as_str).unwrap_or("").into());
+                }else{
+                    email.set(String::new());
+                }
+                key.set(String::new());
+                oxr_status.set(String::new());
+                kind.set(selected);
+            }>
+                <option value="oxr">"OXR 自部署 PDF 解析（默认）"</option>
+                <option value="sciverse">"SciVerse"</option>
+                <option value="crossref">"Crossref"</option>
+                <option value="openalex">"OpenAlex"</option>
+                <option value="semantic_scholar">"Semantic Scholar"</option>
+                <option value="easyscholar">"EasyScholar 期刊指标"</option>
+                <option value="unpaywall">"Unpaywall 原文发现"</option>
+            </select></div>
+            <Show when=move||kind.get()=="unpaywall"><div class="field"><label for="unpaywall-email">"Unpaywall 请求邮箱"</label><input id="unpaywall-email" type="email" required prop:value=move||email.get() on:input=move|e|email.set(event_target_value(&e))/></div></Show>
+            <div class="field"><label for="service-base">"服务地址"</label><input id="service-base" type="url" required prop:value=move||base.get() on:input=move|e|base.set(event_target_value(&e))/></div>
+            <div class="field"><label for="service-key">{move||if kind.get()=="oxr"{"API Key（留空自动读取本机环境变量 local_API_KEY）"}else{"API Key（按服务要求填写）"}}</label><input id="service-key" type="password" placeholder=move||if kind.get()=="oxr"{"留空即使用 local_API_KEY 环境变量"}else{"填写对应服务的密钥"} prop:value=move||key.get() on:input=move|e|key.set(event_target_value(&e))/></div>
+            <div class="button-row mt-16">
+                <button class="button primary" type="submit">"保存服务"</button>
+                <Show when=move||kind.get()=="oxr">
+                    <button class="button" type="button" disabled=move||oxr_testing.get() on:click=move|_|{
+                        let url = base.get_untracked();
+                        oxr_testing.set(true);
+                        oxr_status.set("正在检查 OXR 健康状态…".into());
+                        spawn_local(async move{
+                            match api::rpc::<Value>(Command::TestOxrService{base_url:Some(url)}).await {
+                                Ok(v) => {
+                                    let h = &v["health"];
+                                    let api_ok = if h["api"].as_bool().unwrap_or(false) {"✓"} else {"✗"};
+                                    let layout_ok = if h["layout"].as_bool().unwrap_or(false) {"✓"} else {"✗"};
+                                    let model_ok = if h["model_ready"].as_bool().unwrap_or(false) {"✓"} else {"✗"};
+                                    let src = match v["token_source"].as_str() {
+                                        Some("saved") => "已保存密钥",
+                                        Some("env") => "本机 local_API_KEY",
+                                        _ => "未知",
+                                    };
+                                    oxr_status.set(format!("OXR 就绪 · api {api_ok} · layout {layout_ok} · model {model_ok}（令牌：{src}）"));
+                                }
+                                Err(err) => oxr_status.set(format!("OXR 检查失败：{err}")),
+                            }
+                            oxr_testing.set(false);
+                        });
+                    }>{move||if oxr_testing.get(){"检测中…"}else{"测试 OXR 连通性"}}</button>
+                </Show>
+            </div>
+            <Show when=move||!oxr_status.get().is_empty()>
+                <p class="small muted mono mt-12">{move||oxr_status.get()}</p>
+            </Show>
+        </form>
     </div></section>}
 }
 

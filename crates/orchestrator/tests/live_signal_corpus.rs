@@ -1144,3 +1144,337 @@ async fn manual_export_passes_integrity_audit_and_artifact_validation() {
     engine.stop();
     let _ = worker.await;
 }
+
+/// Hermetic offline regression test: importing local `.md` + relative `assets/` image
+/// auto-links matching-stem PDFs and preserves full export/integrity compliance.
+#[tokio::test]
+async fn import_markdown_auto_links_pdf_and_passes_export_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("reading-assets");
+    std::fs::create_dir_all(assets.join("fonts")).unwrap();
+    for name in ["katex.min.js", "katex.min.css", "math.js", "LICENSE-katex.txt"] {
+        std::fs::write(assets.join(name), b"asset").unwrap();
+    }
+    let store = Arc::new(Store::open(&dir.path().join("ws")).unwrap());
+    let creds = Arc::new(CredentialStore::new(&dir.path().join("creds")).unwrap());
+    let engine = Engine::new(store.clone(), creds).unwrap();
+    engine.set_reading_assets(assets);
+    let worker = tokio::spawn(engine.clone().run());
+
+    let project: Project = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::CreateProject {
+                title: "Markdown 导入回归测试".into(),
+                brief: "验证本地 Markdown 全文导入、同主干 PDF 自动关联与正式导出完整性".into(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let pid = project.id.clone();
+
+    // Create a minimal valid PDF and matching Markdown + relative image asset
+    let pdf_path = dir.path().join("DemoVMD.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
+    let imported_pdfs: Vec<Artifact> = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::ImportPapers {
+                project_id: pid.clone(),
+                paths: vec![pdf_path.to_string_lossy().into_owned()],
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(imported_pdfs.len(), 1);
+    let pdf_id = imported_pdfs[0].id.clone();
+
+    let md_dir = dir.path().join("Markdown");
+    let assets_dir = md_dir.join("assets").join("DemoVMD");
+    std::fs::create_dir_all(&assets_dir).unwrap();
+    std::fs::write(assets_dir.join("01.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let md_path = md_dir.join("DemoVMD.md");
+    std::fs::write(
+        &md_path,
+        format!(
+            "# Variational Mode Decomposition\n\n{}\n\n$$\n\\omega_k^{{n+1}} = \\frac{{\\int_0^\\infty \\omega |\\hat u_k(\\omega)|^2 d\\omega}}{{\\int_0^\\infty |\\hat u_k(\\omega)|^2 d\\omega}}\n$$\n\n| Algorithm | Mode Mixing |\n|---|---|\n| EMD | High |\n| VMD | Low |\n\n![](assets/DemoVMD/01.png)\n\n# References\n\n[1] Dragomiretskiy & Zosso, IEEE TSP 2014.\n",
+            "Variational Mode Decomposition concurrently extracts narrow-band modes around adaptive center frequencies using ADMM. ".repeat(3)
+        ),
+    )
+    .unwrap();
+
+    let md_res = rpc(
+        &engine,
+        Command::ImportMarkdown {
+            project_id: pid.clone(),
+            paths: vec![md_dir.to_string_lossy().into_owned()],
+            source_pdf_id: None,
+        },
+    )
+    .await
+    .expect("import markdown folder");
+    assert_eq!(md_res["count"].as_u64(), Some(1));
+    assert_eq!(md_res["linked_pdfs"].as_u64(), Some(1));
+    let doc_summary = &md_res["documents"][0];
+    assert_eq!(doc_summary["source_pdf"].as_str(), Some(pdf_id.as_str()));
+    assert_eq!(doc_summary["formulas"].as_u64(), Some(1));
+    assert_eq!(doc_summary["tables"].as_u64(), Some(1));
+    assert_eq!(doc_summary["passed_checks"].as_bool(), Some(true));
+
+    // Verify full export + integrity audit passes cleanly with imported canonical_document
+    let r1: CommandReceipt = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::ExportProject {
+                project_id: pid.clone(),
+                destination: None,
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let t1 = wait_task_done(&engine, &pid, r1.object_id.as_deref().unwrap(), 20).await;
+    assert_eq!(t1.status, TaskStatus::Failed);
+    let snap: ProjectSnapshot = serde_json::from_value(
+        rpc(&engine, Command::Project { project_id: pid.clone() })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let piv = snap
+        .pivot_decisions
+        .into_iter()
+        .find(|p| p.kind == "export_complete" && p.status == "pending")
+        .unwrap();
+    rpc(
+        &engine,
+        Command::ResolvePivot {
+            project_id: pid.clone(),
+            decision_id: piv.id,
+            approve: true,
+            reason: "ok".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let r2: CommandReceipt = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::ExportProject {
+                project_id: pid.clone(),
+                destination: None,
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let t2 = wait_task_done(&engine, &pid, r2.object_id.as_deref().unwrap(), 20).await;
+    assert_eq!(t2.status, TaskStatus::Succeeded, "reason={:?}", t2.reason);
+
+    engine.stop();
+    let _ = worker.await;
+}
+
+/// Live end-to-end test against https://oxr.example.com/v1 OXR + real corpus Markdown + live LLM.
+#[tokio::test]
+#[ignore = "Live OXR health + real PDF parse + real Markdown import + AI assistant Q&A"]
+async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
+    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let emd_pdf = corpus_root.join(r"04_EMD\PDF\Flandrin2004_EMD_FilterBank.pdf");
+    let vmd_pdf = corpus_root.join(r"01_VMD\PDF\Dragomiretskiy2014_VMD.pdf");
+    let vmd_md = corpus_root.join(r"01_VMD\Markdown\Dragomiretskiy2014_VMD.md");
+    assert!(emd_pdf.is_file() && vmd_pdf.is_file() && vmd_md.is_file());
+
+    let run_stamp: String = now()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(14)
+        .collect();
+    let test_base = PathBuf::from(r"test-runs\oxr-md-e2e");
+    let ws_root = test_base.join(format!("ws-{run_stamp}"));
+    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let cred_dir = seed_base.join("credentials");
+    let seed_settings_path = seed_base.join("seed-settings.json");
+
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let store = Arc::new(Store::open(&ws_root).expect("open store"));
+    let credentials = Arc::new(CredentialStore::new(&cred_dir).expect("open creds"));
+    let engine = Engine::new(store.clone(), credentials).expect("engine");
+    if seed_settings_path.is_file() {
+        let current: Settings =
+            serde_json::from_value(rpc(&engine, Command::ReadSettings).await.unwrap()).unwrap();
+        let mut seeded: Settings =
+            serde_json::from_str(&std::fs::read_to_string(&seed_settings_path).unwrap()).unwrap();
+        seeded.revision = current.revision;
+        let _ = rpc(&engine, Command::SaveSettings { settings: seeded })
+            .await
+            .expect("seed settings");
+    }
+    let worker = tokio::spawn(engine.clone().run());
+
+    // 1. Live OXR health check (auto-uses Windows system proxy + local_API_KEY env var)
+    let health = rpc(&engine, Command::TestOxrService { base_url: None })
+        .await
+        .expect("live OXR health check");
+    println!("[1/4] OXR health: {health}");
+    assert_eq!(health["ok"].as_bool(), Some(true));
+    assert_eq!(health["health"]["api"].as_bool(), Some(true));
+    assert_eq!(health["health"]["layout"].as_bool(), Some(true));
+    assert_eq!(health["health"]["model_ready"].as_bool(), Some(true));
+
+    // 2. Create project + import 2 PDFs
+    let created: Project = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::CreateProject {
+                title: "OXR 解析与 Markdown 导入实测".into(),
+                brief: "实测自部署 OXR 解析真实 IEEE PDF 与导入已有 VMD Markdown 全文".into(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let pid = created.id.clone();
+
+    let imported: Vec<Artifact> = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::ImportPapers {
+                project_id: pid.clone(),
+                paths: vec![
+                    emd_pdf.to_string_lossy().into_owned(),
+                    vmd_pdf.to_string_lossy().into_owned(),
+                ],
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let emd_id = imported
+        .iter()
+        .find(|a| a.original_name.contains("Flandrin2004"))
+        .unwrap()
+        .id
+        .clone();
+    let vmd_id = imported
+        .iter()
+        .find(|a| a.original_name.contains("Dragomiretskiy2014"))
+        .unwrap()
+        .id
+        .clone();
+
+    // 3. Live OXR PDF parse on Flandrin2004_EMD_FilterBank.pdf (144.7 KB)
+    let receipt: CommandReceipt = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::ParsePaper {
+                project_id: pid.clone(),
+                artifact_id: emd_id.clone(),
+                model: "oxr".into(),
+                language: "auto".into(),
+            },
+        )
+        .await
+        .expect("enqueue OXR parse"),
+    )
+    .unwrap();
+    let parse_task = wait_task_done(&engine, &pid, receipt.object_id.as_deref().unwrap(), 180).await;
+    println!(
+        "[2/4] Live OXR parse finished: status={:?} reason={:?}",
+        parse_task.status, parse_task.reason
+    );
+    assert_eq!(
+        parse_task.status,
+        TaskStatus::Succeeded,
+        "OXR parse failed: {:?}",
+        parse_task.reason
+    );
+
+    let export_snap = store.export_snapshot(&pid).unwrap();
+    let oxr_doc = export_snap
+        .records
+        .iter()
+        .find(|r| r.kind == "canonical_document" && r.body["source_pdf"].as_str() == Some(&emd_id))
+        .expect("OXR canonical_document");
+    assert_eq!(oxr_doc.body["model"].as_str(), Some("oxr"));
+    let oxr_md = oxr_doc.body["markdown"].as_str().unwrap();
+    assert!(!oxr_md.contains("data:image/"), "base64 images must be extracted to files");
+    assert!(oxr_md.contains("images/fig_001.png"));
+    println!(
+        "[2/4] OXR canonical_document: len={} chars, headings={}, formulas={}, passed_checks={}, issues={:?}",
+        oxr_md.chars().count(),
+        oxr_doc.body["quality"]["headings"],
+        oxr_doc.body["quality"]["formulas"],
+        oxr_doc.body["quality"]["passed_automatic_checks"],
+        oxr_doc.body["quality"]["issues"],
+    );
+
+    // 4. Direct import of existing Dragomiretskiy2014_VMD.md (with assets/ images)
+    let md_res = rpc(
+        &engine,
+        Command::ImportMarkdown {
+            project_id: pid.clone(),
+            paths: vec![vmd_md.to_string_lossy().into_owned()],
+            source_pdf_id: None,
+        },
+    )
+    .await
+    .expect("import real VMD markdown");
+    println!("[3/4] Imported Dragomiretskiy2014_VMD.md: {md_res}");
+    assert_eq!(md_res["count"].as_u64(), Some(1));
+    assert_eq!(md_res["linked_pdfs"].as_u64(), Some(1));
+    assert_eq!(md_res["documents"][0]["source_pdf"].as_str(), Some(vmd_id.as_str()));
+    assert!(md_res["documents"][0]["formulas"].as_u64().unwrap() > 10);
+
+    // 5. Live AI assistant Q&A citing the imported VMD Markdown equations (if local LLM seeded)
+    if seed_settings_path.is_file() {
+        let chat_receipt: CommandReceipt = serde_json::from_value(
+            rpc(
+                &engine,
+                Command::SendMessage {
+                    project_id: pid.clone(),
+                    content: "请直接根据已导入的 Variational Mode Decomposition (VMD) 论文全文，说明 ADMM 算法中模态 u_k 和中心频率 omega_k 的更新思路，并引用对应记录。".into(),
+                    stage: None,
+                    attachments: vec![],
+                },
+            )
+            .await
+            .expect("send chat"),
+        )
+        .unwrap();
+        let chat_task =
+            wait_task_done(&engine, &pid, chat_receipt.object_id.as_deref().unwrap(), 90).await;
+        println!("[4/4] Live assistant chat status: {:?}", chat_task.status);
+        assert_eq!(chat_task.status, TaskStatus::Succeeded);
+        let snap: ProjectSnapshot = serde_json::from_value(
+            rpc(&engine, Command::Project { project_id: pid.clone() })
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let reply = snap
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .expect("assistant reply");
+        println!(
+            "[4/4] Assistant reply ({} chars): {}",
+            reply.content.chars().count(),
+            reply.content.chars().take(400).collect::<String>()
+        );
+        assert!(reply.content.contains("haopaper://record/"));
+    }
+
+    engine.stop();
+    let _ = worker.await;
+}

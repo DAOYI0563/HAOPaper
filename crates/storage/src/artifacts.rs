@@ -81,8 +81,20 @@ impl Store {
         kind: &str,
         source: &Path,
     ) -> Result<Vec<Artifact>> {
+        self.register_bundle_optional(project, run, revision, Some(attempt), kind, source)
+    }
+
+    pub fn register_bundle_optional(
+        &self,
+        project: &str,
+        run: &str,
+        revision: u32,
+        attempt: Option<&str>,
+        kind: &str,
+        source: &Path,
+    ) -> Result<Vec<Artifact>> {
         let branch_id =
-            self.artifact_branch_for_attempt(project, Some(run), revision, Some(attempt))?;
+            self.artifact_branch_for_attempt(project, Some(run), revision, attempt)?;
         let project_dir = self.project_directory(project)?;
         let run_data = self.run(run)?;
         if run_data.project_id != project {
@@ -114,6 +126,9 @@ impl Store {
                 "json" => "application/json",
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "svg" => "image/svg+xml",
                 "zip" => "application/zip",
                 _ => "application/octet-stream",
             };
@@ -132,7 +147,7 @@ impl Store {
                 media_type: media.into(),
                 size: entry.metadata()?.len(),
                 kind: kind.into(),
-                attempt_id: Some(attempt.into()),
+                attempt_id: attempt.map(Into::into),
                 source: None,
                 created_at: now(),
             });
@@ -142,11 +157,12 @@ impl Store {
         for artifact in &artifacts {
             insert_artifact(&tx, artifact)?;
         }
+        let target_id = attempt.unwrap_or(project);
         event(
             &tx,
             Some(project),
             "bundle_created",
-            attempt,
+            target_id,
             &serde_json::json!({"files":artifacts.len(),"kind":kind}),
         )?;
         tx.commit()?;

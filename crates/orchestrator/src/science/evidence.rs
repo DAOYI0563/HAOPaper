@@ -10,41 +10,43 @@ impl Engine {
         usage: &mut Usage,
     ) -> Result<()> {
         let sources = self.store.source_pdfs(&task.project_id)?;
-        if sources.is_empty() {
-            bail!("尚未导入 PDF，请添加论文后继续；没有文献不是科研方向不成立的证据");
-        }
         let documents = self
             .store
             .latest_records(&task.project_id, "canonical_document")?;
+        if sources.is_empty() && documents.is_empty() {
+            bail!("尚未导入 PDF 或 Markdown 全文，请添加论文后继续；没有文献不是科研方向不成立的证据");
+        }
         let mut children = vec![];
         let mut selected = vec![];
+        let mut seen_docs = BTreeSet::new();
         for source in sources {
             if let Some(document) = documents
                 .iter()
                 .rev()
                 .find(|d| d.body["source_pdf"].as_str() == Some(&source.id))
             {
-                selected.push(document.clone());
+                if seen_docs.insert(document.id.clone()) {
+                    selected.push(document.clone());
+                }
             } else {
                 let settings = self.store.settings()?;
-                let service = settings
-                    .services
-                    .into_iter()
-                    .find(|s| s.kind == "mineru" && s.enabled)
-                    .context("尚未配置 MinerU 精确解析服务")?;
-                let language = service
-                    .options
-                    .get("language")
-                    .and_then(Value::as_str)
-                    .unwrap_or("en")
-                    .to_owned();
-                let model = service
-                    .options
-                    .get("parse_mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("compare")
-                    .to_owned();
-                children.push(self.science_child(task,"parse_paper",Stage::PaperIngestion,json!({"artifact_id":source.id,"model":model,"language":language,"service_config":service})));
+                let (service, _, _) = self.resolve_oxr_service(&settings, None)?;
+                children.push(self.science_child(
+                    task,
+                    "parse_paper",
+                    Stage::PaperIngestion,
+                    json!({
+                        "artifact_id": source.id,
+                        "model": "oxr",
+                        "language": "auto",
+                        "service_config": service
+                    }),
+                ));
+            }
+        }
+        for document in &documents {
+            if document.body["source_pdf"].is_null() && seen_docs.insert(document.id.clone()) {
+                selected.push(document.clone());
             }
         }
         if !children.is_empty() {

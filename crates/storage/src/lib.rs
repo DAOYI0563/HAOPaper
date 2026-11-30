@@ -375,6 +375,15 @@ impl Store {
             let Ok(receipt) = serde_json::from_str::<Value>(&external_id) else {
                 continue;
             };
+            if receipt["service"] == "oxr_submission_unknown" {
+                let reason = task.reason.take().unwrap_or_default();
+                task.reason = Some(if reason.contains("OXR") {
+                    reason
+                } else {
+                    format!("{reason} · OXR 提交回执待核对（避免重复提交）")
+                });
+                continue;
+            }
             if receipt["service"] != "mineru_submission_unknown" {
                 continue;
             }

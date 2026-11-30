@@ -242,6 +242,29 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn pick_markdown(app: tauri::AppHandle, directory: bool) -> AppResult<Vec<String>> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let dialog = app.dialog().file();
+            if directory {
+                Ok(dialog
+                    .blocking_pick_folder()
+                    .map(|p| vec![p.to_string()])
+                    .unwrap_or_default())
+            } else {
+                Ok(dialog
+                    .add_filter("Markdown 全文", &["md", "markdown"])
+                    .blocking_pick_files()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| p.to_string())
+                    .collect())
+            }
+        })
+        .await
+        .map_err(|e| AppError::new("dialog_failed", e.to_string()))?
+    }
+
+    #[tauri::command]
     async fn pick_backup_path(app: tauri::AppHandle, mode: String) -> AppResult<Option<String>> {
         tauri::async_runtime::spawn_blocking(move || {
             let dialog = app.dialog().file();
@@ -431,6 +454,7 @@ mod desktop {
             .invoke_handler(tauri::generate_handler![
                 dispatch,
                 pick_papers,
+                pick_markdown,
                 pick_backup_path,
                 open_artifact,
                 open_artifact_page,

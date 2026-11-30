@@ -270,10 +270,11 @@ impl Store {
                 .external_id
                 .as_ref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            if receipt
-                .as_ref()
-                .is_none_or(|r| r["service"] != "mineru" || r.get("jobs").is_none())
-            {
+            let resumable = receipt.as_ref().is_some_and(|r| {
+                (r["service"] == "oxr" && r.get("task_id").and_then(Value::as_str).is_some())
+                    || (r["service"] == "mineru" && r.get("jobs").is_some())
+            });
+            if !resumable {
                 continue;
             }
             task.status = TaskStatus::Running;

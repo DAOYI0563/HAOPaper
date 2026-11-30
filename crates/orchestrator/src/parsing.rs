@@ -1,12 +1,16 @@
 use crate::Engine;
 use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
-use haopaper_literature::mineru::{CanonicalDocument, MinerUClient, ParseOptions, UploadBatch};
+use haopaper_literature::{
+    mineru::{CanonicalDocument, MinerUClient, ParseOptions, UploadBatch},
+    oxr::{DEFAULT_OXR_BASE_URL, OxrClient, OxrSubmissionUnknown, resolve_oxr_token},
+};
 use haopaper_model_gateway::{Message, ModelRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -32,7 +36,52 @@ struct ParseReceipt {
     selected_model: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct OxrReceipt {
+    service: String,
+    config: ServiceConfig,
+    source_artifact: String,
+    task_id: Option<String>,
+    state: String,
+}
+
 impl Engine {
+    /// Resolve OXR service config and Bearer token (saved Settings credential > local_API_KEY env var).
+    pub(crate) fn resolve_oxr_service(
+        &self,
+        settings: &Settings,
+        override_base: Option<&str>,
+    ) -> Result<(ServiceConfig, String, &'static str)> {
+        let mut config = settings
+            .services
+            .iter()
+            .find(|s| s.kind == "oxr" && s.enabled)
+            .cloned()
+            .unwrap_or_else(|| ServiceConfig {
+                id: "oxr-default".into(),
+                kind: "oxr".into(),
+                name: "OXR 自部署解析".into(),
+                base_url: DEFAULT_OXR_BASE_URL.into(),
+                credential_ref: None,
+                enabled: true,
+                options: BTreeMap::new(),
+            });
+        if let Some(base) = override_base.map(str::trim).filter(|s| !s.is_empty()) {
+            config.base_url = base.to_owned();
+        }
+        if config.base_url.trim().is_empty() {
+            config.base_url = DEFAULT_OXR_BASE_URL.into();
+        }
+        let saved = config
+            .credential_ref
+            .as_deref()
+            .and_then(|r| self.credentials.get(r).ok());
+        let (token, source) = resolve_oxr_token(saved.as_deref()).context(
+            "未找到 OXR 访问令牌：请在「设置 → 文献与解析」填写 API Key，或配置本机环境变量 local_API_KEY",
+        )?;
+        Ok((config, token, source))
+    }
+
     pub(crate) async fn parse_paper(
         &self,
         task: &ResearchTask,
@@ -45,9 +94,24 @@ impl Engine {
             bail!("此材料不是原始 PDF");
         }
         let path = self.store.artifact_path(&task.project_id, source_id)?;
+        let fresh = self.store.attempt(&attempt.id)?;
+        let receipt_service = fresh
+            .external_id
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v["service"].as_str().map(str::to_owned));
+        let input_service = task.input["service_config"]["kind"]
+            .as_str()
+            .map(str::to_owned);
+        let use_mineru = receipt_service.as_deref() == Some("mineru")
+            || (receipt_service.is_none() && input_service.as_deref() == Some("mineru"));
+        if !use_mineru {
+            return self
+                .parse_paper_oxr(task, attempt, usage, &source, &path, fresh.external_id)
+                .await;
+        }
         let requested_model = task.input["model"].as_str().context("解析模式缺失")?;
         let language = task.input["language"].as_str().context("文档语言缺失")?;
-        let fresh = self.store.attempt(&attempt.id)?;
         let mut receipt = if let Some(value) = fresh.external_id {
             serde_json::from_str::<ParseReceipt>(&value)?
         } else {
@@ -375,6 +439,240 @@ impl Engine {
         .await??;
         Ok((document, artifacts))
     }
+
+    async fn parse_paper_oxr(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+        source: &Artifact,
+        path: &Path,
+        existing_external_id: Option<String>,
+    ) -> Result<()> {
+        let settings = self.store.settings()?;
+        let mut receipt = if let Some(value) = existing_external_id {
+            serde_json::from_str::<OxrReceipt>(&value)?
+        } else {
+            let config = serde_json::from_value::<ServiceConfig>(task.input["service_config"].clone())
+                .ok()
+                .filter(|c| c.kind == "oxr")
+                .unwrap_or_else(|| {
+                    settings
+                        .services
+                        .iter()
+                        .find(|s| s.kind == "oxr" && s.enabled)
+                        .cloned()
+                        .unwrap_or_else(|| ServiceConfig {
+                            id: "oxr-default".into(),
+                            kind: "oxr".into(),
+                            name: "OXR 自部署解析".into(),
+                            base_url: DEFAULT_OXR_BASE_URL.into(),
+                            credential_ref: None,
+                            enabled: true,
+                            options: BTreeMap::new(),
+                        })
+                });
+            OxrReceipt {
+                service: "oxr".into(),
+                config,
+                source_artifact: source.id.clone(),
+                task_id: None,
+                state: "submitting".into(),
+            }
+        };
+        if receipt.source_artifact != source.id || receipt.service != "oxr" {
+            bail!("OXR 解析回执与原任务身份不一致");
+        }
+        let saved = receipt
+            .config
+            .credential_ref
+            .as_deref()
+            .and_then(|r| self.credentials.get(r).ok())
+            .or_else(|| {
+                settings
+                    .services
+                    .iter()
+                    .find(|s| s.kind == "oxr" && s.enabled)
+                    .and_then(|s| s.credential_ref.as_deref())
+                    .and_then(|r| self.credentials.get(r).ok())
+            });
+        let (token, _) = resolve_oxr_token(saved.as_deref()).context(
+            "未找到 OXR 访问令牌：请在「设置 → 文献与解析」填写 API Key，或配置本机环境变量 local_API_KEY",
+        )?;
+        let client =
+            OxrClient::new_with_proxy(&receipt.config.base_url, settings.proxy.url().as_deref())?;
+
+        // Check if artifacts were already materialized on a previous interrupted attempt.
+        let existing_artifacts = self
+            .store
+            .artifacts_for_attempt(&attempt.id)?
+            .into_iter()
+            .filter(|a| a.kind == "parsed_oxr")
+            .collect::<Vec<_>>();
+        let (document, artifacts) = if let Some(canonical) = existing_artifacts
+            .iter()
+            .find(|a| a.original_name == "_canonical.json")
+        {
+            let doc: CanonicalDocument = serde_json::from_reader(std::fs::File::open(
+                self.store.artifact_path(&task.project_id, &canonical.id)?,
+            )?)?;
+            (doc, existing_artifacts)
+        } else {
+            let oxr_task_id = if let Some(id) = receipt.task_id.clone() {
+                id
+            } else {
+                if self.is_stopping() {
+                    return Err(UnknownExternalOutcome("OXR 解析启动前应用已退出".into()).into());
+                }
+                // Record durable intent before POSTing so interrupted submission is never blindly duplicated.
+                self.store.set_external_receipt(
+                    &attempt.id,
+                    &json!({
+                        "service": "oxr_submission_unknown",
+                        "source_artifact": receipt.source_artifact,
+                        "previous": receipt,
+                    }),
+                )?;
+                let task_id = client.submit_pdf(path, &token).await.map_err(|e| {
+                    if e.is::<OxrSubmissionUnknown>() {
+                        anyhow::Error::new(UnknownExternalOutcome(e.to_string()))
+                    } else {
+                        e
+                    }
+                })?;
+                receipt.task_id = Some(task_id.clone());
+                receipt.state = "queuing".into();
+                self.store
+                    .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+                task_id
+            };
+
+            let result_payload = loop {
+                if self.is_stopping() {
+                    return Err(UnknownExternalOutcome(format!(
+                        "OXR 解析任务（task_id={oxr_task_id}）继续保留，下次启动按原标识继续查询"
+                    ))
+                    .into());
+                }
+                let poll = match client.poll_task(&oxr_task_id, &token).await {
+                    Ok(poll) => poll,
+                    Err(error) => {
+                        let _ = self.updates.send(json!({
+                            "type": "service_wait",
+                            "project_id": task.project_id,
+                            "message": format!("OXR 解析状态暂不可读，保留原 task_id：{error}")
+                        }));
+                        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                        continue;
+                    }
+                };
+                if receipt.state != poll.status {
+                    receipt.state = poll.status.clone();
+                    self.store
+                        .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+                }
+                match poll.status.as_str() {
+                    "success" => {
+                        let result = poll.result.context("OXR 解析已完成但缺少 result 字段")?;
+                        break json!({
+                            "task_id": oxr_task_id,
+                            "file_name": source.original_name,
+                            "metadata": poll.metadata,
+                            "result": result,
+                        });
+                    }
+                    "failed" => bail!(
+                        "OXR 解析失败：{}",
+                        poll.error.unwrap_or_else(|| "服务未提供失败原因".into())
+                    ),
+                    "queuing" | "processing" => {}
+                    other => {
+                        return Err(UnknownExternalOutcome(format!(
+                            "OXR 返回未知任务状态 {other}，保留原 task_id={oxr_task_id}"
+                        ))
+                        .into());
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            };
+
+            let directory = self
+                .store
+                .project_directory(&task.project_id)?
+                .join("runs")
+                .join(&task.run_id)
+                .join("parsing")
+                .join(&attempt.id)
+                .join("oxr");
+            tokio::fs::create_dir_all(&directory).await?;
+            let unpacked = directory.join(new_id());
+            let unpack_target = unpacked.clone();
+            let document = tokio::task::spawn_blocking(move || {
+                haopaper_literature::oxr::materialize_oxr_result(&result_payload, &unpack_target)
+            })
+            .await??;
+            tokio::fs::write(
+                unpacked.join("_canonical.json"),
+                serde_json::to_vec(&document)?,
+            )
+            .await?;
+            let store = Arc::clone(&self.store);
+            let project = task.project_id.clone();
+            let run = task.run_id.clone();
+            let revision = task.research_revision;
+            let attempt_id = attempt.id.clone();
+            let artifacts = tokio::task::spawn_blocking(move || {
+                store.register_bundle(&project, &run, revision, &attempt_id, "parsed_oxr", &unpacked)
+            })
+            .await??;
+            (document, artifacts)
+        };
+
+        let mut refs = vec![ObjectRef {
+            id: source.id.clone(),
+            revision: source.revision,
+        }];
+        refs.extend(artifacts.iter().map(|a| ObjectRef {
+            id: a.id.clone(),
+            revision: a.revision,
+        }));
+        let record = Record {
+            id: new_id(),
+            project_id: task.project_id.clone(),
+            run_id: Some(task.run_id.clone()),
+            branch_id: task.branch_id.clone(),
+            revision: 1,
+            research_revision: task.research_revision,
+            kind: "canonical_document".into(),
+            title: format!("{} · OXR 解析结果", source.original_name),
+            body: json!({
+                "source_pdf": source.id,
+                "markdown": document.markdown,
+                "blocks": document.blocks,
+                "quality": document.quality,
+                "model": "oxr",
+                "language": "auto",
+                "oxr_task_id": receipt.task_id,
+                "review_state": "unreviewed",
+                "assets": artifacts
+            }),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: refs,
+            attempt_id: Some(attempt.id.clone()),
+            created_at: now(),
+        };
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"document_id": record.id, "engine": "oxr", "review_state": "unreviewed"}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
+        )?;
+        Ok(())
+    }
 }
 
 /// Keep sample comparison requests within provider context limits. The raw MinerU
@@ -413,4 +711,186 @@ fn truncate_chars(text: &str, limit: usize) -> String {
         value.push_str("…");
     }
     value
+}
+
+fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn collect_markdown_recursive(dir: &Path, out: &mut BTreeSet<std::path::PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            collect_markdown_recursive(&path, out)?;
+        } else if meta.is_file() && is_markdown_path(&path) {
+            out.insert(std::fs::canonicalize(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// Import one or more existing local Markdown paper files (or a folder of `.md` files with
+/// relative `assets/` images) directly as `canonical_document` records, automatically linking
+/// matching-stem PDFs in the project or explicitly binding `source_pdf_id`.
+pub(crate) fn import_markdown_files(
+    store: &haopaper_storage::Store,
+    project_id: &str,
+    paths: &[String],
+    source_pdf_id: Option<&str>,
+) -> Result<Value> {
+    let project = store.project(project_id)?;
+    let pdfs = store.source_pdfs(project_id)?;
+    let explicit_pdf = if let Some(pdf_id) = source_pdf_id.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let found = pdfs
+            .iter()
+            .find(|a| a.id == pdf_id)
+            .cloned()
+            .context("待关联的 PDF 不属于当前项目")?;
+        Some(found)
+    } else {
+        None
+    };
+
+    let mut files = BTreeSet::new();
+    for raw in paths {
+        let meta = std::fs::symlink_metadata(raw)
+            .with_context(|| format!("无法读取选择的 Markdown 路径：{raw}"))?;
+        if meta.file_type().is_symlink() {
+            bail!("不允许导入符号链接：{raw}");
+        }
+        let canonical = std::fs::canonicalize(raw)?;
+        if canonical.is_dir() {
+            collect_markdown_recursive(&canonical, &mut files)?;
+        } else if is_markdown_path(&canonical) {
+            files.insert(canonical);
+        } else {
+            bail!("Markdown 导入仅接受 .md/.markdown 文件或包含它们的目录");
+        }
+    }
+    if files.is_empty() {
+        bail!("所选位置没有 Markdown (.md) 文件");
+    }
+    if explicit_pdf.is_some() && files.len() != 1 {
+        bail!("关联到单个 PDF 时，请只选择 1 个 Markdown 文件");
+    }
+
+    let pdf_by_stem: BTreeMap<String, &Artifact> = pdfs
+        .iter()
+        .filter_map(|pdf| {
+            Path::new(&pdf.original_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|stem| (stem.to_ascii_lowercase(), pdf))
+        })
+        .collect();
+
+    let staging_root = store.project_directory(project_id)?.join("staging");
+    std::fs::create_dir_all(&staging_root)?;
+
+    let mut summary = Vec::new();
+    let mut linked_pdfs = 0usize;
+    for md_path in files {
+        let original_name = md_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("paper.md")
+            .to_owned();
+        let stem = md_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let linked = explicit_pdf
+            .as_ref()
+            .or_else(|| pdf_by_stem.get(&stem).copied());
+
+        let staged = staging_root.join(format!("md-{}", new_id()));
+        let (title, document) =
+            haopaper_literature::oxr::stage_local_markdown(&md_path, &staged)?;
+        std::fs::write(
+            staged.join("_canonical.json"),
+            serde_json::to_vec(&document)?,
+        )?;
+        let artifacts = store.register_bundle_optional(
+            project_id,
+            &project.active_run_id,
+            project.revision,
+            None,
+            "canonical_markdown",
+            &staged,
+        )?;
+
+        let mut refs = Vec::new();
+        if let Some(pdf) = linked {
+            linked_pdfs += 1;
+            refs.push(ObjectRef {
+                id: pdf.id.clone(),
+                revision: pdf.revision,
+            });
+        }
+        refs.extend(artifacts.iter().map(|a| ObjectRef {
+            id: a.id.clone(),
+            revision: a.revision,
+        }));
+
+        let record = Record {
+            id: new_id(),
+            project_id: project_id.to_owned(),
+            run_id: Some(project.active_run_id.clone()),
+            branch_id: None,
+            revision: 1,
+            research_revision: project.revision,
+            kind: "canonical_document".into(),
+            title: format!("{title} · Markdown 全文"),
+            body: json!({
+                "source_pdf": linked.map(|p| p.id.as_str()),
+                "original_markdown_name": original_name,
+                "markdown": document.markdown,
+                "blocks": document.blocks,
+                "quality": document.quality,
+                "model": "local_markdown",
+                "language": "auto",
+                "review_state": "user_imported",
+                "assets": artifacts
+            }),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: refs,
+            attempt_id: None,
+            created_at: now(),
+        };
+        store.insert_record(&record)?;
+        summary.push(json!({
+            "id": record.id,
+            "title": record.title,
+            "source_pdf": linked.map(|p| p.id.as_str()),
+            "original_markdown_name": original_name,
+            "headings": document.quality.headings,
+            "formulas": document.quality.formulas,
+            "tables": document.quality.tables,
+            "passed_checks": document.quality.passed_automatic_checks,
+            "issues": document.quality.issues,
+        }));
+    }
+
+    Ok(json!({
+        "count": summary.len(),
+        "linked_pdfs": linked_pdfs,
+        "documents": summary,
+    }))
 }

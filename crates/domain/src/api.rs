@@ -289,8 +289,20 @@ pub enum Command {
     ParsePaper {
         project_id: String,
         artifact_id: String,
+        #[serde(default)]
         model: String,
+        #[serde(default)]
         language: String,
+    },
+    ImportMarkdown {
+        project_id: String,
+        paths: Vec<String>,
+        #[serde(default)]
+        source_pdf_id: Option<String>,
+    },
+    TestOxrService {
+        #[serde(default)]
+        base_url: Option<String>,
     },
     Policies,
     CreatePolicyDraft {

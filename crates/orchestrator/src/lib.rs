@@ -816,26 +816,63 @@ impl Engine {
             Command::ParsePaper {
                 project_id,
                 artifact_id,
-                model,
-                language,
+                model: _,
+                language: _,
             } => {
-                if !["compare", "pipeline", "vlm"].contains(&model.as_str())
-                    || language.trim().is_empty()
-                {
-                    bail!("请选择精确解析模式与文档实际语言");
-                }
                 let artifact = self.store.artifact(&project_id, &artifact_id)?;
                 if artifact.kind != "source_pdf" {
                     bail!("此材料不是原始 PDF");
                 }
-                let config = self
-                    .store
-                    .settings()?
-                    .services
-                    .into_iter()
-                    .find(|s| s.kind == "mineru" && s.enabled)
-                    .context("请先配置 MinerU 服务")?;
-                self.store.enqueue_manual_task(id,&project_id,"parse_paper",json!({"artifact_id":artifact_id,"model":model,"language":language,"service_config":config}))
+                let settings = self.store.settings()?;
+                let (config, _, _) = self.resolve_oxr_service(&settings, None)?;
+                self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "parse_paper",
+                    json!({
+                        "artifact_id": artifact_id,
+                        "model": "oxr",
+                        "language": "auto",
+                        "service_config": config
+                    }),
+                )
+            }
+            Command::ImportMarkdown {
+                project_id,
+                paths,
+                source_pdf_id,
+            } => {
+                if paths.is_empty() {
+                    bail!("请选择至少一个 Markdown 文件或目录");
+                }
+                let store = Arc::clone(&self.store);
+                tokio::task::spawn_blocking(move || {
+                    parsing::import_markdown_files(
+                        &store,
+                        &project_id,
+                        &paths,
+                        source_pdf_id.as_deref(),
+                    )
+                })
+                .await?
+            }
+            Command::TestOxrService { base_url } => {
+                let settings = self.store.settings()?;
+                let env_available = haopaper_literature::oxr::env_oxr_token_available();
+                let (config, token, token_source) =
+                    self.resolve_oxr_service(&settings, base_url.as_deref())?;
+                let client = haopaper_literature::oxr::OxrClient::new_with_proxy(
+                    &config.base_url,
+                    settings.proxy.url().as_deref(),
+                )?;
+                let health = client.health(&token).await?;
+                Ok(json!({
+                    "ok": health.api && health.layout && health.model_ready,
+                    "base_url": client.base(),
+                    "token_source": token_source,
+                    "env_available": env_available,
+                    "health": health,
+                }))
             }
             Command::SaveSettings { settings } => {
                 let proxy = settings.proxy.url();

@@ -290,6 +290,46 @@ impl Ui {
             }
         });
     }
+    pub fn import_markdown(self, directory: bool, source_pdf_id: Option<String>) {
+        let project_id = self.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let result = async {
+                let paths: Vec<String> =
+                    api::invoke("pick_markdown", &json!({"directory":directory})).await?;
+                if paths.is_empty() {
+                    return Ok::<_, String>(None);
+                }
+                let reply: Value = api::rpc(Command::ImportMarkdown {
+                    project_id,
+                    paths,
+                    source_pdf_id,
+                })
+                .await?;
+                Ok(Some(reply))
+            }
+            .await;
+            match result {
+                Ok(Some(reply)) => {
+                    let count = reply["count"].as_u64().unwrap_or(0);
+                    let linked = reply["linked_pdfs"].as_u64().unwrap_or(0);
+                    let msg = if linked > 0 {
+                        format!(
+                            "已导入 {count} 篇 Markdown 全文（其中 {linked} 篇已自动关联同目录 PDF），研究助手现可直接读取公式与表格"
+                        )
+                    } else {
+                        format!("已导入 {count} 篇 Markdown 全文，研究助手现可直接读取公式与表格")
+                    };
+                    self.notice.set(msg);
+                    self.refresh();
+                }
+                Ok(None) => {}
+                Err(error) => self.error.set(error),
+            }
+        });
+    }
 }
 
 #[component]
@@ -1105,8 +1145,6 @@ pub fn task_status(s: TaskStatus) -> &'static str {
 fn Papers() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let subtab = ui.papers_tab;
-    let parse_mode = RwSignal::new("compare".to_owned());
-    let language = RwSignal::new("en".to_owned());
     Effect::new(move |_| {
         let _ = ui.project.get().map(|p| p.last_event);
         let project_id = ui.selected.get();
@@ -1114,6 +1152,17 @@ fn Papers() -> impl IntoView {
             ui.reload_paper_meta(project_id);
         }
     });
+    let canonical_docs = move || {
+        ui.project
+            .get()
+            .map(|p| {
+                p.records
+                    .into_iter()
+                    .filter(|r| r.kind == "canonical_document")
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
     view! {
         <div class="view">
             <div class="tabs" role="group" aria-label="文献工作区切换">
@@ -1128,7 +1177,9 @@ fn Papers() -> impl IntoView {
                 <div class="view">
                     <div class="button-row">
                         <button class="button primary" on:click=move |_|ui.import(false)><Icon name="plus"/>"导入 PDF"</button>
-                        <button class="button" on:click=move |_|ui.import(true)>"导入文件夹"</button>
+                        <button class="button" on:click=move |_|ui.import(true)>"导入 PDF 文件夹"</button>
+                        <button class="button" on:click=move |_|ui.import_markdown(false, None)>"导入 Markdown 全文"</button>
+                        <button class="button" on:click=move |_|ui.import_markdown(true, None)>"导入 MD 文件夹"</button>
                         <button class="button quiet" on:click=move |_|ui.modal.set("tags".into())>"管理标签"</button>
                         <button class="button quiet" on:click=move |_|subtab.set("matrix".into())><Icon name="book"/>"文献对比矩阵"</button>
                         <button class="button quiet" on:click=move |_|subtab.set("hub".into())><Icon name="search"/>"去联网搜论文 / 在线精读"</button>
@@ -1140,31 +1191,50 @@ fn Papers() -> impl IntoView {
                     <section class="panel">
                         <div class="panel-top">
                             <h2>"本地论文"</h2>
-                            <span class="small muted">"点击「阅读」即可批注、划词翻译或一键发给研究助手"</span>
+                            <span class="small muted">"点击「OXR 解析」自动转公式与表格；已有 .md 可直接「导入 Markdown 全文」或点击行内「关联 .md」"</span>
                         </div>
-                        <Show when=move||ui.pro_mode.get() fallback=move||view!{
-                            <div class="panel-body">
-                                <details>
-                                    <summary>"解析参数（按需调整精确解析模式与语言）"</summary>
-                                    <div class="form-grid mt-12">
-                                        <div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div>
-                                        <div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div>
-                                    </div>
-                                </details>
-                            </div>
-                        }>
-                            <div class="panel-body"><div class="form-grid"><div class="field"><label for="parse-mode">"精确解析方式"</label><select id="parse-mode" prop:value=move||parse_mode.get() on:change=move|e|parse_mode.set(event_target_value(&e))><option value="compare">"先比较样页，再选择全文模式"</option><option value="vlm">"扫描件或复杂排版 · VLM + OCR"</option><option value="pipeline">"可靠文本层、简单排版 · Pipeline"</option></select></div><div class="field"><label for="parse-language">"文档实际语言"</label><select id="parse-language" prop:value=move||language.get() on:change=move|e|language.set(event_target_value(&e))><option value="en">"英语"</option><option value="ch">"中文"</option><option value="fr">"法语"</option><option value="de">"德语"</option><option value="japan">"日语"</option></select></div></div></div>
-                        </Show>
                         <Show when=move||ui.project.get().is_some_and(|p|p.artifacts.iter().any(|a|a.kind=="source_pdf")) fallback=||view!{
-                            <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入论文"</h3><p>"点击上方「导入 PDF」，或切到「搜论文 · 精读 · 下载」直接搜索、在线精读并加入文献矩阵。"</p></div>
+                            <div class="panel-body empty-state"><Icon name="book"/><h3>"还没有导入 PDF 论文"</h3><p>"点击上方「导入 PDF」或直接「导入 Markdown 全文」，也可切到「搜论文 · 精读 · 下载」联网检索并加入文献矩阵。"</p></div>
                         }>
                             <div class="table-wrap"><table><thead><tr><th>"文献"</th><th>"大小"</th><th>"操作"</th></tr></thead><tbody>
                                 <For each=move||ui.project.get().map(|p|p.artifacts.into_iter().filter(|a|a.kind=="source_pdf").collect::<Vec<_>>()).unwrap_or_default() key=|a|(a.project_id.clone(),a.id.clone()) children=move|artifact|{
-                                    view!{<PaperRow artifact=artifact parse_mode=parse_mode language=language/>}
+                                    view!{<PaperRow artifact=artifact/>}
                                 }/>
                             </tbody></table></div>
                         </Show>
                     </section>
+                    <Show when=move||!canonical_docs().is_empty()>
+                        <section class="panel">
+                            <div class="panel-top">
+                                <h2>"已入库全文（OXR / Markdown）"</h2>
+                                <span class="small muted">"研究助手可直接读取以下全文的公式、表格与章节结论"</span>
+                            </div>
+                            <div class="table-wrap"><table><thead><tr><th>"全文标题"</th><th>"来源与结构"</th><th>"操作"</th></tr></thead><tbody>
+                                <For each=canonical_docs key=|r|(r.id.clone(), r.revision) children=move|doc|{
+                                    let title = doc.title.clone();
+                                    let model = doc.body["model"].as_str().unwrap_or("oxr").to_owned();
+                                    let formulas = doc.body["quality"]["formulas"].as_u64().unwrap_or(0);
+                                    let tables = doc.body["quality"]["tables"].as_u64().unwrap_or(0);
+                                    let headings = doc.body["quality"]["headings"].as_u64().unwrap_or(0);
+                                    let source_label = match model.as_str() {
+                                        "local_markdown" => "本地 Markdown",
+                                        "oxr" => "OXR 自部署解析",
+                                        other => other,
+                                    }.to_owned();
+                                    let prompt_title = title.clone();
+                                    view!{
+                                        <tr>
+                                            <td><div class="paper-title">{title}</div></td>
+                                            <td><span class="tag ok">{source_label}</span>" "<span class="small muted">{format!("标题 {headings} · 公式 {formulas} · 表格 {tables}")}</span></td>
+                                            <td><div class="button-row">
+                                                <button class="text-link" on:click=move |_| ui.ask_assistant(format!("请结合已入库全文《{prompt_title}》，提炼其核心公式、方法假设与局限性，并给出可验证的改进切入点。"))>"问助手"</button>
+                                            </div></td>
+                                        </tr>
+                                    }
+                                }/>
+                            </tbody></table></div>
+                        </section>
+                    </Show>
                     <Show when=move||ui.pro_mode.get() fallback=||view!{
                         <details>
                             <summary>"已保存的联网文献与解析证据"</summary>
@@ -1180,17 +1250,26 @@ fn Papers() -> impl IntoView {
     }
 }
 
-/// 论文行：阅读入口、标签 chips、收藏与已读（严格校验当前项目元数据已加载，防止切项目写脏）。
+/// 论文行：阅读入口、OXR 解析、关联本地 Markdown、标签 chips、收藏与已读。
 #[component]
-fn PaperRow(
-    artifact: Artifact,
-    parse_mode: RwSignal<String>,
-    language: RwSignal<String>,
-) -> impl IntoView {
+fn PaperRow(artifact: Artifact) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let project = StoredValue::new(artifact.project_id.clone());
     let paper_id = StoredValue::new(artifact.id.clone());
     let tag_input = RwSignal::new(String::new());
+    let parsed_badge = move || {
+        ui.project.get().and_then(|p| {
+            let pid = paper_id.get_value();
+            p.records.into_iter().rev().find(|r| {
+                r.kind == "canonical_document"
+                    && r.body["source_pdf"].as_str() == Some(pid.as_str())
+            })
+        }).map(|r| match r.body["model"].as_str() {
+            Some("local_markdown") => "已关联 Markdown",
+            Some("oxr") => "OXR 已解析",
+            _ => "已解析",
+        })
+    };
     let meta_ready = move || {
         let state = ui.paper_meta.get();
         state.loaded && state.project_id == project.get_value()
@@ -1235,7 +1314,7 @@ fn PaperRow(
         });
     };
     view! {<tr><td>
-        <div class="paper-title">{artifact.original_name}</div>
+        <div class="paper-title">{artifact.original_name}{move || parsed_badge().map(|label| view!{" "<span class="tag ok">{label}</span>})}</div>
         <div class="paper-sub mono">{artifact.id}</div>
         <div class="hp-tags">
             {move || current().tags.into_iter().map(|tag| {
@@ -1265,7 +1344,8 @@ fn PaperRow(
     </td><td>{format!("{:.1} MB",artifact.size as f64/1048576.0)}</td><td><div class="button-row">
         <button class="text-link" on:click=move |_|ui.reader.set(Some(crate::reader::ReaderRequest{project_id:project.get_value(),artifact_id:paper_id.get_value(),page:1}))>"阅读"</button>
         <button class="text-link" on:click=move |_|{let id=paper_id.get_value();let project_id=project.get_value();spawn_local(async move{if let Err(e)=api::invoke::<()>("open_artifact",&json!({"projectId":project_id,"artifactId":id})).await{ui.error.set(e)}});}>"打开原文"</button>
-        <button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:project.get_value(),artifact_id:paper_id.get_value(),model:parse_mode.get_untracked(),language:language.get_untracked()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"精确解析"</button>
+        <button class="text-link" on:click=move |_|{let command=Command::ParsePaper{project_id:project.get_value(),artifact_id:paper_id.get_value(),model:"oxr".into(),language:"auto".into()};spawn_local(async move{match api::rpc::<CommandReceipt>(command).await{Ok(receipt)=>{ui.notice.set(receipt.message);ui.refresh();},Err(e)=>ui.error.set(e)}});}>"OXR 解析"</button>
+        <button class="text-link" on:click=move |_|ui.import_markdown(false, Some(paper_id.get_value()))>"关联 .md"</button>
         <button class="hp-star" class:active=move||current().favorite disabled=move||!meta_ready() aria-label="收藏" title="收藏" on:click=move |_|{let mut m=current();m.favorite=!m.favorite;save(m);}>{move||if current().favorite{"★"}else{"☆"}}</button>
         <label class="hp-read-toggle"><input type="checkbox" aria-label="已读" disabled=move||!meta_ready() prop:checked=move||current().is_read on:change=move |_|{let mut m=current();m.is_read=!m.is_read;save(m);}/><span>"已读"</span></label>
     </div></td></tr>}

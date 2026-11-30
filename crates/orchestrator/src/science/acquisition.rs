@@ -347,10 +347,10 @@ impl Engine {
             .execution_settings(task, attempt)?
             .services
             .iter()
-            .find(|s| s.kind == "mineru" && s.enabled)
+            .find(|s| s.kind == "oxr" && s.enabled)
             .and_then(|s| s.options.get("max_pdf_bytes"))
             .and_then(Value::as_u64)
-            .unwrap_or(200 * 1024 * 1024);
+            .unwrap_or(haopaper_literature::oxr::MAX_OXR_UPLOAD_BYTES);
         let (body, mut refs, source) = match download_pdf(&discovery, &temporary, limit).await {
             Ok(download) => {
                 let artifact = self.store.write_file_artifact(
@@ -686,22 +686,25 @@ impl Engine {
                     usage,
                 );
             }
-            let service = self
-                .execution_settings(task, attempt)?
-                .services
-                .into_iter()
-                .find(|s| s.kind == "mineru" && s.enabled)
-                .context("读取近邻全文需要配置 MinerU")?;
-            let model = service
-                .options
-                .get("parse_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("compare")
-                .to_owned();
-            let language = task.input["language"]
-                .as_str()
-                .context("近邻论文语言缺失")?;
-            return self.store.defer_to_children(&task.id,&attempt.id,vec![self.science_child(task,"parse_paper",task.stage,json!({"artifact_id":source_ref.id,"model":model,"language":language,"service_config":service,"retry_token":task.id}))],usage.clone());
+            let settings = self.execution_settings(task, attempt)?;
+            let (service, _, _) = self.resolve_oxr_service(&settings, None)?;
+            return self.store.defer_to_children(
+                &task.id,
+                &attempt.id,
+                vec![self.science_child(
+                    task,
+                    "parse_paper",
+                    task.stage,
+                    json!({
+                        "artifact_id": source_ref.id,
+                        "model": "oxr",
+                        "language": "auto",
+                        "service_config": service,
+                        "retry_token": task.id
+                    }),
+                )],
+                usage.clone(),
+            );
         };
         let reviews = self.source_records(task, "document_review")?;
         let Some(review) = reviews

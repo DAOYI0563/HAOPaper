@@ -18,6 +18,10 @@ tokio-util = { version = "0.7", features = ["io"] }
 zip = { version = "6", default-features = false, features = ["deflate"] }
 regex = "1"
 roxmltree = "0.21"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
 
 [dev-dependencies]
 tempfile = "3"

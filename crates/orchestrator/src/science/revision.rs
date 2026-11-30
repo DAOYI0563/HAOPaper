@@ -30,20 +30,19 @@ impl Engine {
         let mut children = vec![];
         for source in &new_sources {
             if !documents.iter().any(|d| d.body["source_pdf"] == source.id) {
-                let config = self
-                    .store
-                    .settings()?
-                    .services
-                    .into_iter()
-                    .find(|s| s.kind == "mineru" && s.enabled)
-                    .context("新论文影响分析需要配置 MinerU")?;
-                let language = config
-                    .options
-                    .get("language")
-                    .and_then(Value::as_str)
-                    .unwrap_or("en")
-                    .to_owned();
-                children.push(self.science_child(task,"parse_paper",Stage::PaperIngestion,json!({"artifact_id":source.id,"model":"compare","language":language,"service_config":config})));
+                let settings = self.store.settings()?;
+                let (config, _, _) = self.resolve_oxr_service(&settings, None)?;
+                children.push(self.science_child(
+                    task,
+                    "parse_paper",
+                    Stage::PaperIngestion,
+                    json!({
+                        "artifact_id": source.id,
+                        "model": "oxr",
+                        "language": "auto",
+                        "service_config": config
+                    }),
+                ));
             }
         }
         if !children.is_empty() {
