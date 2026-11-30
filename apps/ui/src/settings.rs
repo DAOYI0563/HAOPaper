@@ -22,7 +22,7 @@ pub fn SettingsPage() -> impl IntoView {
         if !ui.pro_mode.get()
             && matches!(
                 tab.get_untracked(),
-                "judgment" | "services" | "compute" | "browser"
+                "judgment" | "compute" | "browser"
             )
         {
             tab.set("providers");
@@ -46,6 +46,7 @@ pub fn SettingsPage() -> impl IntoView {
                         vec![
                             ("providers", "模型配置"),
                             ("routes", "默认模型"),
+                            ("services", "文献与解析"),
                             ("workspace", "通用偏好"),
                         ]
                     };
