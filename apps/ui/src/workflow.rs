@@ -963,7 +963,7 @@ pub fn IdeaWorkbench() -> impl IntoView {
                         <table>
                             <thead>
                                 <tr>
-                                    <th>"研究方向"</th>
+                                    <th class="wf-title-col">"研究方向"</th>
                                     <th class="wf-nowrap">"推荐档位"</th>
                                     <th class="wf-nowrap">"创新性"</th>
                                     <th class="wf-nowrap">"综合难度"</th>
@@ -996,7 +996,7 @@ pub fn IdeaWorkbench() -> impl IntoView {
                                     let diff_cls = score_bar_class(diff, true);
                                     view! {
                                         <tr>
-                                            <td><div class="paper-title">{title}</div></td>
+                                            <td class="wf-title-col"><div class="paper-title">{title}</div></td>
                                             <td><span class=tier_cls>{tier}</span></td>
                                             <td>
                                                 <div class="wf-score-cell">

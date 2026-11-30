@@ -156,15 +156,43 @@ pub(crate) fn retrieve_snapshot(
             record.body.get("deleted").and_then(Value::as_bool) != Some(true)
         })
         .map(|(i, record)| {
-            let text = format!(
-                "{} {} {} {}",
-                record.id, record.title, record.kind, record.body
+            let header = format!(
+                "{} {} {}",
+                record.id,
+                record.title,
+                record.body["original_markdown_name"]
+                    .as_str()
+                    .unwrap_or("")
             )
             .to_lowercase();
-            let score = terms
-                .iter()
-                .filter(|term| text.contains(term.as_str()))
-                .count();
+            let text = format!("{} {} {}", header, record.kind, record.body).to_lowercase();
+            let mut score = 0usize;
+            let mut cjk_body_hits = 0usize;
+            for term in &terms {
+                let is_ascii_ident = term.chars().all(|c| c.is_ascii());
+                let in_header = header.contains(term.as_str());
+                let in_body = in_header || text.contains(term.as_str());
+                if !in_body {
+                    continue;
+                }
+                if is_ascii_ident {
+                    let specific = term.len() >= 3;
+                    score += if specific { 6 } else { 2 };
+                    if in_header {
+                        score += if specific { 20 } else { 6 };
+                    }
+                } else {
+                    if in_header {
+                        score += 3;
+                    }
+                    // Cap generic CJK overlapping-bigram body hits so a Chinese index/README
+                    // never drowns out an explicitly named English paper or author/year.
+                    if cjk_body_hits < 12 {
+                        cjk_body_hits += 1;
+                        score += 1;
+                    }
+                }
+            }
             (i, score)
         })
         .collect::<Vec<_>>();
@@ -427,6 +455,12 @@ fn query_terms(query: &str) -> Vec<String> {
         .filter(|term| term.chars().count() > 1)
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // Extract embedded ASCII identifiers even when adjacent to CJK without spaces (e.g. "解释VMD的ADMM公式").
+    for ascii_run in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+        if ascii_run.len() > 1 {
+            terms.push(ascii_run.to_owned());
+        }
+    }
     // CJK queries have no spaces: overlapping pairs allow matching a phrase
     // embedded in a longer natural-language question.
     let chars = lower.chars().collect::<Vec<_>>();
@@ -956,5 +990,57 @@ mod tests {
         assert!(excerpt.contains("ADMM Optimization"));
         assert!(excerpt.contains("\\omega_k^{n+1}"));
         assert!(result.estimated_tokens <= 6_000);
+    }
+
+    #[test]
+    fn cross_lingual_chinese_query_prioritizes_named_english_paper_over_chinese_readme() {
+        let readme = record(
+            "canonical_document",
+            2,
+            "2026-01-06T00:00:00Z",
+            json!({
+                "original_markdown_name": "README.md",
+                "model": "local_markdown",
+                "markdown": "# VMD 文献索引\n\n本目录收录结合项目导入的两篇全文，用于对比传统 EMD 模态混叠问题与解决方案汇总。\n",
+                "quality": {"headings": 1, "formulas": 0, "tables": 0, "passed_automatic_checks": false, "issues": []}
+            }),
+        );
+        let mut paper = record(
+            "canonical_document",
+            2,
+            "2026-01-05T00:00:00Z",
+            json!({
+                "original_markdown_name": "Dragomiretskiy2014_VMD.md",
+                "model": "local_markdown",
+                "markdown": "# Variational Mode Decomposition\n\nDragomiretskiy and Zosso (2014) formulate VMD to avoid EMD mode mixing via concurrent narrow-band ADMM.\n",
+                "quality": {"headings": 10, "formulas": 36, "tables": 0, "passed_automatic_checks": true, "issues": []}
+            }),
+        );
+        paper.id = "doc-vmd-paper".into();
+        paper.title = "Variational Mode Decomposition · Markdown 全文".into();
+
+        // Tight budget that only fits 1 canonical_document: English paper must beat generic Chinese README,
+        // even when Chinese and English acronyms have no separating spaces!
+        let mut readme = readme;
+        readme.body["markdown"] = json!(format!(
+            "# VMD 文献索引\n\n本目录收录结合项目导入的两篇全文，用于对比传统 EMD 模态混叠问题与解决方案汇总。\n{}",
+            "index note text ".repeat(120)
+        ));
+        paper.body["markdown"] = json!(format!(
+            "# Variational Mode Decomposition\n\nDragomiretskiy and Zosso (2014) formulate VMD to avoid EMD mode mixing via concurrent narrow-band ADMM.\n{}",
+            "equation analysis ".repeat(120)
+        ));
+        let result = retrieve_snapshot(
+            &snapshot(vec![readme, paper]),
+            "请结合本项目导入的VMD(Dragomiretskiy 2014)全文对比EMD模态混叠问题的解决方案",
+            1_400,
+        );
+        let records = result.value["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "tight budget should retain exactly the top-ranked paper");
+        assert_eq!(
+            records[0]["ref"]["id"].as_str(),
+            Some("doc-vmd-paper"),
+            "named English paper should outrank generic Chinese README"
+        );
     }
 }
