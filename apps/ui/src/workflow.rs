@@ -578,7 +578,49 @@ pub fn LiteratureMatrix() -> impl IntoView {
     }
 }
 
-/// 选题假设与最小诊断工作台（第一性原理 + 最强基线 + 继续/放弃信号 + Keep/Discard 状态）
+fn tier_badge_class(tier: &str) -> &'static str {
+    if tier.contains("强烈推荐") || tier.contains("高性价比") {
+        "tag ok"
+    } else if tier.contains("冲刺") || tier.contains("高创新") {
+        "tag accent"
+    } else if tier.contains("稳妥") || tier.contains("保底") {
+        "tag neutral"
+    } else {
+        "tag amber"
+    }
+}
+
+fn score_bar_class(score: u64, invert_good: bool) -> &'static str {
+    if invert_good {
+        match score {
+            0..=4 => "wf-meter-fill ok",
+            5..=7 => "wf-meter-fill mid",
+            _ => "wf-meter-fill warn",
+        }
+    } else {
+        match score {
+            8..=10 => "wf-meter-fill ok",
+            5..=7 => "wf-meter-fill mid",
+            _ => "wf-meter-fill low",
+        }
+    }
+}
+
+fn str_list(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 选题假设与最小诊断工作台（多方向创新性/难度对比评估 + 第一性原理 + 最强基线 + Keep/Drop 选定）
 #[component]
 pub fn IdeaWorkbench() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -588,6 +630,8 @@ pub fn IdeaWorkbench() -> impl IntoView {
     let form_mode = RwSignal::new("none".to_owned()); // "none" | "idea" | "limitation"
     let saving = RwSignal::new(false);
     let reload_seq = RwSignal::new(0u64);
+    let focus_input = RwSignal::new(String::new());
+    let sort_mode = RwSignal::new("recommended".to_owned()); // "recommended" | "novelty" | "difficulty" | "kept"
 
     // 假设卡表单字段
     let i_title = RwSignal::new(String::new());
@@ -604,6 +648,24 @@ pub fn IdeaWorkbench() -> impl IntoView {
     let l_bottleneck = RwSignal::new(String::new());
     let l_methods = RwSignal::new(String::new());
     let l_quote = RwSignal::new(String::new());
+
+    let proposing_active = move || {
+        ui.project.get().is_some_and(|p| {
+            p.tasks.iter().any(|t| {
+                t.kind == "propose_directions"
+                    && matches!(
+                        t.status,
+                        TaskStatus::Queued | TaskStatus::Dispatching | TaskStatus::Running
+                    )
+            })
+        })
+    };
+    let parsed_doc_count = move || {
+        ui.project
+            .get()
+            .and_then(|p| p.record_counts.get("canonical_document").copied())
+            .unwrap_or(0)
+    };
 
     Effect::new(move |_| {
         let project_id = ui.selected.get();
@@ -774,15 +836,61 @@ pub fn IdeaWorkbench() -> impl IntoView {
         });
     };
 
+    let sorted_ideas = move || {
+        let mode = sort_mode.get();
+        let mut list = ideas.get();
+        if mode == "kept" {
+            list.retain(|r| {
+                let st = str_at(&r.body, &["status"]);
+                st == "kept" || st == "testing"
+            });
+        }
+        list.sort_by(|a, b| {
+            let a_nov = a.body["assessment"]["novelty_score"].as_u64().unwrap_or(0);
+            let b_nov = b.body["assessment"]["novelty_score"].as_u64().unwrap_or(0);
+            let a_diff = a.body["assessment"]["difficulty_score"].as_u64().unwrap_or(99);
+            let b_diff = b.body["assessment"]["difficulty_score"].as_u64().unwrap_or(99);
+            let a_kept = u8::from(str_at(&a.body, &["status"]) == "kept");
+            let b_kept = u8::from(str_at(&b.body, &["status"]) == "kept");
+            match mode.as_str() {
+                "novelty" => b_nov.cmp(&a_nov).then_with(|| a_diff.cmp(&b_diff)),
+                "difficulty" => a_diff.cmp(&b_diff).then_with(|| b_nov.cmp(&a_nov)),
+                _ => {
+                    // Recommended: kept first, then highest (novelty*2 - difficulty) balance score
+                    let a_val = (a_nov as i64) * 2 - (a_diff.min(10) as i64);
+                    let b_val = (b_nov as i64) * 2 - (b_diff.min(10) as i64);
+                    b_kept
+                        .cmp(&a_kept)
+                        .then_with(|| b_val.cmp(&a_val))
+                        .then_with(|| b.created_at.cmp(&a.created_at))
+                }
+            }
+        });
+        list
+    };
+
     view! {
         <div class="view">
             <div class="button-row">
-                <button class="button primary" type="button" on:click=move |_| form_mode.update(|m| *m = if m == "idea" { "none".into() } else { "idea".into() })><Icon name="plus"/>"新建假设与最小诊断卡"</button>
-                <button class="button" type="button" on:click=move |_| form_mode.update(|m| *m = if m == "limitation" { "none".into() } else { "limitation".into() })><Icon name="idea"/>"记录研究瓶颈"</button>
+                <button class="button primary" type="button" disabled=proposing_active on:click=move |_| {
+                    let focus = focus_input.get_untracked().trim().to_owned();
+                    let focus_opt = (!focus.is_empty()).then_some(focus);
+                    ui.propose_directions(focus_opt, Some(4), false);
+                }><Icon name="idea"/>{move || if proposing_active() { "正在分析研究方向…" } else { "从已解析全文生成研究方向" }}</button>
+                <input class="wf-focus-input" aria-label="研究方向聚焦角度" placeholder="可选聚焦方向，例如：强噪声低信噪比 / 硬件可实现性" prop:value=move||focus_input.get() on:input=move|e|focus_input.set(event_target_value(&e))/>
+                <button class="button" type="button" on:click=move |_| form_mode.update(|m| *m = if m == "idea" { "none".into() } else { "idea".into() })><Icon name="plus"/>"手动新建假设卡"</button>
+                <button class="button" type="button" on:click=move |_| form_mode.update(|m| *m = if m == "limitation" { "none".into() } else { "limitation".into() })>"记录研究瓶颈"</button>
                 <button class="button quiet" type="button" on:click=move |_| {
-                    ui.ask_assistant("请结合当前项目的文献矩阵、批注与已记录的研究瓶颈，帮我构思 2 个高区分度的科研 Idea：\n每个都按「挑战的旧假设 / 核心新机制 / 最强可比基线 / 最小诊断实验 / 继续与放弃信号」写出，不虚构文献。".into());
-                }>"让助手基于瓶颈头脑风暴"</button>
+                    ui.ask_assistant("请结合当前项目的已解析全文、文献矩阵与研究瓶颈，对比已生成的候选方向，帮我挑选最值得优先做最小诊断的 1 个主线方向并给出具体实验步骤。".into());
+                }>"让助手帮我决策"</button>
             </div>
+
+            <Show when=proposing_active>
+                <div class="alert">
+                    <Icon name="clock"/>
+                    <span>{move || format!("正在深度阅读项目内已入库的 {} 篇全文与笔记，自动提炼多个差异化研究方向并评估创新性（1-10）与实现难度（1-10）…完成后将自动刷新。", parsed_doc_count())}</span>
+                </div>
+            </Show>
 
             <Show when=move||form_mode.get()=="idea">
                 <section class="panel">
@@ -837,25 +945,106 @@ pub fn IdeaWorkbench() -> impl IntoView {
                 </section>
             </Show>
 
+            // 候选研究方向对比总览表（有创新性/难度评分时自动展现）
+            <Show when=move||ideas.get().iter().any(|r|r.body.get("assessment").is_some_and(Value::is_object))>
+                <section class="panel">
+                    <div class="panel-top">
+                        <div>
+                            <h2>"研究方向创新性与难度对比"</h2>
+                            <span class="small muted">"一眼比较各方向的推荐档位、创新性、三维难度与预计周期，点击右侧直接选定为主线方向"</span>
+                        </div>
+                        <div class="wf-filter-row">
+                            {[("recommended","综合推荐"),("novelty","创新性高→低"),("difficulty","难度低→高"),("kept","仅看已选/诊断中")].into_iter().map(|(id,label)| view! {
+                                <button type="button" class="wf-chip" class:active=move||sort_mode.get()==id on:click=move |_| sort_mode.set(id.into())>{label}</button>
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>"研究方向"</th>
+                                    <th class="wf-nowrap">"推荐档位"</th>
+                                    <th class="wf-nowrap">"创新性"</th>
+                                    <th class="wf-nowrap">"综合难度"</th>
+                                    <th class="wf-nowrap">"理 / 工 / 算"</th>
+                                    <th class="wf-nowrap">"周期"</th>
+                                    <th class="wf-nowrap">"选择"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {move || sorted_ideas().into_iter().filter(|r|r.body.get("assessment").is_some_and(Value::is_object)).map(|rec| {
+                                    let a = &rec.body["assessment"];
+                                    let nov = a["novelty_score"].as_u64().unwrap_or(0);
+                                    let nov_lvl = str_at(a, &["novelty_level"]).to_owned();
+                                    let diff = a["difficulty_score"].as_u64().unwrap_or(0);
+                                    let diff_lvl = str_at(a, &["difficulty_level"]).to_owned();
+                                    let tier = str_at(a, &["recommendation_tier"]).to_owned();
+                                    let tier_cls = tier_badge_class(&tier);
+                                    let bd = &a["difficulty_breakdown"];
+                                    let t_d = bd["theory_difficulty"].as_u64().unwrap_or(0);
+                                    let e_d = bd["engineering_difficulty"].as_u64().unwrap_or(0);
+                                    let c_d = bd["data_compute_difficulty"].as_u64().unwrap_or(0);
+                                    let cycle = str_at(bd, &["estimated_cycle"]).to_owned();
+                                    let status_code = str_at(&rec.body, &["status"]).to_owned();
+                                    let is_kept = status_code == "kept";
+                                    let title = rec.title.clone();
+                                    let rec_select = rec.clone();
+                                    let nov_w = format!("width:{}%", (nov.min(10)) * 10);
+                                    let diff_w = format!("width:{}%", (diff.min(10)) * 10);
+                                    let nov_cls = score_bar_class(nov, false);
+                                    let diff_cls = score_bar_class(diff, true);
+                                    view! {
+                                        <tr>
+                                            <td><div class="paper-title">{title}</div></td>
+                                            <td><span class=tier_cls>{tier}</span></td>
+                                            <td>
+                                                <div class="wf-score-cell">
+                                                    <strong>{format!("{nov}/10")}</strong>" "<span class="small muted">{nov_lvl}</span>
+                                                    <div class="wf-meter"><span class=nov_cls style=nov_w></span></div>
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <div class="wf-score-cell">
+                                                    <strong>{format!("{diff}/10")}</strong>" "<span class="small muted">{diff_lvl}</span>
+                                                    <div class="wf-meter"><span class=diff_cls style=diff_w></span></div>
+                                                </div>
+                                            </td>
+                                            <td class="small muted mono wf-nowrap">{format!("{t_d}/{e_d}/{c_d}")}</td>
+                                            <td class="small muted wf-nowrap">{if cycle.is_empty() { "—".into() } else { cycle }}</td>
+                                            <td class="wf-nowrap">
+                                                <button type="button" class=if is_kept { "button" } else { "text-link" } on:click=move |_| update_status(rec_select.clone(), if is_kept { "draft" } else { "kept" })>
+                                                    {if is_kept { "★ 已选主线" } else { "选定主线" }}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                }).collect_view()}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            </Show>
+
             // 假设与最小诊断卡片流
             <section class="panel">
                 <div class="panel-top">
                     <div>
-                        <h2>"选题假设与最小诊断卡"</h2>
-                        <span class="small muted">"显式记录 Keep / Drop 判据，并随时调用右侧助手做反方压力测试"</span>
+                        <h2>"候选研究方向详情与最小诊断卡"</h2>
+                        <span class="small muted">"每个方向均附带创新性拆解、难度风险、证据层次标注与 Keep / Drop 判据"</span>
                     </div>
-                    <span class="tag neutral">{move || format!("{} 个假设", ideas.get().len())}</span>
+                    <span class="tag neutral">{move || format!("{} 个方向", sorted_ideas().len())}</span>
                 </div>
                 {move || {
-                    let list = ideas.get();
+                    let list = sorted_ideas();
                     if loading.get() {
-                        view! { <div class="panel-body"><p class="empty-note">"正在加载选题假设…"</p></div> }.into_any()
+                        view! { <div class="panel-body"><p class="empty-note">"正在加载候选研究方向…"</p></div> }.into_any()
                     } else if list.is_empty() {
                         view! {
                             <div class="panel-body empty-state">
                                 <Icon name="idea"/>
-                                <h3>"还没有选题假设卡"</h3>
-                                <p>"点击上方「新建假设与最小诊断卡」记下你的核心思路、最强基线与证伪条件，再用右侧助手做犀利批判与近邻查重。"</p>
+                                <h3>"还没有候选研究方向"</h3>
+                                <p>"用 OXR 解析 PDF 或导入 Markdown 全文后，点击上方「从已解析全文生成研究方向」，即可自动生成多个方向并评估每个的创新性与难度。"</p>
                             </div>
                         }.into_any()
                     } else {
@@ -863,20 +1052,30 @@ pub fn IdeaWorkbench() -> impl IntoView {
                             <div class="wf-matrix-list">
                                 {list.into_iter().map(|rec| {
                                     let idea = rec.body.get("idea").cloned().unwrap_or_else(|| rec.body.clone());
+                                    let assessment = rec.body.get("assessment").filter(|v| v.is_object()).cloned();
                                     let status_code = str_at(&rec.body, &["status"]).to_owned();
                                     let (st_label, st_class) = idea_status_badge(&status_code);
                                     let title = rec.title.clone();
                                     let question = str_at(&idea, &["research_question"]).to_owned();
                                     let assumption = str_at(&idea, &["challenged_assumption"]).to_owned();
                                     let mechanism = str_at(&idea, &["new_mechanism"]).to_owned();
+                                    let contrib = str_at(&idea, &["expected_contribution"]).to_owned();
                                     let baseline = str_at(&idea, &["strongest_baseline"]).to_owned();
                                     let pilot = str_at(&idea, &["minimum_pilot"]).to_owned();
                                     let cont = str_at(&idea, &["continue_signal"]).to_owned();
                                     let falsifier = str_at(&idea, &["falsifier"]).to_owned();
+                                    let source_papers = str_list(&idea, "source_papers");
+                                    let nov_rationale = assessment.as_ref().map(|a| str_at(a, &["novelty_rationale"]).to_owned()).unwrap_or_default();
+                                    let feas_summary = assessment.as_ref().map(|a| str_at(a, &["feasibility_summary"]).to_owned()).unwrap_or_default();
+                                    let main_risks = assessment.as_ref().map(|a| str_at(&a["difficulty_breakdown"], &["main_risks"]).to_owned()).unwrap_or_default();
+                                    let ev_est = assessment.as_ref().map(|a| str_list(&a["evidence_basis"], "established_evidence")).unwrap_or_default();
+                                    let ev_inf = assessment.as_ref().map(|a| str_list(&a["evidence_basis"], "reasonable_inference")).unwrap_or_default();
+                                    let ev_unv = assessment.as_ref().map(|a| str_list(&a["evidence_basis"], "unverified_assumptions")).unwrap_or_default();
+                                    let has_ledger = !ev_est.is_empty() || !ev_inf.is_empty() || !ev_unv.is_empty();
                                     let rec_detail = rec.clone();
                                     let search_q = title.clone();
                                     let stress_prompt = format!(
-                                        "请对我的科研假设《{title}》做一次严格的审稿人级压力测试（从第一性原理出发，不客套）：\n- 研究问题：{question}\n- 挑战旧假设：{assumption}\n- 核心新机制：{mechanism}\n- 最强可比基线：{baseline}\n- 最小诊断实验：{pilot}\n- 继续信号：{cont}\n- 放弃/证伪信号：{falsifier}\n\n请分别给出：\n1. 思路合理性与潜在致命漏洞\n2. 最接近工作下的真实新颖性（若与已有工作重合，拆解核心机制与剩余新增价值）\n3. 可验证的实际贡献与更尖锐的最小诊断实验\n并明确标记每条判断属于【已有证据】【合理推测】还是【待验证假设】。"
+                                        "请对这个候选研究方向《{title}》做一次严格的审稿人级压力测试（从第一性原理出发，不客套）：\n- 研究问题：{question}\n- 挑战旧假设：{assumption}\n- 核心新机制：{mechanism}\n- 最强可比基线：{baseline}\n- 最小诊断实验：{pilot}\n- 继续信号：{cont}\n- 放弃/证伪信号：{falsifier}\n\n请分别给出：\n1. 思路合理性与潜在致命漏洞\n2. 最接近工作下的真实新颖性（若与已有工作重合，拆解核心机制与剩余新增价值）\n3. 可验证的实际贡献与更尖锐的最小诊断实验\n并明确标记每条判断属于【已有证据】【合理推测】还是【待验证假设】。"
                                     );
                                     view! {
                                         <article class="wf-matrix-card">
@@ -884,6 +1083,12 @@ pub fn IdeaWorkbench() -> impl IntoView {
                                                 <div>
                                                     <h3>{title}</h3>
                                                     {(!question.is_empty()).then(|| view!{<p class="small muted">{question}</p>})}
+                                                    {(!source_papers.is_empty()).then(|| view!{
+                                                        <div class="wf-meta-line mt-4">
+                                                            <span>"依据论文："</span>
+                                                            {source_papers.into_iter().map(|sp| view!{<span class="tag neutral">{sp}</span>}).collect_view()}
+                                                        </div>
+                                                    })}
                                                 </div>
                                                 <div class="button-row">
                                                     <span class=st_class>{st_label}</span>
@@ -896,17 +1101,66 @@ pub fn IdeaWorkbench() -> impl IntoView {
                                                     <button class="text-link" type="button" on:click=move |_| ui.open_record(rec_detail.clone())>"修订详情"</button>
                                                 </div>
                                             </div>
+                                            {assessment.map(|a| {
+                                                let nov = a["novelty_score"].as_u64().unwrap_or(0);
+                                                let nov_lvl = str_at(&a, &["novelty_level"]).to_owned();
+                                                let diff = a["difficulty_score"].as_u64().unwrap_or(0);
+                                                let diff_lvl = str_at(&a, &["difficulty_level"]).to_owned();
+                                                let tier = str_at(&a, &["recommendation_tier"]).to_owned();
+                                                let tier_cls = tier_badge_class(&tier);
+                                                let bd = &a["difficulty_breakdown"];
+                                                let t_d = bd["theory_difficulty"].as_u64().unwrap_or(0);
+                                                let e_d = bd["engineering_difficulty"].as_u64().unwrap_or(0);
+                                                let c_d = bd["data_compute_difficulty"].as_u64().unwrap_or(0);
+                                                let cycle = str_at(bd, &["estimated_cycle"]).to_owned();
+                                                let nov_w = format!("width:{}%", (nov.min(10)) * 10);
+                                                let diff_w = format!("width:{}%", (diff.min(10)) * 10);
+                                                let nov_cls = score_bar_class(nov, false);
+                                                let diff_cls = score_bar_class(diff, true);
+                                                view! {
+                                                    <div class="wf-eval-strip mt-12">
+                                                        <span class=tier_cls>{tier}</span>
+                                                        <div class="wf-score-pill">
+                                                            <span class="small muted">"创新性"</span>
+                                                            <strong>{format!("{nov}/10")}</strong>
+                                                            <span class="small muted">{nov_lvl}</span>
+                                                            <div class="wf-meter"><span class=nov_cls style=nov_w></span></div>
+                                                        </div>
+                                                        <div class="wf-score-pill">
+                                                            <span class="small muted">"难度"</span>
+                                                            <strong>{format!("{diff}/10")}</strong>
+                                                            <span class="small muted">{diff_lvl}</span>
+                                                            <div class="wf-meter"><span class=diff_cls style=diff_w></span></div>
+                                                        </div>
+                                                        <span class="small muted mono">{format!("理论 {t_d}/5 · 工程 {e_d}/5 · 算力 {c_d}/5")}</span>
+                                                        {(!cycle.is_empty()).then(|| view!{<span class="tag neutral">{format!("周期：{cycle}")}</span>})}
+                                                    </div>
+                                                }
+                                            })}
                                             <div class="wf-kv-grid mt-12">
                                                 {(!assumption.is_empty()).then(|| view!{<div class="wf-kv"><small>"挑战的旧假设"</small><p>{assumption}</p></div>})}
                                                 {(!mechanism.is_empty()).then(|| view!{<div class="wf-kv"><small>"核心新机制"</small><p>{mechanism}</p></div>})}
+                                                {(!nov_rationale.is_empty()).then(|| view!{<div class="wf-kv"><small>"创新性评估（最接近工作对比）"</small><p>{nov_rationale}</p></div>})}
+                                                {(!contrib.is_empty()).then(|| view!{<div class="wf-kv"><small>"可验证的实际贡献"</small><p>{contrib}</p></div>})}
                                                 {(!baseline.is_empty()).then(|| view!{<div class="wf-kv"><small>"最强可比基线"</small><p>{baseline}</p></div>})}
                                                 {(!pilot.is_empty()).then(|| view!{<div class="wf-kv"><small>"最小诊断实验"</small><p>{pilot}</p></div>})}
+                                                {(!feas_summary.is_empty() || !main_risks.is_empty()).then(|| {
+                                                    let combined = [feas_summary, main_risks].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n主要风险：");
+                                                    view!{<div class="wf-kv wf-kv-wide"><small>"思路合理性与主要难度风险"</small><p>{combined}</p></div>}
+                                                })}
                                                 {(!cont.is_empty()).then(|| view!{<div class="wf-kv wf-kv-ok"><small>"继续信号 (Keep)"</small><p>{cont}</p></div>})}
                                                 {(!falsifier.is_empty()).then(|| view!{<div class="wf-kv wf-kv-warn"><small>"放弃 / 证伪信号 (Drop)"</small><p>{falsifier}</p></div>})}
                                             </div>
+                                            {has_ledger.then(|| view!{
+                                                <div class="wf-evidence-ledger mt-12">
+                                                    {(!ev_est.is_empty()).then(|| view!{<div><span class="tag ok">"已有证据"</span>" "<span class="small">{ev_est.join("；")}</span></div>})}
+                                                    {(!ev_inf.is_empty()).then(|| view!{<div><span class="tag neutral">"合理推测"</span>" "<span class="small">{ev_inf.join("；")}</span></div>})}
+                                                    {(!ev_unv.is_empty()).then(|| view!{<div><span class="tag amber">"待验证假设"</span>" "<span class="small">{ev_unv.join("；")}</span></div>})}
+                                                </div>
+                                            })}
                                             <div class="wf-status-bar mt-12">
-                                                <span class="small muted">"推进结论："</span>
-                                                {[("draft","草稿"),("testing","最小诊断中"),("kept","保留主线"),("dropped","已证伪/放弃")].into_iter().map(|(code, label)| {
+                                                <span class="small muted">"推进选择："</span>
+                                                {[("draft","草稿"),("testing","最小诊断中"),("kept","选定主线"),("dropped","暂不采纳")].into_iter().map(|(code, label)| {
                                                     let rec_up = rec.clone();
                                                     let active = status_code == code || (status_code.is_empty() && code == "draft");
                                                     view! {

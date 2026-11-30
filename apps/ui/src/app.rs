@@ -315,17 +315,53 @@ impl Ui {
                 Ok(Some(reply)) => {
                     let count = reply["count"].as_u64().unwrap_or(0);
                     let linked = reply["linked_pdfs"].as_u64().unwrap_or(0);
-                    let msg = if linked > 0 {
-                        format!(
+                    let auto_dir = reply["auto_directions_task_id"].as_str().is_some();
+                    let msg = match (linked > 0, auto_dir) {
+                        (true, true) => format!(
+                            "已导入 {count} 篇 Markdown 全文（{linked} 篇已自动关联 PDF），正在后台生成多方向选题与创新性/难度评估，可切到「选题思路」查看"
+                        ),
+                        (false, true) => format!(
+                            "已导入 {count} 篇 Markdown 全文，正在后台生成多方向选题与创新性/难度评估，可切到「选题思路」查看"
+                        ),
+                        (true, false) => format!(
                             "已导入 {count} 篇 Markdown 全文（其中 {linked} 篇已自动关联同目录 PDF），研究助手现可直接读取公式与表格"
-                        )
-                    } else {
-                        format!("已导入 {count} 篇 Markdown 全文，研究助手现可直接读取公式与表格")
+                        ),
+                        (false, false) => {
+                            format!("已导入 {count} 篇 Markdown 全文，研究助手现可直接读取公式与表格")
+                        }
                     };
                     self.notice.set(msg);
                     self.refresh();
                 }
                 Ok(None) => {}
+                Err(error) => self.error.set(error),
+            }
+        });
+    }
+    pub fn propose_directions(self, focus: Option<String>, count: Option<u32>, jump: bool) {
+        let project_id = self.selected.get_untracked();
+        if project_id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::rpc::<CommandReceipt>(Command::ProposeDirections {
+                project_id,
+                document_ids: vec![],
+                focus,
+                count,
+            })
+            .await
+            {
+                Ok(receipt) => {
+                    self.notice.set(format!(
+                        "{}：完成后将在「选题思路」展示多个研究方向及创新性/难度评分",
+                        receipt.message
+                    ));
+                    self.refresh();
+                    if jump {
+                        self.navigate("ideas");
+                    }
+                }
                 Err(error) => self.error.set(error),
             }
         });
@@ -1112,7 +1148,8 @@ fn Tasks() -> impl IntoView {
 fn task_label(task: &ResearchTask) -> &'static str {
     match task.kind.as_str() {
         "chat" => "项目讨论",
-        "parse_paper" => "精确解析论文",
+        "parse_paper" => "OXR 解析论文",
+        "propose_directions" => "生成研究方向与评估",
         "document_review" => "复核解析质量",
         "evidence_extract" => "提取原文证据",
         "paper_acquire" => "获取近邻原文",
@@ -1206,8 +1243,17 @@ fn Papers() -> impl IntoView {
                     <Show when=move||!canonical_docs().is_empty()>
                         <section class="panel">
                             <div class="panel-top">
-                                <h2>"已入库全文（OXR / Markdown）"</h2>
-                                <span class="small muted">"研究助手可直接读取以下全文的公式、表格与章节结论"</span>
+                                <div>
+                                    <h2>"已入库全文（OXR / Markdown）"</h2>
+                                    <span class="small muted">"解析完成后自动分析多个研究方向（含创新性与难度评分），也可随时点击右侧重新生成"</span>
+                                </div>
+                                <div class="button-row">
+                                    <Show when=move||ui.project.get().is_some_and(|p|p.tasks.iter().any(|t|t.kind=="propose_directions"&&matches!(t.status,TaskStatus::Queued|TaskStatus::Dispatching|TaskStatus::Running)))>
+                                        <span class="tag amber">"正在生成研究方向…"</span>
+                                    </Show>
+                                    <button class="button primary" type="button" on:click=move |_| ui.propose_directions(None, Some(4), true)><Icon name="idea"/>"生成研究方向（评创新/难度）"</button>
+                                    <button class="button quiet" type="button" on:click=move |_| ui.navigate("ideas")>"查看选题思路"</button>
+                                </div>
                             </div>
                             <div class="table-wrap"><table><thead><tr><th>"全文标题"</th><th>"来源与结构"</th><th>"操作"</th></tr></thead><tbody>
                                 <For each=canonical_docs key=|r|(r.id.clone(), r.revision) children=move|doc|{

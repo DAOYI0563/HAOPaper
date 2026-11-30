@@ -457,7 +457,45 @@ pub fn render_research_dossier(archive: &ResearchArchive) -> (String, usize) {
             let pilot = str_field(idea, &["minimum_pilot"]);
             let continue_sig = str_field(idea, &["continue_signal"]);
             let falsifier = str_field(idea, &["falsifier"]);
+            let contrib = str_field(idea, &["expected_contribution"]);
+            let assessment = rec.body.get("assessment");
             out.push_str(&format!("### {} [`{status}`]\n\n", rec.title));
+            if let Some(a) = assessment.filter(|v| v.is_object()) {
+                let nov = a["novelty_score"].as_u64();
+                let diff = a["difficulty_score"].as_u64();
+                let tier = str_field(a, &["recommendation_tier"]);
+                let nov_lvl = str_field(a, &["novelty_level"]);
+                let diff_lvl = str_field(a, &["difficulty_level"]);
+                let cycle = str_field(&a["difficulty_breakdown"], &["estimated_cycle"]);
+                let mut summary_bits = Vec::new();
+                if !tier.is_empty() {
+                    summary_bits.push(format!("推荐档位：**{tier}**"));
+                }
+                if let Some(n) = nov {
+                    summary_bits.push(format!("创新性：**{n}/10** ({nov_lvl})"));
+                }
+                if let Some(d) = diff {
+                    summary_bits.push(format!("难度：**{d}/10** ({diff_lvl})"));
+                }
+                if !cycle.is_empty() {
+                    summary_bits.push(format!("预计周期：{cycle}"));
+                }
+                if !summary_bits.is_empty() {
+                    out.push_str(&format!("> {}\n\n", summary_bits.join(" · ")));
+                }
+                let nov_why = str_field(a, &["novelty_rationale"]);
+                if !nov_why.is_empty() {
+                    out.push_str(&format!("- **创新性评估**：{nov_why}\n"));
+                }
+                let risks = str_field(&a["difficulty_breakdown"], &["main_risks"]);
+                if !risks.is_empty() {
+                    out.push_str(&format!("- **主要难度与风险**：{risks}\n"));
+                }
+                let feas = str_field(a, &["feasibility_summary"]);
+                if !feas.is_empty() {
+                    out.push_str(&format!("- **思路合理性**：{feas}\n"));
+                }
+            }
             if !question.is_empty() {
                 out.push_str(&format!("- **研究问题**：{question}\n"));
             }
@@ -466,6 +504,9 @@ pub fn render_research_dossier(archive: &ResearchArchive) -> (String, usize) {
             }
             if !mechanism.is_empty() {
                 out.push_str(&format!("- **核心新机制**：{mechanism}\n"));
+            }
+            if !contrib.is_empty() {
+                out.push_str(&format!("- **可验证贡献**：{contrib}\n"));
             }
             if !baseline.is_empty() {
                 out.push_str(&format!("- **最强可比基线**：{baseline}\n"));
@@ -478,6 +519,20 @@ pub fn render_research_dossier(archive: &ResearchArchive) -> (String, usize) {
             }
             if !falsifier.is_empty() {
                 out.push_str(&format!("- **放弃 / 证伪信号**：{falsifier}\n"));
+            }
+            if let Some(eb) = assessment.and_then(|a| a.get("evidence_basis")) {
+                for (key, label) in [
+                    ("established_evidence", "已有证据"),
+                    ("reasonable_inference", "合理推测"),
+                    ("unverified_assumptions", "待验证假设"),
+                ] {
+                    if let Some(items) = eb.get(key).and_then(Value::as_array) {
+                        let joined: Vec<&str> = items.iter().filter_map(Value::as_str).filter(|s| !s.trim().is_empty()).collect();
+                        if !joined.is_empty() {
+                            out.push_str(&format!("- **【{label}】**：{}\n", joined.join("；")));
+                        }
+                    }
+                }
             }
             out.push('\n');
         }

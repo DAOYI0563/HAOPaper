@@ -662,15 +662,36 @@ impl Engine {
             attempt_id: Some(attempt.id.clone()),
             created_at: now(),
         };
+        let doc_id = record.id.clone();
         self.store.complete_task(
             &task.id,
             &attempt.id,
-            json!({"document_id": record.id, "engine": "oxr", "review_state": "unreviewed"}),
+            json!({"document_id": doc_id, "engine": "oxr", "review_state": "unreviewed"}),
             vec![record],
             vec![],
             None,
             usage.clone(),
         )?;
+        // Automatically propose multiple research directions with novelty & difficulty assessment
+        // once parsing completes (deduplicated per project; skipped silently if no LLM is configured).
+        if task.input.get("auto_propose_directions").and_then(Value::as_bool) != Some(false) {
+            if let Ok(current_settings) = self.store.settings() {
+                if !current_settings.providers.is_empty() {
+                    if let Err(err) = self.store.enqueue_manual_task(
+                        &new_id(),
+                        &task.project_id,
+                        "propose_directions",
+                        json!({
+                            "trigger": "after_oxr_parse",
+                            "triggered_by_document": doc_id,
+                            "count": 4,
+                        }),
+                    ) {
+                        tracing::warn!("OXR 解析后自动排队研究方向评估失败：{err}");
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

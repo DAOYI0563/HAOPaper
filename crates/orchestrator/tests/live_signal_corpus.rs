@@ -1478,3 +1478,154 @@ async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
     engine.stop();
     let _ = worker.await;
 }
+
+/// Live end-to-end test: after importing real parsed Markdown papers (VMD + EMD),
+/// HAOPaper automatically triggers `propose_directions` and evaluates each direction's
+/// novelty (1-10), difficulty (1-10 + 3-axis breakdown), tier, and evidence basis,
+/// then verifies dossier export + integrity audit pass cleanly.
+#[tokio::test]
+#[ignore = "Live post-parse multi-direction proposal with novelty & difficulty evaluation"]
+async fn live_post_parse_propose_directions_with_novelty_and_difficulty() {
+    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let vmd_md = corpus_root.join(r"01_VMD\Markdown\Dragomiretskiy2014_VMD.md");
+    let emd_md = corpus_root.join(r"04_EMD\Markdown\Flandrin2004_EMD_FilterBank.md");
+    assert!(vmd_md.is_file(), "missing VMD md");
+    let mut md_paths = vec![vmd_md.to_string_lossy().into_owned()];
+    if emd_md.is_file() {
+        md_paths.push(emd_md.to_string_lossy().into_owned());
+    }
+
+    let run_stamp: String = now()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(14)
+        .collect();
+    let test_base = PathBuf::from(r"test-runs\directions-e2e");
+    let ws_root = test_base.join(format!("ws-{run_stamp}"));
+    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let cred_dir = seed_base.join("credentials");
+    let seed_settings_path = seed_base.join("seed-settings.json");
+    let reading_assets =
+        PathBuf::from(r"release\HAOPaper_0.1.0_portable\reading-assets");
+
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let store = Arc::new(Store::open(&ws_root).unwrap());
+    let credentials = Arc::new(CredentialStore::new(&cred_dir).unwrap());
+    let engine = Engine::new(store.clone(), credentials).unwrap();
+    engine.set_reading_assets(reading_assets);
+
+    assert!(seed_settings_path.is_file(), "need seeded local LLM settings");
+    let current: Settings =
+        serde_json::from_value(rpc(&engine, Command::ReadSettings).await.unwrap()).unwrap();
+    let mut seeded: Settings =
+        serde_json::from_str(&std::fs::read_to_string(&seed_settings_path).unwrap()).unwrap();
+    seeded.revision = current.revision;
+    rpc(&engine, Command::SaveSettings { settings: seeded })
+        .await
+        .expect("seed settings");
+
+    let worker = tokio::spawn(engine.clone().run());
+
+    let project: Project = serde_json::from_value(
+        rpc(
+            &engine,
+            Command::CreateProject {
+                title: "模态分解研究方向自动评估实测".into(),
+                brief: "基于已解析的 VMD 与 EMD 经典论文，自动提出多个具体研究方向并评估创新性与实现难度".into(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let pid = project.id.clone();
+
+    // Importing Markdown when an LLM is configured should automatically trigger `propose_directions`!
+    let md_res = rpc(
+        &engine,
+        Command::ImportMarkdown {
+            project_id: pid.clone(),
+            paths: md_paths,
+            source_pdf_id: None,
+        },
+    )
+    .await
+    .expect("import markdown");
+    let task_id = md_res["auto_directions_task_id"]
+        .as_str()
+        .expect("auto_directions_task_id must be queued after import")
+        .to_owned();
+    println!("[1/3] Markdown imported ({} docs) -> auto-queued propose_directions task={task_id}", md_res["count"]);
+
+    let done = wait_task_done(&engine, &pid, &task_id, 180).await;
+    assert_eq!(
+        done.status,
+        TaskStatus::Succeeded,
+        "propose_directions failed: {:?}",
+        done.reason
+    );
+
+    let export_snap = store.export_snapshot(&pid).unwrap();
+    let ideas: Vec<&Record> = export_snap
+        .records
+        .iter()
+        .filter(|r| r.kind == "candidate_idea")
+        .collect();
+    println!("[2/3] Generated {} detailed research directions:", ideas.len());
+    assert!(ideas.len() >= 3, "expected at least 3 directions, got {}", ideas.len());
+    for (idx, idea) in ideas.iter().enumerate() {
+        let a = &idea.body["assessment"];
+        let nov = a["novelty_score"].as_u64().unwrap();
+        let diff = a["difficulty_score"].as_u64().unwrap();
+        let bd = &a["difficulty_breakdown"];
+        let t = bd["theory_difficulty"].as_u64().unwrap();
+        let e = bd["engineering_difficulty"].as_u64().unwrap();
+        let c = bd["data_compute_difficulty"].as_u64().unwrap();
+        assert!((1..=10).contains(&nov));
+        assert!((1..=10).contains(&diff));
+        assert!((1..=5).contains(&t) && (1..=5).contains(&e) && (1..=5).contains(&c));
+        assert!(!idea.source_refs.is_empty());
+        println!(
+            "  #{}: [{}] {} | 创新 {}/10({}) | 难度 {}/10({}) [理{}/工{}/算{}] | 周期: {}",
+            idx + 1,
+            a["recommendation_tier"].as_str().unwrap_or(""),
+            idea.title,
+            nov,
+            a["novelty_level"].as_str().unwrap_or(""),
+            diff,
+            a["difficulty_level"].as_str().unwrap_or(""),
+            t,
+            e,
+            c,
+            bd["estimated_cycle"].as_str().unwrap_or(""),
+        );
+    }
+
+    // Verify dossier Markdown export includes innovation/difficulty assessments & integrity passes
+    let dossier = rpc(
+        &engine,
+        Command::WorkflowExport {
+            project_id: pid.clone(),
+            kind: "dossier".into(),
+            write_file: false,
+        },
+    )
+    .await
+    .unwrap();
+    let dossier_md = dossier["content"].as_str().unwrap();
+    assert!(dossier_md.contains("创新性："));
+    assert!(dossier_md.contains("难度："));
+    assert!(dossier_md.contains("【已有证据】"));
+
+    let audit = haopaper_integrity::audit(&export_snap);
+    println!(
+        "[3/3] Dossier rendered ({} chars), IntegrityAudit passed={} critical={}",
+        dossier_md.chars().count(),
+        audit.passed,
+        audit.counts.get("critical").copied().unwrap_or(0)
+    );
+    assert!(audit.passed, "integrity findings: {:?}", audit.findings);
+
+    engine.stop();
+    let _ = worker.await;
+}

@@ -846,15 +846,30 @@ impl Engine {
                     bail!("请选择至少一个 Markdown 文件或目录");
                 }
                 let store = Arc::clone(&self.store);
-                tokio::task::spawn_blocking(move || {
+                let pid = project_id.clone();
+                let mut result = tokio::task::spawn_blocking(move || {
                     parsing::import_markdown_files(
                         &store,
-                        &project_id,
+                        &pid,
                         &paths,
                         source_pdf_id.as_deref(),
                     )
                 })
-                .await?
+                .await??;
+                if let Ok(settings) = self.store.settings() {
+                    if !settings.providers.is_empty() {
+                        if let Ok(receipt) = self.store.enqueue_manual_task(
+                            &new_id(),
+                            &project_id,
+                            "propose_directions",
+                            json!({"trigger": "after_markdown_import", "count": 4}),
+                        ) {
+                            result["auto_directions_task_id"] = receipt["object_id"].clone();
+                            self.notify();
+                        }
+                    }
+                }
+                Ok(result)
             }
             Command::TestOxrService { base_url } => {
                 let settings = self.store.settings()?;
@@ -873,6 +888,36 @@ impl Engine {
                     "env_available": env_available,
                     "health": health,
                 }))
+            }
+            Command::ProposeDirections {
+                project_id,
+                document_ids,
+                focus,
+                count,
+            } => {
+                let settings = self.store.settings()?;
+                if settings.providers.is_empty() {
+                    bail!("请先在「设置 → 模型配置」添加至少一个可用模型，再生成研究方向评估");
+                }
+                let docs = self.store.latest_records(&project_id, "canonical_document")?;
+                let works = self.store.latest_records(&project_id, "prior_work")?;
+                let notes = self.store.latest_records(&project_id, "reading_note")?;
+                if docs.is_empty() && works.is_empty() && notes.is_empty() {
+                    bail!("当前项目还没有已解析全文或文献记录，请先使用 OXR 解析 PDF 或导入 Markdown 全文");
+                }
+                let receipt = self.store.enqueue_manual_task(
+                    id,
+                    &project_id,
+                    "propose_directions",
+                    json!({
+                        "trigger": "manual",
+                        "document_ids": document_ids,
+                        "focus": focus,
+                        "count": count.unwrap_or(4).clamp(3, 6),
+                    }),
+                )?;
+                self.notify();
+                Ok(receipt)
             }
             Command::SaveSettings { settings } => {
                 let proxy = settings.proxy.url();

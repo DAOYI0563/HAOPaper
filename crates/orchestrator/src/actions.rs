@@ -8,7 +8,11 @@ pub(crate) fn task_target_page(stage: Stage, kind: &str) -> &'static str {
     if lower.contains("literature") || lower.contains("paper") || lower.contains("evidence") {
         return "papers";
     }
-    if lower.contains("idea") || lower.contains("debate") || lower.contains("novelty") {
+    if lower.contains("idea")
+        || lower.contains("debate")
+        || lower.contains("novelty")
+        || lower.contains("direction")
+    {
         return "ideas";
     }
     if lower.contains("audit") || lower.contains("export") || lower.contains("report") {

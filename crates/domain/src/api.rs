@@ -304,6 +304,15 @@ pub enum Command {
         #[serde(default)]
         base_url: Option<String>,
     },
+    ProposeDirections {
+        project_id: String,
+        #[serde(default)]
+        document_ids: Vec<String>,
+        #[serde(default)]
+        focus: Option<String>,
+        #[serde(default)]
+        count: Option<u32>,
+    },
     Policies,
     CreatePolicyDraft {
         kind: String,

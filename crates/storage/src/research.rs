@@ -315,6 +315,10 @@ impl Store {
                 let duplicate:Option<String>=tx.query_row("SELECT id FROM tasks WHERE project_id=?1 AND kind='parse_paper' AND json_extract(data,'$.input.artifact_id')=?2 AND status IN ('QUEUED','DISPATCHING','RUNNING','UNKNOWN') LIMIT 1",params![project_id,input["artifact_id"].as_str()],|r|r.get(0)).optional()?;
                 if let Some(id)=duplicate {return Ok(serde_json::to_value(CommandReceipt{request_id:request.into(),state:"queued".into(),message:"此论文已有解析任务，继续使用原任务".into(),object_id:Some(id)})?);}
             }
+            if kind=="propose_directions" {
+                let duplicate:Option<String>=tx.query_row("SELECT id FROM tasks WHERE project_id=?1 AND kind='propose_directions' AND status IN ('QUEUED','DISPATCHING','RUNNING') LIMIT 1",params![project_id],|r|r.get(0)).optional()?;
+                if let Some(id)=duplicate {return Ok(serde_json::to_value(CommandReceipt{request_id:request.into(),state:"queued".into(),message:"研究方向分析正在排队或生成中，继续使用原任务".into(),object_id:Some(id)})?);}
+            }
             let id = new_id();
             let branch_id = input
                 .get("branch_id")
@@ -328,7 +332,12 @@ impl Store {
                     run_id: run.id,
                     branch_id,
                     research_revision: project.revision,
-                    stage: match kind {"parse_paper"=>Stage::PaperIngestion,"literature_search"=>Stage::LiteratureVerification,_=>run.stage},
+                    stage: match kind {
+                        "parse_paper" => Stage::PaperIngestion,
+                        "literature_search" => Stage::LiteratureVerification,
+                        "propose_directions" => Stage::IdeaGeneration,
+                        _ => run.stage,
+                    },
                     kind: kind.into(),
                     status: TaskStatus::Queued,
                     input,
@@ -963,7 +972,7 @@ impl Store {
         let tx = conn.transaction()?;
         let candidates: Vec<ResearchTask> = read_many(
             &tx,
-            "SELECT t.data FROM tasks t JOIN runs r ON r.id=t.run_id JOIN projects p ON p.id=t.project_id WHERE t.status='QUEUED' AND coalesce(json_extract(t.data,'$.input.resume_after'),'')<=?3 AND json_extract(r.data,'$.owner_id')=?2 AND coalesce(json_extract(r.data,'$.handed_off'),0)=0 AND (p.archived=0 OR t.kind='export_project') AND ((t.kind IN ('chat','literature_search','parse_paper','export_project','browser_action','recheck_stage','paper_acquire','idea_evolution') AND coalesce(json_extract(t.data,'$.input.automatic'),0)=0) OR (t.kind IN ('paper_full_text','document_review','evidence_extract') AND t.revision=r.revision AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL)) OR r.status='RUNNING') AND (?1=0 OR t.kind IN ('export_project','browser_action','recheck_stage') OR (t.kind='chat' AND json_extract(t.data,'$.input.content') IN ('当前进度','查看进度','进度','暂停研究','继续研究','取消研究','开始研究'))) AND NOT EXISTS(SELECT 1 FROM task_dependencies d JOIN tasks dep ON dep.id=d.depends_on WHERE d.task_id=t.id AND dep.status!='SUCCEEDED' AND NOT (t.kind='paper_full_text' AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL) AND dep.status IN ('FAILED','CANCELLED','SUPERSEDED'))) ORDER BY CASE WHEN t.kind IN ('chat','export_project') THEN 0 ELSE 1 END,t.created_at LIMIT 1",
+            "SELECT t.data FROM tasks t JOIN runs r ON r.id=t.run_id JOIN projects p ON p.id=t.project_id WHERE t.status='QUEUED' AND coalesce(json_extract(t.data,'$.input.resume_after'),'')<=?3 AND json_extract(r.data,'$.owner_id')=?2 AND coalesce(json_extract(r.data,'$.handed_off'),0)=0 AND (p.archived=0 OR t.kind='export_project') AND ((t.kind IN ('chat','literature_search','parse_paper','propose_directions','export_project','browser_action','recheck_stage','paper_acquire','idea_evolution') AND coalesce(json_extract(t.data,'$.input.automatic'),0)=0) OR (t.kind IN ('paper_full_text','document_review','evidence_extract') AND t.revision=r.revision AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL)) OR r.status='RUNNING') AND (?1=0 OR t.kind IN ('export_project','browser_action','recheck_stage') OR (t.kind='chat' AND json_extract(t.data,'$.input.content') IN ('当前进度','查看进度','进度','暂停研究','继续研究','取消研究','开始研究'))) AND NOT EXISTS(SELECT 1 FROM task_dependencies d JOIN tasks dep ON dep.id=d.depends_on WHERE d.task_id=t.id AND dep.status!='SUCCEEDED' AND NOT (t.kind='paper_full_text' AND (json_extract(t.data,'$.input.retry_token') IS NOT NULL OR json_extract(t.data,'$.input.retry.action') IS NOT NULL) AND dep.status IN ('FAILED','CANCELLED','SUPERSEDED'))) ORDER BY CASE WHEN t.kind IN ('chat','export_project') THEN 0 ELSE 1 END,t.created_at LIMIT 1",
             params![local_only, self.instance_id, now()],
         )?;
         let Some(mut task) = candidates.into_iter().next() else {
@@ -1588,6 +1597,7 @@ fn model_task_kind(kind: &str) -> bool {
     matches!(
         kind,
         "chat"
+            | "propose_directions"
             | "stage"
             | "revision_impact"
             | "document_review"

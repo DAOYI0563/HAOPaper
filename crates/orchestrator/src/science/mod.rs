@@ -1,4 +1,5 @@
 mod acquisition;
+mod directions;
 mod evidence;
 mod finalization;
 mod ideas;
@@ -42,6 +43,7 @@ impl Engine {
             "idea_novelty" => self.review_idea_novelty(task, attempt, usage).await?,
             "idea_debate" => self.debate_idea(task, attempt, usage).await?,
             "idea_evolution" => self.evolve_candidate_pilot(task, attempt, usage).await?,
+            "propose_directions" => self.propose_directions(task, attempt, usage).await?,
             "stage" => match task.stage {
                 Stage::PaperIngestion => self.ingestion_stage(task, attempt, usage).await?,
                 Stage::EvidenceMapping => self.evidence_stage(task, attempt, usage).await?,
