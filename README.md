@@ -9,6 +9,7 @@
 - 浏览器预览（无需后端）：`npm run desk:dev`
 - 构建桌面版：`npm run desktop:build`
 - 便携版输出：`target/release/portable/HAOPaper/haopaper.exe`
+- `desktop:build` 只更新上面的 portable 目录；想让桌面快捷方式跑新版本，就把该目录（**不要**复制 `portable.txt`）里的文件覆盖到 `.workspaces/installed-app`，或直接用快捷方式启动。
 
 HAOPaper 是一个面向单人研究者的本地 AI 科研工作台。它从模糊的研究意图和 PDF 文献出发，自动推进“文献证据 → 问题发现 → 候选选题 → 多模型辩论 → 理论建模 → 远程仿真 → 复核迭代 → 科研资料导出”的闭环。
 
