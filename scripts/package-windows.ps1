@@ -3,9 +3,12 @@
 #   npm run desktop:build      -> 便携目录（<target>\release\portable\HAOPaper）
 #   npm run desktop:installer  -> NSIS 安装包（<target>\release\bundle\nsis\HAOPaper_<version>_x64-setup.exe）
 #   .\scripts\package-windows.ps1 -Mode all -> 同时产出便携目录与 NSIS 安装包
+#   便携目录构建完成后自动安装到 %LOCALAPPDATA%\Programs\HAOPaper 并刷新桌面/开始菜单快捷方式；
+#   设置 CI 环境变量或加 -NoInstall 可跳过安装。
 param(
     [ValidateSet('portable', 'nsis', 'all')]
-    [string]$Mode = 'portable'
+    [string]$Mode = 'portable',
+    [switch]$NoInstall
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName Microsoft.VisualBasic
@@ -44,6 +47,46 @@ function Sync-Dir([string]$SrcDir, [string]$DstDir) {
             }
         }
     }
+}
+
+# 把便携目录安装到 %LOCALAPPDATA%\Programs\HAOPaper（不含 portable.txt），并刷新桌面/开始菜单快捷方式。
+function Install-Portable([string]$PortableDir) {
+    $installDir = Join-Path $env:LOCALAPPDATA 'Programs\HAOPaper'
+    $installExe = Join-Path $installDir 'haopaper.exe'
+    $running = @(Get-Process -Name haopaper -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($installDir + '\', [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($running.Count -gt 0) { throw '请先从托盘退出 HAOPaper 再更新' }
+
+    New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PortableDir 'haopaper.exe') -Destination $installExe -Force
+    foreach ($dir in @('binaries', 'reading-assets', 'browser-extension')) {
+        Sync-Dir (Join-Path $PortableDir $dir) (Join-Path $installDir $dir)
+    }
+    # README.txt 由打包流程手工维护，缺失时不算失败
+    $readme = Join-Path $PortableDir 'README.txt'
+    if (Test-Path -LiteralPath $readme) {
+        Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.txt') -Force
+    }
+    # 安装版不能带 portable.txt，否则会写 portable 的 data/ 而不是系统数据目录
+    $portableMarker = Join-Path $installDir 'portable.txt'
+    if (Test-Path -LiteralPath $portableMarker) {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($portableMarker, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    }
+
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcuts = @(
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) 'HAOPaper.lnk'),
+        (Join-Path ([Environment]::GetFolderPath('Programs')) 'HAOPaper.lnk')
+    )
+    foreach ($lnk in $shortcuts) {
+        $shortcut = $shell.CreateShortcut($lnk)
+        $shortcut.TargetPath = $installExe
+        $shortcut.WorkingDirectory = $installDir
+        $shortcut.IconLocation = "$installExe,0"
+        $shortcut.Save()
+    }
+    $stamp = (Get-Item -LiteralPath $installExe).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+    Write-Host "已安装：$installExe（$stamp）"
 }
 
 Write-Host '== 1/5 Linux JobRunner（musl 静态交叉编译） =='
@@ -106,6 +149,11 @@ if ($Mode -in @('portable', 'all')) {
         if (-not (Test-Path -LiteralPath $path)) { throw "便携目录缺少：$path" }
     }
     Write-Host "完成（便携式）：$portable"
+    if (-not $NoInstall -and -not $env:CI) {
+        Install-Portable $portable
+    } else {
+        Write-Host '跳过安装（-NoInstall 或 CI 环境）'
+    }
 }
 
 if ($Mode -in @('nsis', 'all')) {
