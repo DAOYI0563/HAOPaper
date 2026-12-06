@@ -280,6 +280,30 @@ mod tests {
         (dir, store, project, evidence)
     }
     #[test]
+    fn skip_document_pivot_is_allowed_and_resolvable() {
+        let (_dir, store, project, _evidence) = setup();
+        let decision = store
+            .request_pivot(
+                &new_id(),
+                &project.id,
+                "skip_document",
+                Some("doc-1".into()),
+                "论文解析质量不合格",
+            )
+            .unwrap();
+        let id = decision["id"].as_str().unwrap().to_string();
+        let resolved = store
+            .resolve_pivot(&new_id(), &project.id, &id, true, "确认跳过")
+            .unwrap();
+        assert_eq!(resolved["status"], "approved");
+        assert!(
+            store
+                .approved_pivot(&project.id, "skip_document", Some("doc-1"))
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[test]
     fn reviews_are_exact_append_only_and_invalidate_transitive_novelty() {
         let (_dir, store, project, evidence) = setup();
         let intermediate = Record {

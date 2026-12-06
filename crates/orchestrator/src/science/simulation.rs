@@ -36,9 +36,21 @@ impl Engine {
         ssh.close().await?;
         let theory = self.stage_one(task, "theory_package")?;
         let experiment = self.stage_one(task, "experiment_claim_map")?;
-        let reply:ScienceReply<SimulationPlan>=self.science_json(task,attempt,Some("experiment"),
-            "将主张—实验合同组织成可执行仿真设计。输出 {\"theory_ref\":{id,revision},\"experiment_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"language\":所选语言,\"target_id\":所选目标,\"runtime_profile_id\":所选运行环境,\"parameter_space\":对象,\"seeds\":[非负整数],\"experiments\":[实验合同中的实验 id],\"metrics\":[{\"name\":字符串,\"unit\":字符串,\"definition\":字符串,\"direction\":\"minimize|maximize|none\"}],\"expected_outputs\":[\"result.json\",其他必要输出相对路径],\"dependencies\":[Python 包规格字符串],\"required_toolboxes\":[MATLAB 工具箱名称]}。保留原有指标、强基线及随机性检查，不引入凭据或绝对数据路径。探索所得主张保留后续验证需求。",
-            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"target_id":target.id,"runtime":detected,"resource_status":health}),&BTreeSet::new(),usage).await?;
+        let reply:ScienceReply<SimulationPlan>=self.science_json_checked(task,attempt,Some("experiment"),
+            "将主张—实验合同组织成可执行仿真设计。输出 {\"theory_ref\":{id,revision},\"experiment_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"language\":所选语言,\"target_id\":所选目标,\"runtime_profile_id\":所选运行环境,\"parameter_space\":对象,\"seeds\":[非负整数],\"experiments\":[实验合同中的实验 id],\"metrics\":[{\"name\":简短英文标识符,\"unit\":字符串,\"definition\":字符串,\"direction\":\"minimize|maximize|none\"}],\"expected_outputs\":[\"result.json\",其他必要输出相对路径],\"dependencies\":[Python 包规格字符串],\"required_toolboxes\":[MATLAB 工具箱名称]}。metrics 是论文表格与图件的标量列：name 必须是小写英文标识符（字母、数字、下划线，如 success_rate_omp_m120、m50_omp），definition 写清算法、M、判据与汇总方式；不同算法、关键 M、判据的数值分别成为独立指标，禁止把整段说明或复合诊断当作一个指标名。保留原有指标、强基线及随机性检查，不引入凭据或绝对数据路径。探索所得主张保留后续验证需求。",
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"target_id":target.id,"runtime":detected,"resource_status":health}),&BTreeSet::new(),usage,
+            |plan:&SimulationPlan| {
+                let mut names = BTreeSet::new();
+                for metric in &plan.metrics {
+                    if !is_machine_identifier(&metric.name) {
+                        bail!("仿真指标 name 必须是简短英文标识符（字母、数字、下划线），不能是说明文字：{}", metric.name);
+                    }
+                    if !names.insert(metric.name.clone()) {
+                        bail!("仿真指标 name 重复：{}", metric.name);
+                    }
+                }
+                Ok(())
+            }).await?;
         let plan = reply.value;
         if plan.theory_ref != reference(&theory)
             || plan.experiment_ref != reference(&experiment)
@@ -94,6 +106,27 @@ impl Engine {
         let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
         let experiment = self.store.record(&task.project_id, &plan.experiment_ref)?;
         let design: ExperimentDesign = serde_json::from_value(experiment.body.clone())?;
+        // Legacy or unrepaired designs may carry prose in executable parameters;
+        // generated code cannot parse it, so repair the design before writing code.
+        if let Err(error) = design
+            .experiments
+            .iter()
+            .try_for_each(|experiment| validate_execution_parameters(&experiment.parameters))
+        {
+            let reason = format!(
+                "冻结实验参数不是程序可直接执行的机器可读值，需要回到实验设计修正：{error}"
+            );
+            self.store.revise_route(
+                task,
+                attempt,
+                Stage::ExperimentDesign,
+                &reason,
+                &[reference(&experiment), reference(&plan_record)],
+                &simulation_reuse(true),
+                usage.clone(),
+            )?;
+            return Ok(());
+        }
         if let Some(pilot) = task
             .branch_id
             .as_deref()
@@ -118,18 +151,52 @@ impl Engine {
             }
         }
         let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
+        // A branch never rewrites the shared run reason; surface the user's
+        // recheck reason and the last execution failure to the code generator.
+        let revision_reason = if let Some(branch_id) = task.branch_id.as_deref() {
+            let mut reasons = vec![];
+            for (kind, label) in [
+                ("review_restart", "用户重审理由"),
+                ("failure_report", "上次执行失败"),
+            ] {
+                if let Some(reason) = self
+                    .store
+                    .stage_records_for_branch(
+                        &task.project_id,
+                        kind,
+                        task.research_revision,
+                        Some(branch_id),
+                    )?
+                    .last()
+                    .and_then(|record| record.body["reason"].as_str())
+                {
+                    reasons.push(format!("{label}：{reason}"));
+                }
+            }
+            if reasons.is_empty() {
+                self.store.run(&task.run_id)?.reason
+            } else {
+                Some(reasons.join("；"))
+            }
+        } else {
+            self.store.run(&task.run_id)?.reason
+        };
         let policy = self.policy_prompt("simulation_code")?;
         let prompt = policy
             .as_ref()
             .map(|policy| policy.content.as_str())
             .unwrap_or(include_str!("../../../../resources/prompts/simulation.txt"));
-        let reply:ScienceReply<SimulationCode>=self.science_json(task,attempt,None,prompt,
-            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"simulation_plan":plan,"revision_reason":self.store.run(&task.run_id)?.reason}),&BTreeSet::new(),usage).await?;
+        let reply:ScienceReply<SimulationCode>=self.science_json_checked(task,attempt,None,prompt,
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"simulation_plan":plan,"revision_reason":revision_reason}),&BTreeSet::new(),usage,
+            |code:&SimulationCode| {
+                code.validate()?;
+                if code.language != plan.language {
+                    bail!("生成代码与项目指定语言不一致");
+                }
+                self.validate_model_refs(task, code)?;
+                Ok(())
+            }).await?;
         let mut code = reply.value;
-        code.validate()?;
-        if code.language != plan.language {
-            bail!("生成代码与项目指定语言不一致");
-        }
         let mut refs = self.validate_model_refs(task, &code)?;
         for baseline in &mut code.baseline_implementations {
             baseline.execution_state = "not_run".into();
@@ -596,9 +663,16 @@ impl Engine {
                 baseline: None,
             },
         ];
+        let pilot_shard_cap = task
+            .branch_id
+            .as_deref()
+            .and_then(|id| self.store.branch(&task.project_id, id).ok())
+            .and_then(|branch| branch.pilot)
+            .map(|pilot| pilot.max_experiment_shards as usize);
+        let mut experiment_shards = Vec::new();
         for experiment in &design.experiments {
             for seed in &experiment.seeds {
-                shards.push(SimulationShard {
+                experiment_shards.push(SimulationShard {
                     id: new_id(),
                     seed: *seed,
                     parameters: experiment.parameters.clone(),
@@ -606,7 +680,35 @@ impl Engine {
                     baseline: None,
                 });
             }
+            // Schedule independent baseline shards under identical seeds & parameters
+            // so `analyze_experiments` verifies each baseline under the same execution contract.
+            for baseline in &code.baseline_implementations {
+                let baseline_id = baseline.id.trim();
+                if baseline_id.is_empty() {
+                    continue;
+                }
+                let applies = experiment.baseline_refs.is_empty()
+                    || experiment.baseline_refs.contains(&baseline.paper_ref);
+                if !applies {
+                    continue;
+                }
+                for seed in &experiment.seeds {
+                    if let Some(cap) = pilot_shard_cap {
+                        if experiment_shards.len() >= cap {
+                            break;
+                        }
+                    }
+                    experiment_shards.push(SimulationShard {
+                        id: new_id(),
+                        seed: *seed,
+                        parameters: experiment.parameters.clone(),
+                        experiment_id: experiment.id.clone(),
+                        baseline: Some(baseline_id.to_owned()),
+                    });
+                }
+            }
         }
+        shards.extend(experiment_shards);
         let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
         let theory_data: TheoryPackage = serde_json::from_value(theory.body.clone())?;
         let run = self.store.run(&task.run_id)?;
@@ -663,7 +765,7 @@ impl Engine {
             metrics: plan.metrics,
             cpu: target.cpus_per_job as u32,
             memory_mb: target.memory_mb,
-            gpu_devices: vec![],
+            gpu_devices: target.gpu_devices.clone(),
             expected_outputs: plan.expected_outputs,
             operation_timeout_seconds: 45,
             heartbeat_seconds: 3,
@@ -771,10 +873,24 @@ impl Engine {
         self.store.insert_record(&deterministic)?;
         deterministic_gate.evidence = vec![reference(&deterministic)];
         if !deterministic_gate.passed {
-            bail!(
-                "确定性实验复核未通过，已保存检查记录：{}",
+            // Metric/output contract violations are fixable in code; feed the
+            // exact gate reasons back instead of dead-ending the branch.
+            let reason = format!(
+                "确定性实验复核未通过，需要修复代码与指标输出：{}",
                 deterministic_gate.reason
             );
+            let mut reuse = simulation_reuse(true);
+            reuse.extend(["experiment_claim_map", "simulation_plan"].map(Into::into));
+            self.store.revise_route(
+                task,
+                attempt,
+                Stage::SimulationImplementation,
+                &reason,
+                &[reference(&deterministic)],
+                &reuse,
+                usage.clone(),
+            )?;
+            return Ok(());
         }
         let generator = code.body["generator_model"]
             .as_str()
@@ -824,7 +940,7 @@ impl Engine {
         usage: &mut Usage,
     ) -> Result<()> {
         let review = self.stage_one(task, "simulation_review")?;
-        if review.body["conforms_to_user_scope"] != true {
+        if review.body["conforms_to_user_scope"] != true && !self.scope_declined(task)? {
             let proposal = self.science_record(
                 task,
                 attempt,

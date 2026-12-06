@@ -33,7 +33,76 @@ fn pilot_reference_protocol(record: &Record) -> Option<Value> {
     )
 }
 
+/// Theory-revision feedback for a branch. The main line reads run.reason, but a
+/// branch revision never rewrites the shared run, so its latest review is used.
+fn theory_revision_context(task: &ResearchTask, run_reason: Option<String>, reviews: &[Record]) -> Value {
+    let Some(review) = reviews.last().filter(|_| task.branch_id.is_some()) else {
+        return json!(run_reason);
+    };
+    json!({
+        "review_ref": reference(review),
+        "reviewer_issues": review.body["review"]["issues"],
+        "required_changes": review.body["review"]["revision_instructions"],
+        "scope_reminder": "保持在用户原始研究简报范围内：不得扩展用户明确目标、输出或限制，不能自行放宽用户约束。",
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TheoryGate {
+    Proceed,
+    Revise,
+    /// The revision budget is spent; go to exploratory simulation with the
+    /// reviewed proof status instead of looping or stalling.
+    ProceedAtLimit,
+}
+
+fn theory_gate(review: &TheoryReview, rounds_used: u32, max_rounds: u32) -> TheoryGate {
+    let disproved = review
+        .claim_reviews
+        .iter()
+        .any(|r| matches!(r.proof_status, ProofStatus::Disproved));
+    let needs_revision = review.required_revision
+        || !review.dimension_consistent
+        || !review.notation_consistent
+        || !review.assumptions_consistent
+        || !review.executable
+        || !review.exploratory_ready
+        || disproved;
+    if !needs_revision {
+        TheoryGate::Proceed
+    } else if !disproved && rounds_used >= max_rounds {
+        // A falsified or counterexampled theory is never waved through.
+        TheoryGate::ProceedAtLimit
+    } else {
+        TheoryGate::Revise
+    }
+}
+
 impl Engine {
+    fn theory_rounds_used(&self, task: &ResearchTask) -> Result<u32> {
+        let packages = self.store.latest_records(&task.project_id, "theory_package")?;
+        Ok(packages
+            .iter()
+            .filter(|record| {
+                record.run_id.as_deref() == Some(task.run_id.as_str())
+                    && record.branch_id.as_deref() == task.branch_id.as_deref()
+            })
+            .count()
+            .saturating_sub(1) as u32)
+    }
+
+    fn theory_round_limit(&self, task: &ResearchTask) -> Result<u32> {
+        Ok(if let Some(id) = task.branch_id.as_deref() {
+            self.store
+                .branch(&task.project_id, id)?
+                .pilot
+                .map(|pilot| pilot.max_revision_rounds)
+                .unwrap_or(MAX_THEORY_REVISION_ROUNDS)
+        } else {
+            MAX_THEORY_REVISION_ROUNDS
+        })
+    }
+
     pub(super) async fn theory_stage(
         &self,
         task: &ResearchTask,
@@ -70,8 +139,20 @@ impl Engine {
             .as_ref()
             .map(|policy| policy.content.as_str())
             .unwrap_or(include_str!("../../../../resources/prompts/theory.txt"));
+        let run_reason = self.store.run(&task.run_id)?.reason;
+        let reviews = if task.branch_id.is_some() {
+            self.store.stage_records_for_branch(
+                &task.project_id,
+                "theory_review",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+        } else {
+            vec![]
+        };
+        let revision_reason = theory_revision_context(task, run_reason, &reviews);
         let reply:ScienceReply<TheoryPackage>=self.science_json(task,attempt,None,prompt,
-            json!({"context":self.science_context(task,&["research_context","research_landscape"] )?,"selected":compact_record(&selection),"idea":compact_record(&idea),"revision_reason":self.store.run(&task.run_id)?.reason,"novelty_reviews":self.store.stage_records_for_branch(&task.project_id, "novelty_review", task.research_revision, task.branch_id.as_deref())?.iter().filter(|r|r.body["idea_ref"]==json!(primary)).map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
+            json!({"context":self.science_context(task,&["research_context","research_landscape"] )?,"selected":compact_record(&selection),"idea":compact_record(&idea),"revision_reason":revision_reason,"novelty_reviews":self.store.stage_records_for_branch(&task.project_id, "novelty_review", task.research_revision, task.branch_id.as_deref())?.iter().filter(|r|r.body["idea_ref"]==json!(primary)).map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
         let mut package = reply.value;
         package.validate()?;
         if package.idea_ref != primary {
@@ -158,23 +239,18 @@ impl Engine {
         }
         let review=self.science_record(task,attempt,"theory_review","独立理论复核",json!({"theory_ref":reference(&theory),"review":reply.value,"reviewer_model":reply.identity,"method":"independent_model_and_schema_checks","machine_verified":false}),EvidenceKind::Inference,vec![reference(&theory),reply.trace.clone()])?;
         self.store.insert_record(&review)?;
-        if !reply.value.conforms_to_user_scope {
+        let rounds_used = self.theory_rounds_used(task)?;
+        let max_rounds = self.theory_round_limit(task)?;
+        let gate = theory_gate(&reply.value, rounds_used, max_rounds);
+        let scope_declined = self.scope_declined(task)?;
+        let scope_conflict = !reply.value.conforms_to_user_scope && !scope_declined;
+        let at_limit = rounds_used >= max_rounds && gate != TheoryGate::Revise;
+        if scope_conflict && !at_limit {
             let proposal=self.science_record(task,attempt,"scope_change_proposal","理论修订涉及用户边界",json!({"original_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"proposed_changes":reply.value.revision_instructions,"reason":reply.value.issues,"restart_stage":Stage::TheoryFormulation,"state":"awaiting_user_decision"}),EvidenceKind::Inference,vec![reference(&review)])?;
             self.store.insert_record(&proposal)?;
             bail!("理论修订需要改变用户明确目标或限制，已保存变更建议，等待用户决定");
         }
-        let needs_revision = reply.value.required_revision
-            || !reply.value.dimension_consistent
-            || !reply.value.notation_consistent
-            || !reply.value.assumptions_consistent
-            || !reply.value.executable
-            || !reply.value.exploratory_ready
-            || reply
-                .value
-                .claim_reviews
-                .iter()
-                .any(|r| matches!(r.proof_status, ProofStatus::Disproved));
-        if needs_revision {
+        if gate == TheoryGate::Revise {
             let reuse = BTreeSet::from(
                 [
                     "research_context",
@@ -245,14 +321,75 @@ impl Engine {
         updated.body["machine_verified"] = json!(false);
         updated.source_refs = vec![reference(&theory), reference(&review)];
         updated.source_refs.extend(files.values().cloned());
-        let gate = vec![reference(&updated), reference(&review)];
+        let pending = verified
+            .claims
+            .iter()
+            .filter(|claim| {
+                matches!(
+                    claim.proof_status,
+                    ProofStatus::ProofPending | ProofStatus::PartiallyProved
+                )
+            })
+            .map(|claim| {
+                json!({"claim_id":claim.id,"proof_status":claim.proof_status,"proof_obligations":claim.proof_obligations})
+            })
+            .collect::<Vec<_>>();
+        let override_gate = gate == TheoryGate::ProceedAtLimit
+            || (at_limit && scope_conflict);
+        let proof_summary = if !pending.is_empty() {
+            "理论：部分证明（仿真检验中）"
+        } else if override_gate {
+            "理论：审查仍有未决事项（仿真检验中）"
+        } else {
+            ""
+        };
+        let disclosure = (!proof_summary.is_empty()).then(|| {
+            json!({
+                "theory_ref": reference(&updated),
+                "review_ref": reference(&review),
+                "decision": if override_gate {"passed_to_simulation_after_revision_limit"} else {"passed_to_simulation_with_pending_proof"},
+                "revision_rounds": rounds_used,
+                "max_revision_rounds": max_rounds,
+                "summary": proof_summary,
+                "claims": pending,
+                "review_issues": reply.value.issues,
+                "scope_conflict": scope_conflict,
+                "machine_verified": false,
+                "note": format!("理论经 {rounds_used} 轮修订后仍有未闭合证明，按有界理论门转入探索性仿真检验；仿真结果不能升级证明状态，这不是数学证明。"),
+            })
+        });
+        if let Some(disclosure) = &disclosure {
+            updated.body["proof_disclosure"] = disclosure.clone();
+        }
+        let mut records = vec![updated];
+        let mut gate_refs = vec![reference(&records[0]), reference(&review)];
+        let mut stage_summary =
+            "模型可执行且基本一致性经独立审查，证明状态与探索性仿真准入分别记录".to_string();
+        if let Some(disclosure) = disclosure {
+            let record = self.science_record(
+                task,
+                attempt,
+                "theory_proof_disclosure",
+                "理论证明状态披露",
+                disclosure,
+                EvidenceKind::Inference,
+                vec![reference(&theory), reference(&review)],
+            )?;
+            gate_refs.push(reference(&record));
+            records.push(record);
+            stage_summary = if override_gate {
+                format!("理论修订达到 {max_rounds} 轮上限，保留复核的证明状态，转入探索性仿真设计并披露未完成证明")
+            } else {
+                "独立审查认可探索性仿真，未闭合证明已明确披露".into()
+            };
+        }
         self.finish_science_stage(
             task,
             attempt,
-            vec![updated],
+            records,
             Stage::ExperimentDesign,
-            "模型可执行且基本一致性经独立审查，证明状态与探索性仿真准入分别记录",
-            gate,
+            &stage_summary,
+            gate_refs,
             &reply.identity,
             usage,
         )
@@ -310,7 +447,7 @@ impl Engine {
             None
         };
         let reply:ScienceReply<ExperimentDesign>=self.science_json_checked(task,attempt,Some("experiment"),
-            "为每个重要理论主张设计实验。区分 exploration 与 validation；未完成证明保留义务，数值吻合不升级证明。候选试验必须使用 exploration，且各实验的种子数之和不能超过给定分片上限；优先设计能区分核心机制的低成本实验。若提供父分支探索合同，应在科学上可比时沿用实验 ID、指标定义、条件、参数与种子；无法匹配时明确说明，不能声称公平对照。明确支持、反驳、不可判定情形、公平对比、随机种子、Monte Carlo、参数扫描、消融、敏感性、边界和压力测试。关键 baseline 未复现时保留对比位置和待验证主张。输出 {\"theory_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"experiments\":[{\"id\":字符串,\"claim_ids\":[字符串],\"name\":字符串,\"purpose\":\"exploration|validation\",\"metric\":字符串,\"unit\":字符串,\"parameters\":对象,\"seeds\":[非负整数],\"baseline_refs\":[{id,revision}],\"support_condition\":字符串,\"falsifier\":字符串,\"inconclusive_condition\":字符串,\"tests\":[字符串]}],\"comparison_conditions\":[字符串],\"missing_baselines\":[字符串],\"unresolved_proofs\":[字符串]}。",
+            "为每个重要理论主张设计实验。区分 exploration 与 validation；未完成证明保留义务，数值吻合不升级证明。候选试验必须使用 exploration，且各实验的种子数之和不能超过给定分片上限；优先设计能区分核心机制的低成本实验。若提供父分支探索合同，应在科学上可比时沿用实验 ID、指标定义、条件、参数与种子；无法匹配时明确说明，不能声称公平对照。明确支持、反驳、不可判定情形、公平对比、随机种子、Monte Carlo、参数扫描、消融、敏感性、边界和压力测试。关键 baseline 未复现时保留对比位置和待验证主张。parameters 是直接传给仿真程序执行的配置，只允许数字、布尔值、无空格的英文标识符及其数组/嵌套对象；容差、步长、迭代上限等数值参数必须写成 JSON 数字（如 1e-6），不得写“相邻迭代相对变化 < 1e-6”这类说明文字或公式；文字说明放进 tests、comparison_conditions 或 support_condition。输出 {\"theory_ref\":{id,revision},\"purpose\":\"exploration|validation\",\"experiments\":[{\"id\":字符串,\"claim_ids\":[字符串],\"name\":字符串,\"purpose\":\"exploration|validation\",\"metric\":字符串,\"unit\":字符串,\"parameters\":对象,\"seeds\":[非负整数],\"baseline_refs\":[{id,revision}],\"support_condition\":字符串,\"falsifier\":字符串,\"inconclusive_condition\":字符串,\"tests\":[字符串]}],\"comparison_conditions\":[字符串],\"missing_baselines\":[字符串],\"unresolved_proofs\":[字符串]}。",
             json!({"context":self.science_context(task,&["research_context"] )?,"theory":compact_record(&theory),"available_compute_targets":self.store.settings()?.compute_targets,"candidate_pilot":pilot,"parent_exploration_protocol":parent_protocol.as_ref().map(|(_,value)|value)}),&BTreeSet::new(),usage,|design:&ExperimentDesign| {
                 if design.theory_ref != reference(&theory) { bail!("实验设计绑定了错误的理论版本"); }
                 design.validate(&package)?;
@@ -531,5 +668,104 @@ mod candidate_pilot_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod theory_gate_tests {
+    use super::*;
+
+    fn review(required_revision: bool, status: ProofStatus) -> TheoryReview {
+        TheoryReview {
+            conforms_to_user_scope: true,
+            dimension_consistent: true,
+            notation_consistent: true,
+            assumptions_consistent: true,
+            executable: true,
+            exploratory_ready: true,
+            claim_reviews: vec![ClaimReview {
+                claim_id: "c1".into(),
+                proof_status: status,
+                explanation: "reviewed".into(),
+                missing_steps: if matches!(
+                    status,
+                    ProofStatus::ProofPending | ProofStatus::PartiallyProved
+                ) {
+                    vec!["missing step".into()]
+                } else {
+                    vec![]
+                },
+            }],
+            issues: vec![],
+            required_revision,
+            revision_instructions: vec![],
+        }
+    }
+
+    fn task(branch: Option<&str>) -> ResearchTask {
+        ResearchTask {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: new_id(),
+            branch_id: branch.map(str::to_owned),
+            research_revision: 1,
+            stage: Stage::TheoryVerification,
+            kind: "stage".into(),
+            status: TaskStatus::Running,
+            input: json!({}),
+            dependencies: vec![],
+            created_at: now(),
+            updated_at: now(),
+            reason: None,
+            attempt_id: None,
+        }
+    }
+
+    #[test]
+    fn gate_proceeds_after_the_limit_and_never_on_disproof() {
+        let pending = review(true, ProofStatus::ProofPending);
+        assert_eq!(theory_gate(&pending, 2, 3), TheoryGate::Revise);
+        assert_eq!(theory_gate(&pending, 3, 3), TheoryGate::ProceedAtLimit);
+        // A falsified theory is never passed through on the round budget.
+        let disproof = review(true, ProofStatus::Disproved);
+        assert_eq!(theory_gate(&disproof, 3, 3), TheoryGate::Revise);
+        // A clean review proceeds without spending the override.
+        assert_eq!(
+            theory_gate(&review(false, ProofStatus::PartiallyProved), 0, 3),
+            TheoryGate::Proceed
+        );
+    }
+
+    #[test]
+    fn branch_revision_context_carries_latest_review_and_scope_reminder() {
+        let review = Record {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: None,
+            branch_id: Some(new_id()),
+            revision: 1,
+            research_revision: 1,
+            kind: "theory_review".into(),
+            title: "review".into(),
+            body: json!({"review":{"issues":["notation unclear"],"revision_instructions":["unify symbols"]}}),
+            evidence_kind: EvidenceKind::Inference,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        let context = theory_revision_context(
+            &task(Some("branch")),
+            Some("main run reason".into()),
+            std::slice::from_ref(&review),
+        );
+        assert_eq!(context["review_ref"], json!(reference(&review)));
+        assert_eq!(context["reviewer_issues"][0], "notation unclear");
+        assert_eq!(context["required_changes"][0], "unify symbols");
+        assert!(context["scope_reminder"]
+            .as_str()
+            .is_some_and(|value| value.contains("用户原始研究简报")));
+        let main = theory_revision_context(&task(None), Some("main run reason".into()), &[review]);
+        assert_eq!(main, json!("main run reason"));
     }
 }

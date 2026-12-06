@@ -73,10 +73,10 @@ Assert-LastExit '浏览器扩展资源打包'
 
 Set-Location "$root\apps\desktop"
 if ($Mode -eq 'portable') {
-    Write-Host '== 4/5 Tauri 便携构建（--no-bundle，自动执行 npm run ui:build） =='
+    Write-Host '== 4/5 Tauri 便携构建（--no-bundle，自动执行 npm run desk:build） =='
     & "$root\node_modules\.bin\tauri.cmd" build --no-bundle
 } else {
-    Write-Host '== 4/5 Tauri NSIS 安装包构建（自动执行 npm run ui:build） =='
+    Write-Host '== 4/5 Tauri NSIS 安装包构建（自动执行 npm run desk:build） =='
     & "$root\node_modules\.bin\tauri.cmd" build --bundles nsis
 }
 if ($LASTEXITCODE -ne 0) {

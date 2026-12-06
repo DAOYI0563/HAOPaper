@@ -468,6 +468,64 @@ fn check_theory(
             );
         }
     }
+    // An incomplete proof may pass into exploratory simulation, but never
+    // silently: the exported theory must disclose its reviewed status.
+    let mut latest: BTreeMap<Option<String>, &Record> = BTreeMap::new();
+    for record in records.values() {
+        if record.kind != "theory_package"
+            || record.applicability != haopaper_domain::Applicability::Current
+        {
+            continue;
+        }
+        if latest
+            .get(&record.branch_id)
+            .is_none_or(|current| current.created_at <= record.created_at)
+        {
+            latest.insert(record.branch_id.clone(), record);
+        }
+    }
+    for (branch, record) in latest {
+        let Ok(package) = serde_json::from_value::<TheoryPackage>(record.body.clone()) else {
+            continue;
+        };
+        let pending = package.claims.iter().any(|claim| {
+            matches!(
+                claim.proof_status,
+                ProofStatus::ProofPending | ProofStatus::PartiallyProved
+            )
+        });
+        if !pending || record.body["review_state"] != "reviewed" {
+            continue;
+        }
+        let progressed = records.values().any(|candidate| {
+            candidate.branch_id == branch
+                && candidate.created_at >= record.created_at
+                && matches!(
+                    candidate.kind.as_str(),
+                    "experiment_claim_map"
+                        | "simulation_plan"
+                        | "simulation_code"
+                        | "simulation_result"
+                )
+        });
+        if progressed
+            && record.body["proof_disclosure"]["summary"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
+            push(
+                report,
+                "theory_proof_disclosure",
+                Severity::Critical,
+                format!(
+                    "理论包 {} 存在未闭合证明且已进入实验或仿真，但没有明确披露",
+                    record.id
+                ),
+                vec![reference(record)],
+                "在理论包中写明“理论：部分证明（仿真检验中）”，并保留每条主张的证明状态与待证明义务",
+            );
+        }
+    }
 }
 
 fn check_simulations(
@@ -1103,7 +1161,13 @@ mod tests {
 
     #[test]
     fn reviewed_theory_and_successful_receipts_pass() {
-        let theory = record_id("theory-1", "theory_package", theory_body());
+        let mut body = theory_body();
+        body["proof_disclosure"] = json!({
+            "summary": "理论：部分证明（仿真检验中）",
+            "decision": "passed_to_simulation_with_pending_proof",
+            "revision_rounds": 0
+        });
+        let theory = record_id("theory-1", "theory_package", body);
         let mut review = record_id("review-1", "theory_review", json!({}));
         review.source_refs = vec![ObjectRef {
             id: "theory-1".into(),
@@ -1276,6 +1340,42 @@ mod tests {
         assert!(!report.passed);
         assert!(report.findings.iter().any(|f| f.check == "theory_proof"));
         assert!(report.findings.iter().any(|f| f.check == "theory_review"));
+    }
+
+    #[test]
+    fn incomplete_proof_in_simulation_requires_explicit_disclosure() {
+        let review = record_id("review-1", "theory_review", json!({}));
+        let experiment = record("experiment_claim_map", json!({}));
+        let report = audit(&archive(
+            vec![
+                record("theory_package", theory_body()),
+                review.clone(),
+                experiment.clone(),
+            ],
+            vec![],
+        ));
+        let findings = report
+            .findings
+            .iter()
+            .filter(|f| f.check == "theory_proof_disclosure")
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1, "{:?}", report.findings);
+        assert_eq!(findings[0].severity, Severity::Critical);
+
+        let mut disclosed = theory_body();
+        disclosed["proof_disclosure"] = json!({
+            "summary": "理论：部分证明（仿真检验中）",
+            "decision": "passed_to_simulation_after_revision_limit",
+            "revision_rounds": 3
+        });
+        let report = audit(&archive(
+            vec![record("theory_package", disclosed), review, experiment],
+            vec![],
+        ));
+        assert!(!report
+            .findings
+            .iter()
+            .any(|f| f.check == "theory_proof_disclosure"));
     }
 
     #[test]

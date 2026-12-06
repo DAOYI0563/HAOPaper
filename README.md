@@ -1,5 +1,15 @@
 # HAOPaper
 
+## HAOPaper 3 · 研究台
+
+研究台把整个科研流程收进一屏：填想法、拖入文献，点“开始研究”，然后在时间线里等它推进——只有需要你决定时才停下。
+
+五个阶段：读文献 → 找方向 → 推理论 → 跑仿真 → 打包成果。
+
+- 浏览器预览（无需后端）：`npm run desk:dev`
+- 构建桌面版：`npm run desktop:build`
+- 便携版输出：`target/release/portable/HAOPaper/haopaper.exe`
+
 HAOPaper 是一个面向单人研究者的本地 AI 科研工作台。它从模糊的研究意图和 PDF 文献出发，自动推进“文献证据 → 问题发现 → 候选选题 → 多模型辩论 → 理论建模 → 远程仿真 → 复核迭代 → 科研资料导出”的闭环。
 
 论文写作仍由研究者完成；HAOPaper 只负责论文正式撰写之前的科研工作。
@@ -8,7 +18,7 @@ HAOPaper 是一个面向单人研究者的本地 AI 科研工作台。它从模�
 
 首个交付版本对应方案中的 Phase 0–7A：
 
-- Windows x64 当前用户安装版，Rust + Tauri 2 + Leptos 0.8 + SQLite。
+- Windows x64 当前用户安装版，Rust + Tauri 2 + React 19 + SQLite。
 - PDF 导入、MinerU 解析、证据定位与质量复核。
 - 内置轻量批注阅读器（页码跳转、划选高亮、文字批注）与划词翻译（BYOK），批注进入证据链。
 - BibTeX 导入导出、论文标签/收藏/已读。
@@ -39,24 +49,23 @@ Phase 8–12 的硬件知识库、仪器接入和无人值守实验尚未纳入�
 | `crates/browser-host` | 浏览器 Native Messaging Host |
 | `crates/job-runner` | Linux 端独立作业启动器 |
 | `apps/desktop` | Tauri 桌面壳、托盘、单实例与原生命令 |
-| `apps/ui` | Leptos CSR + Tailwind 界面（含轻量批注阅读器） |
+| `apps/desk` | 研究台界面（React 19 + TypeScript + Vite） |
 | `browser-extension` | Edge / Chrome / Firefox 网页连接扩展 |
 
-完整产品与验收规格见 [总纲.md](总纲.md)，界面示例见 [界面预览.html](界面预览.html)。Agentero 能力吸收方案与决策见 [docs/integration-agentero.md](docs/integration-agentero.md) 与 [docs/adr/0001-agentero-integration.md](docs/adr/0001-agentero-integration.md)。
+完整产品与验收规格见 [总纲.md](总纲.md)。Agentero 能力吸收方案与决策见 [docs/integration-agentero.md](docs/integration-agentero.md) 与 [docs/adr/0001-agentero-integration.md](docs/adr/0001-agentero-integration.md)。
 
 ## 开发环境
 
 - Rust 1.95（由 `rust-toolchain.toml` 固定）
 - Node.js 20+ 与 npm
 - Windows 10 22H2 / Windows 11 x64 用于运行桌面版；构建与打包全部在 Windows 原生完成
-- 可选：Trunk（Windows 版安装到 `.tools/trunk.exe`；`scripts/install-trunk.sh` 仅供 Linux 环境）
 - 可选：`x86_64-unknown-linux-musl` 目标（`rustup target add x86_64-unknown-linux-musl`）用于打包 Linux JobRunner；未安装时打包脚本复用 `apps/desktop/binaries/` 既有产物
 
-安装前端依赖并构建界面资源：
+安装前端依赖并构建研究台界面：
 
 ```bash
 npm ci
-npm run ui:build
+npm run desk:build
 ```
 
 运行原生测试：

@@ -15,6 +15,29 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Hard caps that bound a single run's record and model-call volume. The
+/// one-button desk flow must finish in well under two hours, so every stage
+/// that fans out (queries × sources × results, ideas × queries, revision
+/// impact over every prior record) is bounded here.
+pub(super) const MAX_VERIFIED_IDEAS: usize = 6;
+pub(super) const MAX_QUERIES_PER_IDEA: usize = 4;
+pub(super) const SEARCH_RESULTS_PER_QUERY: u32 = 5;
+pub(super) const MAX_PRIOR_WORK_PER_REVISION: usize = 150;
+pub(super) const MAX_IMPACT_RECORDS_PER_CALL: usize = 60;
+pub(super) const MAX_EVIDENCE_CLAIMS_PER_DOC: usize = 40;
+pub(super) const MAX_EVIDENCE_CLAIMS_PER_REVISION: usize = 400;
+/// Theory revision rounds are bounded. After this many revisions the theory is
+/// passed to exploratory simulation with its reviewed, incomplete proof status.
+pub(super) const MAX_THEORY_REVISION_ROUNDS: u32 = 3;
+
+/// Remaining evidence-claim budget for one extraction child: the smaller of the
+/// per-document and per-revision headrooms.
+fn evidence_claim_budget(existing_total: usize, existing_for_doc: usize) -> usize {
+    MAX_EVIDENCE_CLAIMS_PER_REVISION
+        .saturating_sub(existing_total)
+        .min(MAX_EVIDENCE_CLAIMS_PER_DOC.saturating_sub(existing_for_doc))
+}
+
 pub(super) struct ScienceReply<T> {
     value: T,
     identity: String,
@@ -22,6 +45,22 @@ pub(super) struct ScienceReply<T> {
 }
 
 impl Engine {
+    /// True when the user already declined a scope change in this revision, so
+    /// the stage must continue under the original brief instead of re-raising
+    /// the same proposal.
+    fn scope_declined(&self, task: &ResearchTask) -> Result<bool> {
+        Ok(self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "scope_change_decision",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .iter()
+            .any(|record| record.body["decision"] == "rejected"))
+    }
+
     pub(crate) async fn perform_science(
         &self,
         task: &ResearchTask,
@@ -372,6 +411,13 @@ impl Engine {
     ) -> Result<Record> {
         self.store
             .validate_branch_refs(&task.project_id, task.branch_id.as_deref(), &refs)?;
+        let created_at = now();
+        let mut body = serde_json::to_value(body)?;
+        if kind == "candidate_idea" {
+            // Revision copies re-stamp created_at, so keep the first creation
+            // time that verification scope ranks carried candidates by.
+            body["first_created_at"] = json!(created_at.clone());
+        }
         Ok(Record {
             id: new_id(),
             project_id: task.project_id.clone(),
@@ -381,12 +427,12 @@ impl Engine {
             research_revision: task.research_revision,
             kind: kind.into(),
             title: title.into(),
-            body: serde_json::to_value(body)?,
+            body,
             evidence_kind,
             applicability: Applicability::Current,
             source_refs: refs,
             attempt_id: Some(attempt.id.clone()),
-            created_at: now(),
+            created_at,
         })
     }
 
@@ -579,6 +625,7 @@ fn compact_record(record: &Record) -> Value {
     };
     if let Some(fields) = body.as_object_mut() {
         fields.remove("reuse_basis");
+        fields.remove("first_created_at");
     }
     if record.kind == "prior_work" {
         if let Some(reading) = body.get_mut("full_text").and_then(Value::as_object_mut) {
@@ -753,7 +800,10 @@ fn decode_refs_at(
         }
     }
     if let Ok(reference) = serde_json::from_value::<ObjectRef>(value.clone()) {
-        if value.as_object().is_some_and(|v| v.len() == 2) {
+        // Reference slots accept extra model-added annotations (title/note) and
+        // are normalized to the exact inherited object; arbitrary data objects
+        // still need the strict two-field shape.
+        if reference_field || value.as_object().is_some_and(|v| v.len() == 2) {
             let original = aliases
                 .get(&reference.id)
                 .or_else(|| aliases.values().find(|r| **r == reference))
@@ -892,6 +942,27 @@ pub fn scientific_json(text: &str) -> Result<(Value, bool)> {
 mod tests {
     use super::*;
     #[test]
+    fn evidence_claim_budget_respects_doc_and_revision_caps() {
+        // Fresh: bounded by the per-document cap.
+        assert_eq!(evidence_claim_budget(0, 0), MAX_EVIDENCE_CLAIMS_PER_DOC);
+        // Document headroom smaller than revision headroom.
+        assert_eq!(
+            evidence_claim_budget(0, MAX_EVIDENCE_CLAIMS_PER_DOC - 5),
+            5
+        );
+        // Revision headroom smaller than document headroom.
+        assert_eq!(
+            evidence_claim_budget(MAX_EVIDENCE_CLAIMS_PER_REVISION - 3, 0),
+            3
+        );
+        // Either cap exhausted yields no budget.
+        assert_eq!(evidence_claim_budget(0, MAX_EVIDENCE_CLAIMS_PER_DOC), 0);
+        assert_eq!(
+            evidence_claim_budget(MAX_EVIDENCE_CLAIMS_PER_REVISION, 0),
+            0
+        );
+    }
+    #[test]
     fn fixes_only_invalid_latex_escapes() {
         let (v, fixed) = scientific_json(r#"{"text":"$\epsilon + \\theta$"}"#).unwrap();
         assert!(fixed);
@@ -936,6 +1007,23 @@ mod tests {
         assert_eq!(input, original);
         assert!(decode_refs(&mut json!({"id":"R2","revision":3}), &aliases).is_err());
         assert!(decode_refs(&mut json!({"id":"R1","revision":2}), &aliases).is_err());
+    }
+    #[test]
+    fn annotated_reference_slots_are_normalized_to_the_inherited_object() {
+        let reference = ObjectRef {
+            id: new_id(),
+            revision: 2,
+        };
+        let aliases = BTreeMap::from([("SRC7".into(), reference.clone())]);
+        let mut value = json!({"paper_ref":{"id":"SRC7","revision":2,"title":null,"note":"model annotation"}});
+        decode_refs(&mut value, &aliases).unwrap();
+        assert_eq!(
+            value["paper_ref"],
+            json!({"id":reference.id,"revision":reference.revision})
+        );
+        let mut invented =
+            json!({"paper_ref":{"id":"SRC8","revision":2,"note":"x"}});
+        assert!(decode_refs(&mut invented, &aliases).is_err());
     }
     #[test]
     fn shorthand_reference_slots_keep_versions_and_do_not_retype_prose() {

@@ -20,7 +20,7 @@ fn run() -> Result<()> {
     let command = args.get(1).context("需要操作命令")?;
     if command == "version" {
         println!(
-            "{{\"contract_version\":{},\"runner_protocol\":2,\"version\":\"{}\"}}",
+            "{{\"contract_version\":{},\"runner_protocol\":3,\"version\":\"{}\"}}",
             CONTRACT_VERSION,
             env!("CARGO_PKG_VERSION")
         );
@@ -273,6 +273,64 @@ fn initial_receipt(
     })
 }
 
+/// The unit-test entrypoint has a plain exit-code contract and does not read
+/// `--config`; the config path is still exported through HAOPAPER_CONFIG.
+/// Only simulation shards receive the config argument.
+fn python_script_args(
+    shard: &SimulationShard,
+    entry: &Path,
+    config: &Path,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec![entry.as_os_str().to_os_string()];
+    if shard.experiment_id != "unit_tests" {
+        args.push("--config".into());
+        args.push(config.as_os_str().to_os_string());
+    }
+    args
+}
+
+/// A failed shard must carry enough stderr for the code-revision loop to fix
+/// the actual defect; the tail is bounded so receipts stay small.
+fn failure_error(job_dir: &Path, code: Option<i32>) -> String {
+    const LIMIT: usize = 1600;
+    let mut text = fs::read_to_string(job_dir.join("stderr.log")).unwrap_or_default();
+    if text.len() > LIMIT {
+        let mut cut = text.len() - LIMIT;
+        while cut < text.len() && !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text = text[cut..].to_string();
+    }
+    let text = text.trim();
+    let code = code
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "未知".into());
+    if text.is_empty() {
+        format!("退出码 {code}")
+    } else {
+        format!("退出码 {code}：{text}")
+    }
+}
+
+fn validate_result_outputs(
+    output: &Path,
+    manifest: &SimulationManifest,
+    shard: &SimulationShard,
+    result: &ShardResult,
+) -> Result<()> {
+    for path in &result.files {
+        checked_file(output, path).map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+    }
+    // Smoke is a minimal self-check: it must report the frozen metric
+    // structure, but not the full formal output set (figures/tables).
+    if shard.experiment_id != "smoke" {
+        for path in &manifest.expected_outputs {
+            checked_file(output, path).map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn supervise(
     manifest_dir: &Path,
     job_dir: &Path,
@@ -307,7 +365,9 @@ fn supervise(
         .env("OPENBLAS_NUM_THREADS", m.cpu.to_string())
         .env("CUDA_VISIBLE_DEVICES", m.gpu_devices.join(","));
     if m.language == "python" {
-        child.arg(entry).arg("--config").arg(&config_path);
+        for arg in python_script_args(s, &entry, &config_path) {
+            child.arg(arg);
+        }
     } else {
         let script = format!("run('{}')", entry.to_string_lossy().replace('\'', "''"));
         child.arg("-batch").arg(script);
@@ -367,13 +427,14 @@ fn supervise(
     } else {
         JobStatus::Failed
     };
+    if receipt.state == JobStatus::Failed {
+        receipt.error = Some(failure_error(&job_dir, status.code()));
+    }
     if receipt.state == JobStatus::Succeeded && s.experiment_id != "unit_tests" {
         let validation = (|| -> Result<()> {
             let result: ShardResult = read_json(&output.join("result.json"))?;
             result.validate(m, s)?;
-            for path in result.files.iter().chain(&m.expected_outputs) {
-                checked_file(&output, path)?;
-            }
+            validate_result_outputs(&output, m, s, &result)?;
             Ok(())
         })();
         if let Err(error) = validation {
@@ -614,4 +675,108 @@ fn kill_owned_group_force(child: &mut std::process::Child) -> Result<()> {
 fn kill_owned_group_force(child: &mut std::process::Child) -> Result<()> {
     child.kill()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shard(experiment_id: &str) -> SimulationShard {
+        SimulationShard {
+            id: new_id(),
+            seed: 42,
+            parameters: serde_json::json!({}),
+            experiment_id: experiment_id.into(),
+            baseline: None,
+        }
+    }
+
+    #[test]
+    fn unit_tests_do_not_receive_the_simulation_config_argument() {
+        let entry = Path::new("tests/test_core.py");
+        let config = Path::new("/tmp/config.json");
+        assert_eq!(
+            python_script_args(&shard("unit_tests"), entry, config),
+            vec![std::ffi::OsString::from("tests/test_core.py")]
+        );
+        assert_eq!(
+            python_script_args(&shard("e1"), entry, config),
+            vec![
+                std::ffi::OsString::from("tests/test_core.py"),
+                std::ffi::OsString::from("--config"),
+                std::ffi::OsString::from("/tmp/config.json"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_shard_carries_its_stderr_tail() {
+        let directory = std::env::temp_dir().join(format!("haopaper-runner-{}", new_id()));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("stderr.log"),
+            "Traceback\nModuleNotFoundError: No module named 'haopaper_sim'\n",
+        )
+        .unwrap();
+        let error = failure_error(&directory, Some(1));
+        assert!(error.contains("退出码 1"), "{error}");
+        assert!(error.contains("ModuleNotFoundError"), "{error}");
+        fs::write(directory.join("stderr.log"), "").unwrap();
+        assert_eq!(failure_error(&directory, Some(2)), "退出码 2");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    fn output_fixture() -> (SimulationManifest, ShardResult) {
+        let manifest: SimulationManifest = serde_json::from_value(serde_json::json!({
+            "contract_version":1,"id":"00000000-0000-4000-8000-000000000001",
+            "project_id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000003",
+            "attempt_id":"00000000-0000-4000-8000-000000000004","research_revision":1,
+            "theory_ref":{"id":"t","revision":1},"experiment_ref":{"id":"e","revision":1},"code_ref":{"id":"c","revision":1},
+            "git_commit":null,"purpose":"exploration","proof_obligation_refs":[],"language":"python",
+            "target_id":"remote","runtime_profile_id":"python","runtime_version":"3.13","executable":"python3",
+            "uv_executable":null,"environment_directory":"/tmp/env","environment_setup_revision":1,
+            "dependencies":[],"dependency_snapshot":"none","required_toolboxes":[],"entrypoint":"run.py",
+            "test_entrypoint":"test.py","parameter_space":{},"seeds":[1],"baseline_implementations":[],
+            "shards":[{"id":"00000000-0000-4000-8000-000000000005","seed":1,"parameters":{},"experiment_id":"e1","baseline":null}],
+            "metrics":[{"name":"success_rate","unit":"ratio","definition":"fraction","direction":"maximize"}],
+            "cpu":2,"memory_mb":512,"gpu_devices":[],"expected_outputs":["result.json"],
+            "operation_timeout_seconds":45,"heartbeat_seconds":3,"result_schema":1,
+            "owner":{"run_id":"00000000-0000-4000-8000-000000000003","instance_id":"instance","generation":1}
+        })).unwrap();
+        let shard = manifest.shards[0].clone();
+        let result = ShardResult {
+            schema_version: 1,
+            run_id: manifest.run_id.clone(),
+            attempt_id: manifest.attempt_id.clone(),
+            shard_id: shard.id.clone(),
+            seed: shard.seed,
+            parameters: shard.parameters.clone(),
+            metrics: vec![MetricResult {
+                name: "success_rate".into(),
+                unit: "ratio".into(),
+                value: Some(0.5),
+                standard_error: None,
+                sample_count: Some(10),
+                method: "main".into(),
+                conditions: serde_json::json!({"trial":"matched"}),
+            }],
+            files: vec![],
+            notes: vec![],
+        };
+        (manifest, result)
+    }
+
+    #[test]
+    fn smoke_does_not_require_formal_outputs() {
+        let directory = std::env::temp_dir().join(format!("haopaper-runner-out-{}", new_id()));
+        fs::create_dir_all(&directory).unwrap();
+        let (manifest, result) = output_fixture();
+        let mut smoke = manifest.shards[0].clone();
+        smoke.experiment_id = "smoke".into();
+        assert!(validate_result_outputs(&directory, &manifest, &smoke, &result).is_ok());
+        let mut formal = manifest.shards[0].clone();
+        formal.experiment_id = "e1".into();
+        assert!(validate_result_outputs(&directory, &manifest, &formal, &result).is_err());
+        let _ = fs::remove_dir_all(&directory);
+    }
 }

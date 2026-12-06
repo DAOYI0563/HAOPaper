@@ -129,7 +129,12 @@ impl SimulationCode {
         }
         let mut paths = BTreeSet::new();
         for file in &self.files {
-            relative_path(&file.path)?;
+            relative_path(&file.path).map_err(|error| {
+                AppError::new(
+                    "invalid_code_file",
+                    format!("代码文件路径 {:?} 无效：{}", file.path, error.message),
+                )
+            })?;
             if !paths.insert(&file.path) || file.content.trim().is_empty() {
                 return Err(AppError::new("invalid_code_file", "代码文件重复或内容为空"));
             }
@@ -141,7 +146,15 @@ impl SimulationCode {
             ));
         }
         for baseline in &self.baseline_implementations {
-            relative_path(&baseline.implementation_path)?;
+            relative_path(&baseline.implementation_path).map_err(|error| {
+                AppError::new(
+                    "missing_baseline",
+                    format!(
+                        "基线 {:?} 的实现路径 {:?} 无效：{}；implementation_path 必须是代码文件路径，不能带函数名或冒号",
+                        baseline.id, baseline.implementation_path, error.message
+                    ),
+                )
+            })?;
             if !paths.contains(&baseline.implementation_path) {
                 return Err(AppError::new("missing_baseline", "基线实现文件缺失"));
             }
@@ -305,6 +318,26 @@ impl ShardResult {
         }
         if self.metrics.is_empty() {
             return Err(AppError::new("empty_metrics", "结果没有指标记录"));
+        }
+        let missing = manifest
+            .metrics
+            .iter()
+            .filter(|definition| {
+                !self
+                    .metrics
+                    .iter()
+                    .any(|metric| metric.name == definition.name)
+            })
+            .map(|definition| definition.name.as_str())
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(AppError::new(
+                "missing_metrics",
+                format!(
+                    "结果缺少冻结指标：{}。每个分片都必须保留完整指标结构，未取得的数值用 null 表示",
+                    missing.join("、")
+                ),
+            ));
         }
         for metric in &self.metrics {
             let definition = manifest

@@ -24,7 +24,8 @@ struct RequestWindow {
 }
 static REQUEST_WINDOWS: OnceLock<Mutex<BTreeMap<String, RequestWindow>>> = OnceLock::new();
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)] // 旧版种子文献记录缺少部分元数据字段
 pub struct Paper {
     pub source: String,
     pub source_id: String,
@@ -824,4 +825,19 @@ fn sciverse_items(raw: &Value) -> Vec<Value> {
         }
     }
     vec![]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Paper;
+    #[test]
+    fn legacy_paper_record_without_new_fields_still_deserializes() {
+        let paper: Paper = serde_json::from_value(serde_json::json!({
+            "source": "arxiv", "title": "A legacy record", "url": "https://arxiv.org/abs/1234.5678"
+        }))
+        .unwrap();
+        assert_eq!(paper.title, "A legacy record");
+        assert_eq!(paper.source_id, "");
+        assert!(paper.pdf_urls.is_empty());
+    }
 }

@@ -17,4 +17,4 @@ PDFium/EmbedPDF 前端、React 组件与内置翻译凭证。
 
 | 落点 | 来源 | 版本 | 许可 | 说明 |
 | --- | --- | --- | --- | --- |
-| `apps/ui/js/pdfjs/`（pdf.mjs、pdf.worker.mjs、cmaps/、standard_fonts/） | Mozilla pdf.js（pdfjs-dist） | 6.3.289 | Apache-2.0（`apps/ui/js/pdfjs/LICENSE`） | 内置阅读器渲染引擎；未复制 JPX 等罕见格式解码 wasm |
+| `apps/desktop/reading-assets/`（katex.min.js、katex.min.css、fonts/） | KaTeX | 0.18.7 | MIT（`apps/desktop/reading-assets/LICENSE-katex.txt`） | 研究台离线公式渲染 |

@@ -71,11 +71,28 @@ impl Engine {
                 latest.insert(r.id.clone(), r);
             }
         }
-        let input = json!({"previous_user_brief":previous.brief,"current_user_brief":revision.brief,"change_reason":revision.reason,"changed_objects":revision.changed_objects,"records":latest.values().map(|r|{let mut v=compact_record(r);v["dependencies"]=json!(r.source_refs);v}).collect::<Vec<_>>(),"new_sources":new_sources,"new_documents":documents.iter().filter(|d|new_sources.iter().any(|s|d.body["source_pdf"]==s.id)).map(|d|json!({"ref":reference(d),"markdown":d.body["markdown"],"quality":d.body["quality"]})).collect::<Vec<_>>()});
-        let reply:ScienceReply<RevisionImpact>=self.science_json(task,attempt,Some("reviewer"),
-            "分析用户新材料或研究条件变更对历史结果的影响。对输入列出的每个 records.ref 必须恰好给出一个决策：reuse（有具体理由可沿用）、review（需要复核）、recompute（必须重新计算或推导）。新增论文需要结合当前主张、假设和 baseline 判断相关性，不能因旧依赖图未引用新论文就说无影响。目标来自用户本次明确修改，不需要再次确认；旧结果执行事实不能改成失败。输出 {\"decisions\":[{\"record_ref\":{id,revision},\"action\":\"reuse|review|recompute\",\"reason\":字符串}],\"restart_stage\":有效阶段枚举,\"explanation\":字符串,\"new_material_relevance\":字符串,\"missing_information\":[字符串]}。restart_stage 必须是需要复核的最早受影响阶段；新文献尚未解析时从 PAPER_INGESTION 开始。无法确认关联时 review，不能过度复用。",
-            input,&BTreeSet::new(),usage).await?;
-        let mut impact = reply.value;
+        let records = latest.values().collect::<Vec<_>>();
+        // A revision can cover hundreds of records; one reply per batch keeps
+        // each call small and a retry cheap instead of resending everything.
+        let mut replies = Vec::new();
+        for batch in records.chunks(MAX_IMPACT_RECORDS_PER_CALL) {
+            let expected = batch.iter().map(|r| reference(r)).collect::<BTreeSet<_>>();
+            let input = json!({"previous_user_brief":previous.brief,"current_user_brief":revision.brief,"change_reason":revision.reason,"changed_objects":revision.changed_objects,"records":batch.iter().map(|r|{let mut v=compact_record(r);v["dependencies"]=json!(r.source_refs);v}).collect::<Vec<_>>(),"new_sources":new_sources,"new_documents":documents.iter().filter(|d|new_sources.iter().any(|s|d.body["source_pdf"]==s.id)).map(|d|json!({"ref":reference(d),"markdown":d.body["markdown"],"quality":d.body["quality"]})).collect::<Vec<_>>()});
+            let reply:ScienceReply<RevisionImpact>=self.science_json(task,attempt,Some("reviewer"),
+                "分析用户新材料或研究条件变更对历史结果的影响。对输入列出的每个 records.ref 必须恰好给出一个决策：reuse（有具体理由可沿用）、review（需要复核）、recompute（必须重新计算或推导）。新增论文需要结合当前主张、假设和 baseline 判断相关性，不能因旧依赖图未引用新论文就说无影响。目标来自用户本次明确修改，不需要再次确认；旧结果执行事实不能改成失败。输出 {\"decisions\":[{\"record_ref\":{id,revision},\"action\":\"reuse|review|recompute\",\"reason\":字符串}],\"restart_stage\":有效阶段枚举,\"explanation\":字符串,\"new_material_relevance\":字符串,\"missing_information\":[字符串]}。restart_stage 必须是需要复核的最早受影响阶段；新文献尚未解析时从 PAPER_INGESTION 开始。无法确认关联时 review，不能过度复用。",
+                input,&BTreeSet::new(),usage).await?;
+            let mut chunk = reply.value;
+            if !Stage::SIMULATION[..18].contains(&chunk.restart_stage) {
+                bail!("修订不能直接跳到收尾或硬件阶段");
+            }
+            chunk.decisions = normalize_impact_decisions(chunk.decisions, &expected);
+            replies.push(chunk);
+        }
+        let mut impact = if records.is_empty() {
+            empty_impact(!new_sources.is_empty())
+        } else {
+            merge_impact(replies)?
+        };
         if !new_sources.is_empty() {
             impact.restart_stage = Stage::PaperIngestion;
             for decision in &mut impact.decisions {
@@ -88,15 +105,10 @@ impl Engine {
                 }
             }
         }
-        let covered = impact
-            .decisions
-            .iter()
-            .map(|d| d.record_ref.clone())
-            .collect::<BTreeSet<_>>();
         let expected = latest.values().map(reference).collect::<BTreeSet<_>>();
-        if covered != expected || impact.decisions.len() != expected.len() {
-            bail!("影响分析没有逐项覆盖历史结果");
-        }
+        // 单次模型输出偶尔漏项或带重复/未知引用；缺失项按 review 保守处理，绝不沿用未评估结果。
+        impact.decisions =
+            normalize_impact_decisions(std::mem::take(&mut impact.decisions), &expected);
         if !Stage::SIMULATION[..18].contains(&impact.restart_stage) {
             bail!("修订不能直接跳到收尾或硬件阶段");
         }
@@ -145,5 +157,228 @@ impl Engine {
         }
         self.store
             .apply_revision_impact(task, attempt, &impact, usage.clone())
+    }
+}
+
+/// A revision whose previous version has no records has nothing to assess;
+/// restart from intake (paper ingestion when new sources arrived) without a
+/// model call, matching the pre-batching single-reply behavior.
+fn empty_impact(new_sources: bool) -> RevisionImpact {
+    RevisionImpact {
+        decisions: vec![],
+        restart_stage: if new_sources {
+            Stage::PaperIngestion
+        } else {
+            Stage::ProjectIntake
+        },
+        explanation: "修订前没有历史结果需要评估；按当前研究条件重新开始".into(),
+        new_material_relevance: String::new(),
+        missing_information: vec![],
+    }
+}
+
+/// Merges per-batch replies into one impact analysis. Decisions are already
+/// normalized against each batch's expected records.
+fn merge_impact(batches: Vec<RevisionImpact>) -> Result<RevisionImpact> {
+    let mut decisions = Vec::new();
+    let mut restart_stage = None;
+    let mut explanation = vec![];
+    let mut new_material_relevance = vec![];
+    let mut missing_information = vec![];
+    for batch in batches {
+        restart_stage = Some(match restart_stage {
+            Some(stage) => earliest_stage(stage, batch.restart_stage),
+            None => batch.restart_stage,
+        });
+        decisions.extend(batch.decisions);
+        if !batch.explanation.trim().is_empty() {
+            explanation.push(batch.explanation);
+        }
+        if !batch.new_material_relevance.trim().is_empty() {
+            new_material_relevance.push(batch.new_material_relevance);
+        }
+        missing_information.extend(batch.missing_information);
+    }
+    Ok(RevisionImpact {
+        decisions,
+        restart_stage: restart_stage.context("修订影响分析没有给出任何批次")?,
+        explanation: explanation.join("\n"),
+        new_material_relevance: new_material_relevance.join("\n"),
+        missing_information,
+    })
+}
+
+/// Merged batches restart from the earliest stage any of them requires, so a
+/// later batch can never shrink the re-analysis scope.
+fn earliest_stage(a: Stage, b: Stage) -> Stage {
+    let position = |stage| {
+        Stage::SIMULATION
+            .iter()
+            .position(|s| *s == stage)
+            .unwrap_or(Stage::SIMULATION.len())
+    };
+    if position(a) <= position(b) { a } else { b }
+}
+
+/// Keeps one valid decision per expected record, drops references to records the
+/// analysis was not asked about, and marks records the model omitted as `review`.
+/// Duplicate decisions keep the most conservative action.
+fn normalize_impact_decisions(
+    decisions: Vec<ImpactDecision>,
+    expected: &BTreeSet<ObjectRef>,
+) -> Vec<ImpactDecision> {
+    let mut positions: BTreeMap<ObjectRef, usize> = BTreeMap::new();
+    let mut out: Vec<ImpactDecision> = Vec::with_capacity(expected.len());
+    for mut decision in decisions {
+        if !expected.contains(&decision.record_ref) {
+            continue;
+        }
+        if !["reuse", "review", "recompute"].contains(&decision.action.as_str()) {
+            decision.action = "review".into();
+            decision.reason = format!(
+                "模型返回了未知决策类型；按保守默认标记复核。原建议：{}",
+                decision.reason
+            );
+        }
+        if decision.reason.trim().is_empty() {
+            decision.action = "review".into();
+            decision.reason = "模型未给出理由；按保守默认标记复核".into();
+        }
+        if let Some(&index) = positions.get(&decision.record_ref) {
+            if conservativeness(&decision.action) > conservativeness(&out[index].action) {
+                out[index] = decision;
+            }
+        } else {
+            positions.insert(decision.record_ref.clone(), out.len());
+            out.push(decision);
+        }
+    }
+    for reference in expected {
+        if !positions.contains_key(reference) {
+            out.push(ImpactDecision {
+                record_ref: reference.clone(),
+                action: "review".into(),
+                reason: "模型未逐项返回该历史结果；按保守默认标记复核，不复用".into(),
+            });
+        }
+    }
+    out
+}
+
+/// Higher means it invalidates more prior work.
+fn conservativeness(action: &str) -> u8 {
+    match action {
+        "recompute" => 2,
+        "review" => 1,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(id: &str) -> ObjectRef {
+        ObjectRef {
+            id: id.into(),
+            revision: 1,
+        }
+    }
+
+    #[test]
+    fn impact_batches_merge_conservatively() {
+        let batch = |stage, id: &str, action: &str| RevisionImpact {
+            decisions: vec![ImpactDecision {
+                record_ref: r(id),
+                action: action.into(),
+                reason: "ok".into(),
+            }],
+            restart_stage: stage,
+            explanation: id.into(),
+            new_material_relevance: String::new(),
+            missing_information: vec![id.into()],
+        };
+        let merged = merge_impact(vec![
+            batch(Stage::NoveltyReview, "a", "reuse"),
+            batch(Stage::PaperIngestion, "b", "review"),
+            batch(Stage::IdeaGeneration, "c", "recompute"),
+        ])
+        .unwrap();
+        // The earliest batch wins, so no batch can shrink the re-analysis scope.
+        assert_eq!(merged.restart_stage, Stage::PaperIngestion);
+        assert_eq!(merged.decisions.len(), 3);
+        assert_eq!(merged.missing_information, ["a", "b", "c"]);
+        assert!(merge_impact(vec![]).is_err());
+    }
+
+    #[test]
+    fn impact_decisions_are_completed_conservatively() {
+        let expected: BTreeSet<ObjectRef> = [r("a"), r("b"), r("c")].into_iter().collect();
+        let decisions = vec![
+            ImpactDecision {
+                record_ref: r("a"),
+                action: "reuse".into(),
+                reason: "ok".into(),
+            },
+            ImpactDecision {
+                record_ref: r("a"),
+                action: "review".into(),
+                reason: "duplicate".into(),
+            },
+            ImpactDecision {
+                record_ref: r("x"),
+                action: "reuse".into(),
+                reason: "not part of this analysis".into(),
+            },
+            ImpactDecision {
+                record_ref: r("b"),
+                action: "unknown".into(),
+                reason: "bad action".into(),
+            },
+        ];
+        let out = normalize_impact_decisions(decisions, &expected);
+        assert_eq!(out.len(), 3);
+        assert!(out
+            .iter()
+            .any(|d| d.record_ref == r("a") && d.action == "review"));
+        assert!(out
+            .iter()
+            .any(|d| d.record_ref == r("b") && d.action == "review"));
+        assert!(out
+            .iter()
+            .any(|d| d.record_ref == r("c")
+                && d.action == "review"
+                && d.reason.contains("未逐项返回")));
+        assert!(!out.iter().any(|d| d.record_ref == r("x")));
+        assert_eq!(
+            out.iter().map(|d| d.record_ref.clone()).collect::<BTreeSet<_>>(),
+            expected
+        );
+        // Duplicate decisions keep the most conservative action in either order.
+        let out = normalize_impact_decisions(
+            vec![
+                ImpactDecision {
+                    record_ref: r("a"),
+                    action: "recompute".into(),
+                    reason: "first".into(),
+                },
+                ImpactDecision {
+                    record_ref: r("a"),
+                    action: "reuse".into(),
+                    reason: "later".into(),
+                },
+            ],
+            &expected,
+        );
+        assert_eq!(out[0].action, "recompute");
+    }
+
+    #[test]
+    fn revision_without_history_restarts_without_a_model_reply() {
+        let impact = empty_impact(false);
+        assert!(impact.decisions.is_empty());
+        assert_eq!(impact.restart_stage, Stage::ProjectIntake);
+        assert!(!impact.explanation.trim().is_empty());
+        assert_eq!(empty_impact(true).restart_stage, Stage::PaperIngestion);
     }
 }

@@ -5,6 +5,7 @@ mod config;
 mod experiment;
 mod integrity;
 mod policy;
+pub mod publication_assets;
 mod research;
 mod science;
 mod simulation;

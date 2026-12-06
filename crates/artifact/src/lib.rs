@@ -94,10 +94,11 @@ pub fn export(archive: &ResearchArchive, destination: &Path) -> Result<ArtifactM
     // Artifact exports must be reproducible; use the frozen snapshot time.
     integrity.created_at = archive.snapshot_at.clone();
     let mut files = Vec::new();
+    let pub_assets = haopaper_domain::publication_assets::build_publication_assets(archive);
     write_file(
         destination,
         "PAPER.md",
-        render_paper(archive, &integrity).as_bytes(),
+        render_paper(archive, &integrity, &pub_assets).as_bytes(),
         "index",
         &mut files,
     )?;
@@ -132,6 +133,36 @@ pub fn export(archive: &ResearchArchive, destination: &Path) -> Result<ArtifactM
     )?;
     write_file(
         destination,
+        "tables/metrics_summary.csv",
+        pub_assets.metrics_summary_csv.as_bytes(),
+        "table",
+        &mut files,
+    )?;
+    write_file(
+        destination,
+        "tables/raw_shards.csv",
+        pub_assets.raw_shards_csv.as_bytes(),
+        "table",
+        &mut files,
+    )?;
+    write_file(
+        destination,
+        "scripts/replot_figures.py",
+        pub_assets.replot_script_py.as_bytes(),
+        "script",
+        &mut files,
+    )?;
+    for fig in &pub_assets.figures {
+        write_file(
+            destination,
+            &fig.filename,
+            fig.svg.as_bytes(),
+            "figure",
+            &mut files,
+        )?;
+    }
+    write_file(
+        destination,
         "logic/assumptions.md",
         render_assumptions(archive).as_bytes(),
         "assumptions",
@@ -140,7 +171,7 @@ pub fn export(archive: &ResearchArchive, destination: &Path) -> Result<ArtifactM
     write_file(
         destination,
         "trace/exploration_tree.json",
-        serde_json::to_vec_pretty(&render_trace(archive))?.as_slice(),
+        serde_json::to_vec(&render_trace(archive))?.as_slice(),
         "trace",
         &mut files,
     )?;
@@ -343,7 +374,11 @@ fn safe_relative(value: &str) -> bool {
         })
 }
 
-fn render_paper(archive: &ResearchArchive, integrity: &IntegrityReport) -> String {
+fn render_paper(
+    archive: &ResearchArchive,
+    integrity: &IntegrityReport,
+    pub_assets: &haopaper_domain::publication_assets::PublicationAssets,
+) -> String {
     let counts = if integrity.counts.is_empty() {
         "无发现".to_owned()
     } else {
@@ -354,8 +389,17 @@ fn render_paper(archive: &ResearchArchive, integrity: &IntegrityReport) -> Strin
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let figure_links = if pub_assets.figures.is_empty() {
+        "- 尚未生成实验统计矢量图（完成仿真分片运行后自动生成）\n".to_owned()
+    } else {
+        pub_assets
+            .figures
+            .iter()
+            .map(|f| format!("- [{}]({}) — {}\n", f.title, f.filename, f.caption))
+            .collect::<String>()
+    };
     format!(
-        "# {}\n\n> Artifact schema v{schema} · revision {revision} · {stage}\n\n## 研究范围\n\n{brief}\n\n## 当前状态\n\n- run status: `{status}`\n- research revision: {revision}\n- outcome: {outcome}\n\n## 索引\n\n- [claims](logic/claims.md)\n- [experiments](logic/experiments.md)\n- [related work](logic/related_work.md)\n- [bibtex references](references.bib)\n- [assumptions](logic/assumptions.md)\n- [exploration trace](trace/exploration_tree.json)\n- [receipts](evidence/receipts.json)\n- [sources](src/README.md)\n- [integrity report]({integrity_file})\n\n## 完整性\n\n- passed: `{passed}`\n- {counts}\n",
+        "# {}\n\n> Artifact schema v{schema} · revision {revision} · {stage}\n\n## 研究范围\n\n{brief}\n\n## 当前状态\n\n- run status: `{status}`\n- research revision: {revision}\n- outcome: {outcome}\n\n## 索引\n\n- [claims](logic/claims.md)\n- [experiments](logic/experiments.md)\n- [related work](logic/related_work.md)\n- [bibtex references](references.bib)\n- [metrics summary CSV](tables/metrics_summary.csv)\n- [raw shards CSV](tables/raw_shards.csv)\n- [reproducible replot script](scripts/replot_figures.py)\n- [assumptions](logic/assumptions.md)\n- [exploration trace](trace/exploration_tree.json)\n- [receipts](evidence/receipts.json)\n- [sources](src/README.md)\n- [integrity report]({integrity_file})\n\n## 论文级矢量图（自动确定性生成）\n\n{figure_links}\n## 完整性\n\n- passed: `{passed}`\n- {counts}\n",
         archive.project.title,
         schema = ARTIFACT_SCHEMA_VERSION,
         revision = archive.run.research_revision,

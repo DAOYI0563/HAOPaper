@@ -1,7 +1,7 @@
 根据冻结理论和实验设计生成可运行的 Python 或 MATLAB 仿真代码。输出 JSON：
 language: python 或 matlab，严格沿用所选语言。
 entrypoint: 主入口相对文件路径。
-test_entrypoint: 单元测试入口相对路径，成功退出码 0，失败非零。
+test_entrypoint: 单元测试入口相对路径，成功退出码 0，失败非零。运行时不传 --config；如需配置，读取 HAOPAPER_CONFIG 环境变量。
 files: [{path,content}]，包含所有源码、算法、baseline、配置说明和复现入口。所有路径相对，禁止系统修改、网络访问、无限循环、自动删除失败输出或原始数据。
 dependencies: Python 包的明确版本规格字符串数组。Python 环境由 uv 在远端单独准备，脚本中不要运行 pip。
 required_toolboxes: MATLAB 工具箱名称数组。许可证与安装由环境检查处理。
@@ -13,11 +13,12 @@ baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version
 执行入口合同：
 - Python 使用 argparse 读取 --config 指定的 JSON 文件；MATLAB 从 getenv('HAOPAPER_CONFIG') 读取 JSON。
 - config 包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、smoke。
+- 当 config["baseline"] 为非空字符串（等于某个 baseline_implementations[].id）时，只运行该基线实现并按相同合同输出 result.json（metrics[].method 填该基线 id）；当 baseline 为 null 时运行本文主方法。
 - 从 config 读取随机种子、实验参数和输出目录，不能硬编码工作路径。所有输出写在 output_directory。
 - smoke=true 时执行最小规模自检，仍保留完整指标输出结构，不伪造数值；正式实验按 parameters 运行。
 - 按实际需要进行 Monte Carlo、parameter sweep、ablation、sensitivity、boundary、stress 检查。
 - 结果文件 result.json 必须包含 schema_version、run_id、attempt_id、shard_id、seed、parameters（原样保留）、metrics、files、notes。
-- metrics 数组每项为 {name,unit,value,standard_error,sample_count,method,conditions}。name/unit 沿用冻结设计；未取得的数值使用 null，不默认填 0。method 区分本文方法和 baseline，conditions 记录该指标的实际测试条件。
+- metrics 数组每项为 {name,unit,value,standard_error,sample_count,method,conditions}。name/unit 沿用冻结设计；结果必须逐项覆盖 config["metrics"] 中的每个 name（不得改名、不得漏项）——程序内部统计键也要按该 name 建立，不能假定内部键名与设计一致。value 必须是 JSON 数字或 null：即使一个冻结指标名概括多条曲线，也要在 value 给出可比较的标量摘要（例如关键 M 的成功率或 M50），详细曲线和表格写入 files；不能把整个对象塞进 value，也不能把所有指标都填 null 而不给理由。未取得的数值用 null 并在 notes 说明。sample_count 必须是正整数；conditions 必须是非空 JSON 对象（写明 split、M、判据等），不能是字符串。method 区分本文方法和 baseline。
 - files 列出原始数组/CSV/图件等相对输出路径；notes 为字符串数组。保留所有随机种子和负结果。
 - Python 用 json 输出，NaN/Infinity 必须转换为 null 并说明原因。MATLAB 用 jsonencode。
 - 凡生成图件需同时保存数据与画图源码；不使用联网字体或 CDN。

@@ -4,19 +4,32 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "css": "tailwindcss -i apps/ui/input.css -o apps/ui/style.css --minify",
-    "ui:build": "npm run css && node scripts/reading-assets.mjs && node scripts/ui.mjs build",
-    "ui:dev": "npm run css && node scripts/ui.mjs serve",
     "desktop:build": "powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1",
     "desktop:installer": "powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Mode nsis",
-    "desktop:dev": "cd apps/desktop && tauri dev"
+    "desktop:dev": "cd apps/desktop && tauri dev",
+    "desk:typecheck": "tsc -p apps/desk/tsconfig.json --noEmit",
+    "desk:build": "node scripts/reading-assets.mjs && vite build --config apps/desk/vite.config.ts",
+    "desk:dev": "node scripts/reading-assets.mjs && vite --config apps/desk/vite.config.ts"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "2.11.5",
+    "@types/dompurify": "^3.0.5",
+    "@types/katex": "^0.16.8",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "dompurify": "^3.5.1",
     "katex": "0.18.7",
+    "lucide-react": "^1.87.0",
+    "marked": "^18.4.0",
     "pdfjs-dist": "6.3.289",
     "playwright-core": "1.63.0",
-    "tailwindcss": "4.3.3"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

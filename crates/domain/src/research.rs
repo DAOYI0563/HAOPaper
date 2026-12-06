@@ -273,6 +273,10 @@ pub struct CandidatePilot {
     pub candidate_ref: ObjectRef,
     pub max_revision_rounds: u32,
     pub revision_rounds: u32,
+    /// Simulation-phase repairs have their own budget so a fully spent theory
+    /// budget does not block fixing the generated code.
+    #[serde(default)]
+    pub code_revision_rounds: u32,
     pub max_experiment_shards: u32,
     pub completed_at: Option<String>,
 }

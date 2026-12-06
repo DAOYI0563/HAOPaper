@@ -213,6 +213,53 @@ fn complete_review(
 }
 
 #[test]
+fn pilot_inherits_refs_cited_inside_candidate_body() {
+    let (_directory, store, project, original) = setup();
+    let cited = Record {
+        id: new_id(),
+        project_id: project.id.clone(),
+        run_id: Some(project.active_run_id.clone()),
+        branch_id: None,
+        revision: 1,
+        research_revision: 1,
+        kind: "research_limitation".into(),
+        title: "Cited only in the candidate body".into(),
+        body: json!({"bottleneck":"Only the candidate body points here"}),
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: None,
+        created_at: now(),
+    };
+    store.insert_record(&cited).unwrap();
+    let cited_ref = ObjectRef {
+        id: cited.id,
+        revision: 1,
+    };
+    let mut candidate = store.record(&project.id, &original).unwrap();
+    candidate.id = new_id();
+    candidate.body["idea"]["limitation_refs"] = json!([cited_ref]);
+    store.insert_record(&candidate).unwrap();
+    let candidate_ref = ObjectRef {
+        id: candidate.id,
+        revision: 1,
+    };
+    assert!(!candidate.source_refs.contains(&cited_ref));
+    let branch = create(&store, &project, candidate_ref.clone(), 1);
+    start(&store, &project, &branch);
+    let inherited = store
+        .branch(&project.id, &branch.id)
+        .unwrap()
+        .execution
+        .unwrap()
+        .inherited_refs;
+    assert!(inherited.contains(&candidate_ref));
+    // A citation inside the candidate body is usable by the branch without an
+    // extra manual start_branch evidence_refs argument.
+    assert!(inherited.contains(&cited_ref));
+}
+
+#[test]
 fn candidate_branch_freezes_selected_idea_and_stops_after_exploration() {
     let (_directory, store, project, candidate) = setup();
     assert!(
@@ -563,4 +610,153 @@ fn failed_candidate_evolution_does_not_clear_an_unrelated_unknown_outcome() {
     let run = store.run(&project.active_run_id).unwrap();
     assert!(run.recovery_pending);
     assert_eq!(run.status, RunStatus::Blocked);
+}
+
+#[test]
+fn code_repairs_have_a_budget_separate_from_theory_revisions() {
+    let (_directory, store, project, candidate) = setup();
+    let branch = create(&store, &project, candidate, 1);
+    start(&store, &project, &branch);
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    store
+        .complete_task(
+            &task.id,
+            &attempt.id,
+            json!({}),
+            vec![],
+            pass_gate(),
+            Some(Stage::TheoryFormulation),
+            Usage::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .branch(&project.id, &branch.id)
+            .unwrap()
+            .pilot
+            .unwrap()
+            .revision_rounds,
+        1
+    );
+    for next in [
+        Stage::ExperimentDesign,
+        Stage::SimulationDesign,
+        Stage::SimulationImplementation,
+    ] {
+        let (task, attempt) = store.claim_task().unwrap().unwrap();
+        store
+            .complete_task(
+                &task.id,
+                &attempt.id,
+                json!({}),
+                vec![],
+                pass_gate(),
+                Some(next),
+                Usage::default(),
+            )
+            .unwrap();
+    }
+    // The theory budget is exhausted; a simulation-phase repair still runs.
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(task.stage, Stage::SimulationImplementation);
+    store
+        .complete_task(
+            &task.id,
+            &attempt.id,
+            json!({}),
+            vec![],
+            pass_gate(),
+            Some(Stage::ExperimentDesign),
+            Usage::default(),
+        )
+        .unwrap();
+    let saved = store.branch(&project.id, &branch.id).unwrap();
+    assert_ne!(saved.status, BranchStatus::Blocked);
+    let pilot = saved.pilot.unwrap();
+    assert_eq!(pilot.revision_rounds, 1);
+    assert_eq!(pilot.code_revision_rounds, 1);
+    assert_eq!(
+        store.claim_task().unwrap().unwrap().0.stage,
+        Stage::ExperimentDesign
+    );
+}
+
+#[test]
+fn branch_recheck_requeues_a_blocked_run_and_admits_its_own_project() {
+    let (directory, store, project, candidate) = setup();
+    let branch = create(&store, &project, candidate, 3);
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    let _in_flight = store.claim_task().unwrap().unwrap();
+    drop(store);
+    let store = Store::open(directory.path()).unwrap();
+    store.recover().unwrap();
+    assert_eq!(
+        store.run(&project.active_run_id).unwrap().status,
+        RunStatus::Blocked
+    );
+    store
+        .start_branch(
+            &new_id(),
+            &project.id,
+            &branch.id,
+            Stage::TheoryFormulation,
+            vec![],
+        )
+        .unwrap();
+    store
+        .enqueue_manual_task(
+            &new_id(),
+            &project.id,
+            "recheck_stage",
+            json!({"branch_id":branch.id,"restart_stage":"THEORY_FORMULATION","reason":"local recheck"}),
+        )
+        .unwrap();
+    let (recheck, recheck_attempt) = store.claim_local_task().unwrap().unwrap();
+    let trigger = Record {
+        id: new_id(),
+        project_id: project.id.clone(),
+        run_id: Some(project.active_run_id.clone()),
+        branch_id: Some(branch.id.clone()),
+        revision: 1,
+        research_revision: 1,
+        kind: "review_restart".into(),
+        title: "restart".into(),
+        body: json!({"reason":"local retry"}),
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: Some(recheck_attempt.id.clone()),
+        created_at: now(),
+    };
+    let trigger_ref = ObjectRef {
+        id: trigger.id.clone(),
+        revision: 1,
+    };
+    store.insert_record(&trigger).unwrap();
+    store
+        .revise_route(
+            &recheck,
+            &recheck_attempt,
+            Stage::TheoryFormulation,
+            "local retry",
+            &[trigger_ref],
+            &Default::default(),
+            Usage::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        store.run(&project.active_run_id).unwrap().status,
+        RunStatus::Queued,
+        "an explicit branch recheck requeues the blocked shared run"
+    );
+    let admitted = store.admit_projects(1).unwrap();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].project_id, project.id);
+    let (retried, _) = store.claim_task().unwrap().unwrap();
+    assert_eq!(retried.stage, Stage::TheoryFormulation);
+    assert_eq!(retried.branch_id.as_deref(), Some(branch.id.as_str()));
 }

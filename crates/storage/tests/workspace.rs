@@ -487,7 +487,125 @@ fn explicit_model_unknown_acknowledgement_forces_a_fresh_attempt() {
 }
 
 #[test]
-fn rejecting_scope_change_queues_a_safe_recheck_and_keeps_the_original_brief() {
+fn unknown_idea_batch_model_task_can_be_acknowledged() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let project = create(&store, "候选批次回执核对");
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    store.claim_task().unwrap().unwrap();
+    store
+        .enqueue_manual_task(
+            &new_id(),
+            &project.id,
+            "idea_batch",
+            json!({"batch": 0, "focus": "mixed"}),
+        )
+        .unwrap();
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(task.kind, "idea_batch");
+    store
+        .fail_task(&task.id, &attempt.id, "模型连接失败", true, Usage::default())
+        .unwrap();
+    let acknowledged = store
+        .acknowledge_research_unknown(&new_id(), &project.id)
+        .unwrap();
+    assert_eq!(acknowledged["acknowledged"], 1);
+    let snapshot = store.snapshot(&project.id).unwrap();
+    let batch = snapshot
+        .tasks
+        .iter()
+        .find(|item| item.kind == "idea_batch")
+        .unwrap();
+    assert_eq!(batch.status, TaskStatus::Failed);
+    store
+        .control_run(&new_id(), &project.id, RunControl::Resume)
+        .unwrap();
+    let resumed = store.run(&project.active_run_id).unwrap();
+    assert_eq!(resumed.status, RunStatus::Queued);
+}
+
+#[test]
+fn unknown_simulation_execution_stage_task_still_requires_reconciliation() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let project = create(&store, "仿真执行回执核对");
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    store
+        .complete_task(
+            &task.id,
+            &attempt.id,
+            json!({}),
+            vec![],
+            gate(),
+            Some(Stage::SimulationExecution),
+            Usage::default(),
+        )
+        .unwrap();
+    let run = store.run(&run.id).unwrap();
+    assert_eq!(run.stage, Stage::SimulationExecution);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(task.kind, "stage");
+    assert_eq!(task.stage, Stage::SimulationExecution);
+    store
+        .fail_task(&task.id, &attempt.id, "远程运行结果未知", true, Usage::default())
+        .unwrap();
+    // Acknowledging would requeue SSH execution and could submit twice.
+    assert!(store
+        .acknowledge_research_unknown(&new_id(), &project.id)
+        .is_err());
+    let snapshot = store.snapshot(&project.id).unwrap();
+    assert_eq!(
+        snapshot
+            .tasks
+            .iter()
+            .find(|item| item.id == task.id)
+            .unwrap()
+            .status,
+        TaskStatus::Unknown
+    );
+}
+
+#[test]
+fn unknown_external_effect_task_still_requires_manual_reconciliation() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let project = create(&store, "外部任务回执核对");
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    store.claim_task().unwrap().unwrap();
+    store
+        .enqueue_manual_task(
+            &new_id(),
+            &project.id,
+            "browser_action",
+            json!({"action": "open"}),
+        )
+        .unwrap();
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(task.kind, "browser_action");
+    store
+        .fail_task(&task.id, &attempt.id, "浏览器结果未知", true, Usage::default())
+        .unwrap();
+    assert!(store
+        .acknowledge_research_unknown(&new_id(), &project.id)
+        .is_err());
+}
+
+#[test]
+fn rejecting_scope_change_resumes_current_stage_without_revision_bump() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let project = create(&store, "范围建议拒绝");
@@ -567,7 +685,8 @@ fn rejecting_scope_change_queues_a_safe_recheck_and_keeps_the_original_brief() {
             "保持原始研究范围",
         )
         .unwrap();
-    assert_eq!(decision["restart_stage"], json!(Stage::IdeaGeneration));
+    assert_eq!(decision["restart_stage"], json!(Stage::ModelDebate));
+    assert_eq!(decision["resume_task"], json!(task.id));
     assert_eq!(
         store
             .resolve_scope_change(
@@ -582,50 +701,26 @@ fn rejecting_scope_change_queues_a_safe_recheck_and_keeps_the_original_brief() {
     );
     assert_eq!(store.project(&project.id).unwrap().brief, original_brief);
     assert_eq!(store.project(&project.id).unwrap().revision, 1);
-    assert_eq!(store.run(&run.id).unwrap().status, RunStatus::Blocked);
+    let resumed = store.run(&run.id).unwrap();
+    assert_eq!(resumed.status, RunStatus::Running);
+    assert_eq!(resumed.stage, Stage::ModelDebate);
+    assert_eq!(resumed.research_revision, 1);
     assert_eq!(
         store.attempt(&attempt.id).unwrap().status,
         TaskStatus::Failed
     );
 
-    let (recheck, recheck_attempt) = store.claim_task().unwrap().unwrap();
-    assert_eq!(recheck.kind, "recheck_stage");
-    assert_eq!(recheck.input["restart_stage"], json!(Stage::IdeaGeneration));
-    let trigger = Record {
-        id: new_id(),
-        project_id: project.id.clone(),
-        run_id: Some(run.id.clone()),
-        branch_id: None,
-        revision: 1,
-        research_revision: run.research_revision,
-        kind: "review_restart".into(),
-        title: "保持原目标准备重审".into(),
-        body: json!({"reason":recheck.input["reason"]}),
-        evidence_kind: EvidenceKind::Inference,
-        applicability: Applicability::Current,
-        source_refs: vec![],
-        attempt_id: Some(recheck_attempt.id.clone()),
-        created_at: now(),
-    };
-    store.insert_record(&trigger).unwrap();
-    store
-        .revise_route(
-            &recheck,
-            &recheck_attempt,
-            Stage::IdeaGeneration,
-            "按原始目标重审候选",
-            &[ObjectRef {
-                id: trigger.id,
-                revision: 1,
-            }],
-            &std::collections::BTreeSet::new(),
-            Usage::default(),
-        )
-        .unwrap();
-    let resumed = store.run(&run.id).unwrap();
-    assert_eq!(resumed.status, RunStatus::Queued);
-    assert_eq!(resumed.stage, Stage::IdeaGeneration);
-    assert_eq!(resumed.research_revision, 2);
+    // The same failed stage task is re-queued in the current revision: no
+    // recheck_stage task, no ideation restart, no research revision bump.
+    let (again, again_attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(again.id, task.id);
+    assert_eq!(again.kind, "stage");
+    assert_eq!(again.stage, Stage::ModelDebate);
+    assert_eq!(again.research_revision, 1);
+    assert_ne!(again_attempt.id, attempt.id);
+    let after = store.run(&run.id).unwrap();
+    assert_eq!(after.research_revision, 1);
+    assert_eq!(store.project(&project.id).unwrap().revision, 1);
 }
 
 #[test]
@@ -1238,4 +1333,86 @@ fn impact_reuse_creates_new_applicability_without_rewriting_original_execution()
     assert_eq!(old.body["quote"], "unchanged");
     assert_eq!(reused[0].revision, 2);
     assert!(reused[0].body.get("reuse_basis").is_some());
+}
+
+#[test]
+fn a_queued_run_is_admitted_even_when_its_own_project_still_has_in_flight_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let a = create(&store, "A");
+    let b = create(&store, "B");
+    store
+        .control_run(&new_id(), &a.id, RunControl::Start)
+        .unwrap();
+    store
+        .control_run(&new_id(), &b.id, RunControl::Start)
+        .unwrap();
+    let admitted = store.admit_projects(1).unwrap();
+    assert_eq!(admitted[0].project_id, a.id);
+    store.ensure_stage_task(&admitted[0], json!({})).unwrap();
+    let _running = store.claim_task().unwrap().unwrap();
+    // A manual recheck re-queues the run while its execution task stays in flight.
+    store
+        .control_run(&new_id(), &a.id, RunControl::Pause)
+        .unwrap();
+    store
+        .control_run(&new_id(), &a.id, RunControl::Start)
+        .unwrap();
+    assert_eq!(
+        store.run(&a.active_run_id).unwrap().status,
+        RunStatus::Queued
+    );
+    let admitted = store.admit_projects(1).unwrap();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].project_id, a.id);
+    assert_eq!(
+        store.run(&b.active_run_id).unwrap().status,
+        RunStatus::Queued,
+        "another project still waits for a slot"
+    );
+}
+
+#[test]
+fn a_failed_export_does_not_block_the_research_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let project = create(&store, "导出失败");
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store
+        .enqueue_manual_task(&new_id(), &project.id, "export_project", json!({}))
+        .unwrap();
+    let (export, export_attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(export.kind, "export_project");
+    store
+        .fail_task(
+            &export.id,
+            &export_attempt.id,
+            "完整性审计未通过",
+            false,
+            Usage::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        store.run(&project.active_run_id).unwrap().status,
+        RunStatus::Running,
+        "an export failure is not a research-stage failure"
+    );
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    let (stage, stage_attempt) = store.claim_task().unwrap().unwrap();
+    store
+        .fail_task(
+            &stage.id,
+            &stage_attempt.id,
+            "stage failed",
+            false,
+            Usage::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        store.run(&project.active_run_id).unwrap().status,
+        RunStatus::Blocked
+    );
 }

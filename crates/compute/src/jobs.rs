@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
 use std::path::Path;
 
-pub const RUNNER_PATH: &str = "tools/job-runner-v2";
+pub const RUNNER_PATH: &str = "tools/job-runner-v3";
 
 impl NativeSsh {
     pub async fn deploy_runner(&self, binary: &Path) -> Result<()> {
@@ -13,7 +13,7 @@ impl NativeSsh {
         if let Ok(result) = existing {
             if result.exit_code == 0 {
                 let v: serde_json::Value = serde_json::from_str(&result.stdout)?;
-                if v["contract_version"] == CONTRACT_VERSION && v["runner_protocol"] == 2 {
+                if v["contract_version"] == CONTRACT_VERSION && v["runner_protocol"] == 3 {
                     return Ok(());
                 }
                 bail!("远端作业监督协议不兼容，需要部署新版本路径");
@@ -26,7 +26,7 @@ impl NativeSsh {
             bail!("Linux JobRunner 无法启动：{}", check.stderr);
         }
         let v: serde_json::Value = serde_json::from_str(&check.stdout)?;
-        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 2 {
+        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 3 {
             bail!("远端 JobRunner 协议版本不兼容");
         }
         Ok(())

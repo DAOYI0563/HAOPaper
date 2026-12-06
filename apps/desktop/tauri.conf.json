@@ -4,16 +4,16 @@
   "version": "0.1.0",
   "identifier": "com.haopaper.desktop",
   "build": {
-    "beforeDevCommand": "npm run ui:dev",
-    "beforeBuildCommand": "npm run ui:build",
-    "devUrl": "http://localhost:1420",
-    "frontendDist": "../../dist"
+    "beforeDevCommand": "npm run desk:dev",
+    "beforeBuildCommand": "npm run desk:build",
+    "devUrl": "http://127.0.0.1:1421",
+    "frontendDist": "../../dist-desk"
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "title": "HAOPaper · 科研工作台", "width": 1440, "height": 900, "minWidth": 960, "minHeight": 640, "center": true, "backgroundColor": "#f5f7f8" }],
+    "windows": [{ "label": "main", "title": "HAOPaper · 研究台", "width": 1440, "height": 900, "minWidth": 960, "minHeight": 640, "center": true, "backgroundColor": "#f6f7f4" }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'self' blob:; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'self' blob:; base-uri 'self'"
     }
   },
   "bundle": {

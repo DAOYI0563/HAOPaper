@@ -157,7 +157,8 @@ impl ModelGateway {
     pub fn with_proxy(proxy_url: Option<&str>) -> anyhow::Result<Self> {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(180))
+            // 大型上下文（全量记录重排、理论推导）单次生成常超过 3 分钟，180s 会被误判为连接失败并触发整段重试。
+            .read_timeout(Duration::from_secs(600))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("HAOPaper/0.1");
         if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
@@ -196,13 +197,19 @@ impl ModelGateway {
         let mut call = self.client.post(url).json(&body);
         call = authenticate(call, provider, secret, secret_headers)?;
         let started = Instant::now();
-        let response = call.send().await.map_err(|e| GatewayError {
-            message: format!("模型连接失败：{}", e.without_url()),
-            unknown: true,
-            retryable: true,
-            status: None,
-            partial: Box::default(),
-            retry_after_seconds: None,
+        let response = call.send().await.map_err(|e| {
+            // A connect/build failure never delivered the request, so the call
+            // is known to have no effect and can be retried like a transient
+            // error instead of poisoning the task as UNKNOWN.
+            let connect_phase = e.is_connect() || e.is_builder();
+            GatewayError {
+                message: format!("模型连接失败：{}", e.without_url()),
+                unknown: !connect_phase,
+                retryable: true,
+                status: None,
+                partial: Box::default(),
+                retry_after_seconds: None,
+            }
         })?;
         let status = response.status();
         let request_id = response
@@ -487,6 +494,23 @@ fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_connect_phase_failure_is_known_and_retryable() {
+        let gateway = ModelGateway::new().unwrap();
+        let provider: ModelProvider = serde_json::from_value(serde_json::json!({
+            "id":"offline","name":"offline","revision":1,"enabled":true,"protocol":"openai_chat_completions",
+            "base_url":"http://127.0.0.1:1","endpoint":null,"credential_ref":null,"auth_header":null,
+            "models":[{"id":"m","identity":"m"}],"models_endpoint":null,"anthropic_version":null
+        })).unwrap();
+        let model = provider.models[0].clone();
+        let error = gateway
+            .call(&provider, &model, &ModelRequest::default(), None, &BTreeMap::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(!error.unknown, "connect failures never sent the request: {}", error.message);
+        assert!(error.retryable);
+    }
 
     #[test]
     fn translate_request_prompts_pure_translation() {

@@ -692,6 +692,12 @@ impl Store {
                 Some(next),
                 usage,
             )?;
+            // A branch recheck never rewrites the shared run. When the run was
+            // blocked, the explicit manual recheck must make it admissible
+            // again, otherwise the queued branch stage waits forever.
+            if task.kind == "recheck_stage" {
+                self.requeue_after_branch_recheck(&task.run_id)?;
+            }
             return Ok(task.research_revision);
         }
         let mut conn = self.lock()?;
@@ -746,10 +752,11 @@ impl Store {
                 json(&project)?
             ],
         )?;
+        let reuse_json = serde_json::to_string(reuse_kinds)?;
         let records: Vec<Record> = read_many(
             &tx,
-            "SELECT r.data FROM records r WHERE r.project_id=?1 AND r.research_revision=?2 AND r.revision=(SELECT max(v.revision) FROM records v WHERE v.id=r.id) ORDER BY rowid",
-            params![project.id, previous],
+            "SELECT r.data FROM records r WHERE r.project_id=?1 AND r.research_revision=?2 AND r.kind IN (SELECT value FROM json_each(?3)) AND r.revision=(SELECT max(v.revision) FROM records v WHERE v.id=r.id) ORDER BY rowid",
+            params![project.id, previous, &reuse_json],
         )?;
         let reusable = records
             .into_iter()
@@ -842,6 +849,32 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(project.revision)
+    }
+
+    fn requeue_after_branch_recheck(&self, run_id: &str) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut run: ResearchRun =
+            read_one(&tx, "SELECT data FROM runs WHERE id=?1", [run_id])?;
+        if run.status == RunStatus::Blocked {
+            run.status = RunStatus::Queued;
+            run.reason = Some("重审修订已保存，等待项目重新准入".into());
+            run.updated_at = now();
+            put_run(&tx, &run)?;
+            tx.execute(
+                "UPDATE runs SET queued_at=?2 WHERE id=?1",
+                params![run.id, now()],
+            )?;
+            event(
+                &tx,
+                Some(&run.project_id),
+                "run_requeued_for_recheck",
+                &run.id,
+                &serde_json::json!({"status":run.status}),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_outcome(&self, run_id: &str, outcome: &str, reason: &str) -> Result<()> {

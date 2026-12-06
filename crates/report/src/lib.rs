@@ -3,7 +3,12 @@ use haopaper_domain::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, html};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 pub const SECTIONS: [(&str, &str, &[&str]); 28] = [
     ("01_project_definition", "研究定义", &["research_context"]),
@@ -108,6 +113,7 @@ pub struct ExportResult {
     pub sections: Vec<Value>,
     pub created_at: String,
     pub validation_scope: String,
+    pub evidence: String,
 }
 
 pub fn export(
@@ -147,6 +153,7 @@ pub fn export(
     copy_tree(&reading_assets.join("fonts"), &assets.join("fonts"))?;
     let mut missing = vec![];
     let mut artifact_links = BTreeMap::new();
+    let mut copied_by_digest: BTreeMap<String, String> = BTreeMap::new();
     let canonical_root = fs::canonicalize(workspace)?;
     for artifact in &archive.artifacts {
         relative_path(&artifact.relative_path)?;
@@ -164,12 +171,18 @@ pub fn export(
             missing.push(format!("{}：尺寸不一致", artifact.id));
             continue;
         }
-        fs::create_dir_all(target.parent().context("材料路径无效")?)?;
-        fs::copy(source, &target)?;
-        artifact_links.insert(
-            format!("{}:{}", artifact.id, artifact.revision),
-            format!("materials/{}", artifact.relative_path),
-        );
+        let digest = file_digest(&source)?;
+        let link = match copied_by_digest.get(&digest) {
+            Some(existing) => existing.clone(),
+            None => {
+                fs::create_dir_all(target.parent().context("材料路径无效")?)?;
+                fs::copy(&source, &target)?;
+                let link = format!("materials/{}", artifact.relative_path);
+                copied_by_digest.insert(digest, link.clone());
+                link
+            }
+        };
+        artifact_links.insert(format!("{}:{}", artifact.id, artifact.revision), link);
     }
     let mut report = format!(
         "# {}\n\n研究版本：{} · 阶段：{} · 状态：{}\n\n快照：{} · {}\n\n验证范围：**仿真阶段**。硬件验证：本版本未纳入。\n\n研究结果：{}\n\n## 用户原始研究描述\n\n{}\n\n",
@@ -186,6 +199,17 @@ pub fn export(
         },
         archive.project.brief
     );
+    if let Some(disclosure) = archive
+        .records
+        .iter()
+        .filter(|record| {
+            record.kind == "theory_package" && record.applicability == Applicability::Current
+        })
+        .max_by(|a, b| a.created_at.cmp(&b.created_at))
+        .and_then(|record| record.body["proof_disclosure"]["summary"].as_str())
+    {
+        report.push_str(&format!("**理论状态：{disclosure}**\n\n"));
+    }
     if !missing.is_empty() {
         report.push_str("## 缺失材料\n\n");
         for item in &missing {
@@ -194,7 +218,47 @@ pub fn export(
         report.push('\n');
     }
     let mut sections = vec![];
+    // Full evidence leaves the report body: one deterministic JSONL line per
+    // record, referenced from the report and index.json instead of inlined.
+    let evidence_relative = "data/evidence.jsonl";
+    fs::create_dir(temp.join("data"))?;
+    let mut ordered = archive.records.iter().collect::<Vec<_>>();
+    ordered.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then(a.id.cmp(&b.id))
+            .then(a.revision.cmp(&b.revision))
+    });
+    let mut evidence_lines = BTreeMap::new();
+    let mut evidence_lines_out = Vec::with_capacity(ordered.len());
     let mut all_refs = BTreeMap::new();
+    for (index, record) in ordered.iter().enumerate() {
+        let key = format!("{}:{}", record.id, record.revision);
+        let mut payload = serde_json::to_value(record)?;
+        redact(&mut payload);
+        evidence_lines_out.push(serde_json::to_string(&payload)?);
+        evidence_lines.insert(key.clone(), index + 1);
+        all_refs.insert(
+            key,
+            json!({
+                "evidence": evidence_relative,
+                "line": index + 1,
+                "anchor": format!("record-{}-{}", record.id, record.revision),
+                "research_revision": record.research_revision,
+            }),
+        );
+    }
+    fs::write(
+        temp.join(evidence_relative),
+        format!("{}\n", evidence_lines_out.join("\n")),
+    )?;
+    let cited = cited_references(archive);
+    report.push_str(&evidence_summary(
+        archive,
+        &cited,
+        &evidence_lines,
+        &artifact_links,
+    ));
     let mut html_sections = String::new();
     for (index, (folder, label, kinds)) in SECTIONS.iter().enumerate() {
         let directory = temp.join(folder);
@@ -220,14 +284,11 @@ pub fn export(
             ));
         }
         for record in &records {
+            let key = format!("{}:{}", record.id, record.revision);
             let anchor = format!("record-{}-{}", record.id, record.revision);
-            let data_file = format!("{folder}/{}-{}.json", record.id, record.revision);
-            let mut payload = serde_json::to_value(record)?;
-            redact(&mut payload);
-            fs::write(temp.join(&data_file), serde_json::to_vec_pretty(&payload)?)?;
-            all_refs.insert(format!("{}:{}",record.id,record.revision),json!({"record":data_file,"anchor":anchor,"research_revision":record.research_revision}));
+            let line = evidence_lines.get(&key).copied().unwrap_or(0);
             let mut text = format!(
-                "### {}\n\n对象：{} / {} · 研究修订：{} · 证据类型：{:?} · 适用性：{:?}\n\n[结构化原始记录]({data_file})\n\n",
+                "### {}\n\n对象：{} / {} · 研究修订：{} · 证据类型：{:?} · 适用性：{:?}\n\n完整记录：[{evidence_relative}]({evidence_relative}) 第 {line} 行\n\n",
                 record.title,
                 record.id,
                 record.revision,
@@ -235,85 +296,91 @@ pub fn export(
                 record.evidence_kind,
                 record.applicability
             );
-            if record.kind == "canonical_document" {
-                text.push_str(
-                    "原文解析正文、公式和图片保存在材料目录。解析质量与逐条原文核对分别追溯。\n\n",
-                );
-                render_value(&payload["body"]["quality"], &mut text, 0);
-            } else if record.kind == "simulation_code" {
-                text.push_str(
-                    "完整源码和基线文件保存在材料目录，运行状态与论文复现程度分别记录。\n\n",
-                );
-                render_value(
-                    &record.body["code"]["baseline_implementations"],
-                    &mut text,
-                    0,
-                );
-            } else if record.kind == "search_trace" {
-                render_value(
-                    &json!({"source":record.body["source"],"query":record.body["query"],"state":record.body["state"],"error":record.body["error"]}),
-                    &mut text,
-                    0,
-                );
-            } else {
-                render_value(&payload["body"], &mut text, 0);
-            }
-            if !record.source_refs.is_empty() {
-                text.push_str("依据与材料：\n\n");
-                for reference in &record.source_refs {
-                    let key = format!("{}:{}", reference.id, reference.revision);
-                    if let Some(path) = artifact_links.get(&key) {
-                        text.push_str(&format!(
-                            "- [{} / {}]({})\n",
-                            reference.id,
-                            reference.revision,
-                            url_path(path)
-                        ));
-                    } else if let Some(source) = archive
-                        .records
-                        .iter()
-                        .find(|r| r.id == reference.id && r.revision == reference.revision)
-                    {
-                        let folder = SECTIONS
+            // Only evidence referenced by the chosen direction, the theory and
+            // the final review stays in the human report; the rest is reachable
+            // through data/evidence.jsonl.
+            if cited.contains(&(record.id.clone(), record.revision)) {
+                let mut payload = serde_json::to_value(record)?;
+                redact(&mut payload);
+                if record.kind == "canonical_document" {
+                    text.push_str(
+                        "原文解析正文、公式和图片保存在材料目录。解析质量与逐条原文核对分别追溯。\n\n",
+                    );
+                    render_value(&payload["body"]["quality"], &mut text, 0);
+                } else if record.kind == "simulation_code" {
+                    text.push_str(
+                        "完整源码和基线文件保存在材料目录，运行状态与论文复现程度分别记录。\n\n",
+                    );
+                    render_value(
+                        &record.body["code"]["baseline_implementations"],
+                        &mut text,
+                        0,
+                    );
+                } else if record.kind == "search_trace" {
+                    render_value(
+                        &json!({"source":record.body["source"],"query":record.body["query"],"state":record.body["state"],"error":record.body["error"]}),
+                        &mut text,
+                        0,
+                    );
+                } else if record.kind == "theory_package" {
+                    if let Some(summary) = record.body["proof_disclosure"]["summary"].as_str() {
+                        text.push_str(&format!("**{summary}**\n\n"));
+                    }
+                    if let Some(note) = record.body["proof_disclosure"]["note"].as_str() {
+                        text.push_str(&format!("{note}\n\n"));
+                    }
+                    render_value(&payload["body"], &mut text, 0);
+                } else {
+                    render_value(&payload["body"], &mut text, 0);
+                }
+                if !record.source_refs.is_empty() {
+                    text.push_str("依据与材料：\n\n");
+                    for reference in &record.source_refs {
+                        let reference_key = format!("{}:{}", reference.id, reference.revision);
+                        if let Some(path) = artifact_links.get(&reference_key) {
+                            text.push_str(&format!(
+                                "- [{} / {}]({})\n",
+                                reference.id,
+                                reference.revision,
+                                url_path(path)
+                            ));
+                        } else if let Some(evidence_line) = evidence_lines.get(&reference_key) {
+                            text.push_str(&format!(
+                                "- [{} / {}]({evidence_relative}) 第 {} 行\n",
+                                reference.id, reference.revision, evidence_line
+                            ));
+                        } else if archive
+                            .artifacts
                             .iter()
-                            .find(|(_, _, kinds)| kinds.contains(&source.kind.as_str()))
-                            .map(|(folder, _, _)| *folder)
-                            .unwrap_or("records");
+                            .any(|a| a.id == reference.id && a.revision == reference.revision)
+                        {
+                            text.push_str(&format!(
+                                "- 材料缺失：{} / {}（见缺失材料清单）\n",
+                                reference.id, reference.revision
+                            ));
+                        } else {
+                            missing.push(format!(
+                                "对象引用 {} / {} 未随快照保存",
+                                reference.id, reference.revision
+                            ));
+                            text.push_str(&format!(
+                                "- 缺少引用：{} / {}\n",
+                                reference.id, reference.revision
+                            ));
+                        }
+                    }
+                    text.push('\n');
+                }
+                if record.kind == "evidence_claim" {
+                    let pdf = record.body["paper_id"].as_str().unwrap_or("");
+                    if let Some(path) = artifact_links.get(&format!("{pdf}:1")) {
                         text.push_str(&format!(
-                            "- [{} / {}]({folder}/{}-{}.json)\n",
-                            reference.id, reference.revision, reference.id, reference.revision
-                        ));
-                    } else if archive
-                        .artifacts
-                        .iter()
-                        .any(|a| a.id == reference.id && a.revision == reference.revision)
-                    {
-                        text.push_str(&format!(
-                            "- 材料缺失：{} / {}（见缺失材料清单）\n",
-                            reference.id, reference.revision
-                        ));
-                    } else {
-                        missing.push(format!(
-                            "对象引用 {} / {} 未随快照保存",
-                            reference.id, reference.revision
-                        ));
-                        text.push_str(&format!(
-                            "- 缺少引用：{} / {}\n",
-                            reference.id, reference.revision
+                            "[定位 PDF 第 {} 页]({}#page={})\n\n",
+                            record.body["extraction"]["page"],
+                            url_path(path),
+                            record.body["extraction"]["page"]
                         ));
                     }
-                }
-                text.push('\n');
-            }
-            if record.kind == "evidence_claim" {
-                let pdf = record.body["paper_id"].as_str().unwrap_or("");
-                if let Some(path) = artifact_links.get(&format!("{pdf}:1")) {
-                    text.push_str(&format!(
-                        "[定位 PDF 第 {} 页]({}#page={})\n\n",
-                        record.body["extraction"]["page"],
-                        url_path(path),
-                        record.body["extraction"]["page"]
-                    ));
                 }
             }
             html_sections.push_str(&format!(
@@ -349,7 +416,7 @@ pub fn export(
         }
         let mut chapter = md
             .replace("](materials/", "](../materials/")
-            .replace("](records/", "](../records/");
+            .replace("](data/", "](../data/");
         for (section, _, _) in SECTIONS {
             chapter = chapter.replace(&format!("]({section}/"), &format!("](../{section}/"));
         }
@@ -357,27 +424,45 @@ pub fn export(
         report.push_str(&md);
         sections.push(json!({"id":folder,"title":label,"status":status,"records":records.len()}));
     }
-    // Every indexed record remains reachable, including call traces and pre-screen results.
-    let extra = temp.join("records");
-    fs::create_dir(&extra)?;
-    for record in &archive.records {
-        let key = format!("{}:{}", record.id, record.revision);
-        if all_refs.contains_key(&key) {
-            continue;
+    let pub_assets = haopaper_domain::publication_assets::build_publication_assets(archive);
+    let tables_dir = temp.join("tables");
+    let scripts_dir = temp.join("scripts");
+    let figures_dir = temp.join("figures");
+    fs::create_dir_all(&tables_dir)?;
+    fs::create_dir_all(&scripts_dir)?;
+    fs::create_dir_all(&figures_dir)?;
+    fs::write(
+        tables_dir.join("metrics_summary.csv"),
+        &pub_assets.metrics_summary_csv,
+    )?;
+    fs::write(
+        tables_dir.join("raw_shards.csv"),
+        &pub_assets.raw_shards_csv,
+    )?;
+    fs::write(
+        scripts_dir.join("replot_figures.py"),
+        &pub_assets.replot_script_py,
+    )?;
+    let (bibtex_text, _) = haopaper_domain::workflow_export::render_bibtex(archive);
+    fs::write(temp.join("references.bib"), bibtex_text)?;
+
+    report.push_str("## 论文级统计图表与可重绘资产\n\n");
+    report.push_str("- [多种子统计汇总表 (CSV)](tables/metrics_summary.csv)\n");
+    report.push_str("- [原始分片观测表 (CSV)](tables/raw_shards.csv)\n");
+    report.push_str("- [可复现重绘脚本 (matplotlib)](scripts/replot_figures.py)\n");
+    report.push_str("- [BibTeX 参考文献库](references.bib)\n\n");
+    for fig in &pub_assets.figures {
+        let out_path = temp.join(&fig.filename);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
         }
-        let file = format!("records/{}-{}.json", record.id, record.revision);
-        let mut value = serde_json::to_value(record)?;
-        redact(&mut value);
-        fs::write(temp.join(&file), serde_json::to_vec_pretty(&value)?)?;
-        let anchor = format!("record-{}-{}", record.id, record.revision);
-        all_refs.insert(key, json!({"record":file,"anchor":anchor}));
-        html_sections.push_str(&format!(
-            "<article id=\"{}\"><h3>{}</h3><p><a href=\"{}\">完整结构化记录</a></p></article>",
-            escape(&anchor),
-            escape(&record.title),
-            file
+        fs::write(&out_path, &fig.svg)?;
+        report.push_str(&format!(
+            "### {}\n\n![{}]({})\n\n{}\n\n",
+            fig.title, fig.title, fig.filename, fig.caption
         ));
     }
+
     report.push_str("## 原始材料索引\n\n");
     for artifact in &archive.artifacts {
         if let Some(path) = artifact_links.get(&format!("{}:{}", artifact.id, artifact.revision)) {
@@ -409,7 +494,7 @@ pub fn export(
         escape(&archive.project.title)
     );
     fs::write(temp.join("index.html"), html)?;
-    let index = json!({"format_version":1,"snapshot_id":archive.snapshot_id,"snapshot_at":archive.snapshot_at,"project_id":archive.project.id,"run_id":archive.run.id,"research_revision":archive.run.research_revision,"stage":archive.run.stage,"validation_scope":"simulation","outcome":archive.run.outcome,"sections":sections,"records":all_refs,"artifacts":artifact_links,"missing_artifacts":missing});
+    let index = json!({"format_version":1,"snapshot_id":archive.snapshot_id,"snapshot_at":archive.snapshot_at,"project_id":archive.project.id,"run_id":archive.run.id,"research_revision":archive.run.research_revision,"stage":archive.run.stage,"validation_scope":"simulation","outcome":archive.run.outcome,"sections":sections,"records":all_refs,"artifacts":artifact_links,"missing_artifacts":missing,"evidence":evidence_relative});
     fs::write(temp.join("index.json"), serde_json::to_vec_pretty(&index)?)?;
     for path in artifact_links.values() {
         if !temp.join(path).is_file() {
@@ -429,7 +514,164 @@ pub fn export(
         sections,
         created_at: archive.snapshot_at.clone(),
         validation_scope: "simulation".into(),
+        evidence: evidence_relative.into(),
     })
+}
+
+fn evidence_summary(
+    archive: &ResearchArchive,
+    cited: &BTreeSet<(String, u32)>,
+    lines: &BTreeMap<String, usize>,
+    links: &BTreeMap<String, String>,
+) -> String {
+    let mut counts = BTreeMap::new();
+    for record in &archive.records {
+        *counts.entry(record.kind.as_str()).or_insert(0usize) += 1;
+    }
+    let counts = counts
+        .iter()
+        .map(|(kind, count)| format!("{kind} {count}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let cited_records = archive
+        .records
+        .iter()
+        .filter(|record| cited.contains(&(record.id.clone(), record.revision)))
+        .collect::<Vec<_>>();
+    let cited_artifacts = archive
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            cited.contains(&(artifact.id.clone(), artifact.revision))
+                && links.contains_key(&format!("{}:{}", artifact.id, artifact.revision))
+        })
+        .collect::<Vec<_>>();
+    let mut text = format!(
+        "## 证据总览\n\n记录总数：{}；主选题、理论与结论引用的证据：{} 条记录、{} 份材料。\n\n按类型：{}\n\n完整证据（JSON Lines，每行一条脱敏记录，含 source_refs 与正文）：[data/evidence.jsonl](data/evidence.jsonl)\n\n",
+        archive.records.len(),
+        cited_records.len(),
+        cited_artifacts.len(),
+        counts
+    );
+    if !cited_records.is_empty() {
+        text.push_str(
+            "### 引用证据索引\n\n| 类型 | 标题 | 记录 | 位置 |\n| --- | --- | --- | --- |\n",
+        );
+        for record in &cited_records {
+            let key = format!("{}:{}", record.id, record.revision);
+            let line = lines
+                .get(&key)
+                .map(|line| format!("第 {line} 行"))
+                .unwrap_or_default();
+            let location = if SECTIONS
+                .iter()
+                .any(|(_, _, kinds)| kinds.contains(&record.kind.as_str()))
+            {
+                format!(
+                    "[记录](#record-{}-{}) · {line}",
+                    record.id, record.revision
+                )
+            } else {
+                line
+            };
+            text.push_str(&format!(
+                "| {} | {} | {} / {} | {} |\n",
+                record.kind,
+                record.title.replace('|', "\\|").replace('\n', " "),
+                record.id,
+                record.revision,
+                location
+            ));
+        }
+        text.push('\n');
+    }
+    if !cited_artifacts.is_empty() {
+        text.push_str("### 引用材料\n\n");
+        for artifact in &cited_artifacts {
+            if let Some(path) = links.get(&format!("{}:{}", artifact.id, artifact.revision)) {
+                text.push_str(&format!(
+                    "- [{}]({}) · {} / {}\n",
+                    artifact.original_name.replace('[', "(").replace(']', ")"),
+                    url_path(path),
+                    artifact.id,
+                    artifact.revision
+                ));
+            }
+        }
+        text.push('\n');
+    }
+    text
+}
+
+fn cited_references(archive: &ResearchArchive) -> BTreeSet<(String, u32)> {
+    let latest_theory = archive
+        .records
+        .iter()
+        .filter(|record| {
+            record.kind == "theory_package" && record.applicability == Applicability::Current
+        })
+        .max_by(|a, b| a.created_at.cmp(&b.created_at));
+    let mut refs = BTreeSet::new();
+    for record in &archive.records {
+        let include = match record.kind.as_str() {
+            "selected_topic" | "final_validation" | "research_summary" => {
+                record.applicability == Applicability::Current
+            }
+            "theory_package" => latest_theory.is_some_and(|theory| {
+                theory.id == record.id && theory.revision == record.revision
+            }),
+            _ => false,
+        };
+        if !include {
+            continue;
+        }
+        for reference in &record.source_refs {
+            refs.insert((reference.id.clone(), reference.revision));
+        }
+        collect_references(&record.body, &mut refs);
+    }
+    refs
+}
+
+fn collect_references(value: &Value, refs: &mut BTreeSet<(String, u32)>) {
+    match value {
+        Value::Object(map) => {
+            if let (Some(id), Some(revision)) = (
+                map.get("id").and_then(Value::as_str),
+                map.get("revision").and_then(Value::as_u64),
+            ) {
+                refs.insert((id.to_owned(), revision as u32));
+            }
+            for value in map.values() {
+                collect_references(value, refs);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_references(item, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn file_digest(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn reproduction(archive: &ResearchArchive, links: &BTreeMap<String, String>) -> String {

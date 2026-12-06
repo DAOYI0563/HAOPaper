@@ -1,20 +1,285 @@
 use super::*;
-use haopaper_literature::mineru::{CanonicalBlock, inspect_quality};
+use haopaper_literature::{
+    hub::{
+        HubDownloadOutcome, HubDownloadRequest, HubPaper, HubSearchRequest, deduplicate_hub_papers,
+        hub_download_pdf, hub_search,
+    },
+    mineru::{CanonicalBlock, inspect_quality},
+};
 use serde::Deserialize;
+use std::sync::Arc;
+
+/// Deterministic fallback query builder when starting a research project with 0 papers.
+pub(crate) fn extract_seed_queries(title: &str, brief: &str) -> Vec<String> {
+    let mut queries = Vec::new();
+    let ascii_terms = |text: &str| -> String {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|w| w.len() >= 3)
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let t_ascii = ascii_terms(title);
+    let b_ascii = ascii_terms(brief);
+    if !t_ascii.is_empty() {
+        queries.push(t_ascii);
+    }
+    if !b_ascii.is_empty() && !queries.contains(&b_ascii) {
+        queries.push(b_ascii);
+    }
+    if queries.is_empty() {
+        let compact: String = title
+            .trim()
+            .chars()
+            .chain(std::iter::once(' '))
+            .chain(brief.trim().chars())
+            .take(80)
+            .collect();
+        let cleaned = compact.trim().to_owned();
+        if !cleaned.is_empty() {
+            queries.push(cleaned);
+        }
+    }
+    queries.truncate(2);
+    queries
+}
 
 impl Engine {
+    /// Cold-start seed paper acquisition for zero-paper projects:
+    /// derives academic search queries from the research brief, searches OA/cross-source hubs,
+    /// saves deduplicated `prior_work` seeds, downloads OA PDFs into the vault, and routes
+    /// paywalled items into `literature_failure` for explicit institutional repair.
+    async fn bootstrap_seed_papers(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<(usize, usize)> {
+        let project = self.store.project(&task.project_id)?;
+        let brief = self
+            .store
+            .brief_at_revision(&task.project_id, task.research_revision)
+            .unwrap_or_else(|_| project.brief.clone());
+        let context_rec = self.stage_one(task, "research_context").ok();
+
+        #[derive(Deserialize)]
+        struct SeedQueryPlan {
+            queries: Vec<String>,
+        }
+
+        let queries = match self
+            .science_json::<SeedQueryPlan>(
+                task,
+                attempt,
+                Some("literature"),
+                "为 0 文献冷启动课题生成 2 条精准英文学术检索式（适合 arXiv / OpenAlex / Crossref），用于获取首批开源种子论文。输出 {\"queries\":[字符串]}。",
+                json!({
+                    "title": project.title,
+                    "brief": brief,
+                    "research_context": context_rec.as_ref().map(|r| &r.body),
+                }),
+                &BTreeSet::new(),
+                usage,
+            )
+            .await
+        {
+            Ok(reply) => {
+                let qs: Vec<String> = reply
+                    .value
+                    .queries
+                    .into_iter()
+                    .map(|q| q.trim().to_owned())
+                    .filter(|q| !q.is_empty())
+                    .take(2)
+                    .collect();
+                if qs.is_empty() {
+                    extract_seed_queries(&project.title, &brief)
+                } else {
+                    qs
+                }
+            }
+            Err(_) => extract_seed_queries(&project.title, &brief),
+        };
+
+        if queries.is_empty() {
+            return Ok((0, 0));
+        }
+
+        let settings = self.store.settings()?;
+        let proxy = settings.proxy.url();
+        let mut all_papers: Vec<HubPaper> = Vec::new();
+        for q in &queries {
+            // Prioritize arXiv + multi-source OA so cold-start projects get verifiable full-text PDFs
+            for src in ["arxiv", "auto"] {
+                let req = HubSearchRequest {
+                    query: q.clone(),
+                    mode: "search".into(),
+                    source: src.into(),
+                    year: String::new(),
+                    limit: 5,
+                };
+                if let Ok(resp) = hub_search(&req, None, proxy.as_deref()).await {
+                    let trace = self.science_record(
+                        task,
+                        attempt,
+                        "search_trace",
+                        &format!("冷启动种子检索：{q} ({src})"),
+                        json!({
+                            "source": resp.engine,
+                            "query": q,
+                            "state": "succeeded",
+                            "result_count": resp.papers.len(),
+                            "error": null
+                        }),
+                        EvidenceKind::Literature,
+                        vec![],
+                    )?;
+                    let _ = self.store.insert_record(&trace);
+                    all_papers.extend(resp.papers);
+                }
+            }
+        }
+
+        let deduped = deduplicate_hub_papers(all_papers);
+        let mut downloaded = 0usize;
+        let mut needs_repair = 0usize;
+
+        for paper in deduped.into_iter().take(6) {
+            let prior = self.science_record(
+                task,
+                attempt,
+                "prior_work",
+                &paper.title,
+                json!({
+                    "title": paper.title,
+                    "authors": paper.authors,
+                    "year": paper.year,
+                    "journal": paper.journal,
+                    "doi": paper.doi,
+                    "arxiv_id": paper.arxiv_id,
+                    "url": paper.url,
+                    "pdf_url": paper.pdf_url,
+                    "abstract": paper.abstract_text,
+                    "source": paper.source,
+                    "decision": "keep",
+                    "identity_verified": paper.doi.is_some() || paper.arxiv_id.is_some(),
+                    "seed_bootstrap": true
+                }),
+                EvidenceKind::Literature,
+                vec![],
+            )?;
+            let prior_ref = reference(&prior);
+            let _ = self.store.insert_record(&prior);
+
+            if downloaded >= 3 {
+                continue;
+            }
+            let save_dir = std::env::temp_dir()
+                .join("haopaper-seed-bootstrap")
+                .join(new_id());
+            let dl_req = HubDownloadRequest {
+                title: paper.title.clone(),
+                authors: paper.authors.clone(),
+                year: paper.year,
+                doi: paper.doi.clone(),
+                paper_id: Some(paper.id.clone()),
+                arxiv_id: paper.arxiv_id.clone(),
+                source: Some(paper.source.clone()),
+                pdf_url: paper.pdf_url.clone(),
+                url: Some(paper.url.clone()),
+            };
+            match hub_download_pdf(&dl_req, &save_dir, proxy.as_deref()).await {
+                Ok(HubDownloadOutcome::Downloaded { path, .. }) => {
+                    let store = Arc::clone(&self.store);
+                    let pid = task.project_id.clone();
+                    let imported = tokio::task::spawn_blocking(move || {
+                        store.import_papers(&new_id(), &pid, &[path])
+                    })
+                    .await?;
+                    if imported.is_ok() {
+                        downloaded += 1;
+                    }
+                }
+                Ok(HubDownloadOutcome::NeedsInstitutional {
+                    landing_url,
+                    las_url,
+                    vendor,
+                    reason,
+                }) => {
+                    needs_repair += 1;
+                    let failure = self.science_record(
+                        task,
+                        attempt,
+                        "literature_failure",
+                        &format!("{} · 待机构获取或补传 PDF", paper.title),
+                        json!({
+                            "state": "needs_institutional",
+                            "reason": reason,
+                            "paper_ref": prior_ref,
+                            "landing_url": landing_url,
+                            "las_url": las_url,
+                            "vendor": vendor,
+                            "doi": paper.doi,
+                            "title": paper.title,
+                        }),
+                        EvidenceKind::Literature,
+                        vec![prior_ref],
+                    )?;
+                    let _ = self.store.insert_record(&failure);
+                }
+                Err(err) => {
+                    needs_repair += 1;
+                    let failure = self.science_record(
+                        task,
+                        attempt,
+                        "literature_failure",
+                        &format!("{} · 下载失败", paper.title),
+                        json!({
+                            "state": "download_failed",
+                            "reason": err.to_string(),
+                            "paper_ref": prior_ref,
+                            "landing_url": paper.url,
+                            "doi": paper.doi,
+                            "title": paper.title,
+                        }),
+                        EvidenceKind::Literature,
+                        vec![prior_ref],
+                    )?;
+                    let _ = self.store.insert_record(&failure);
+                }
+            }
+        }
+        Ok((downloaded, needs_repair))
+    }
+
     pub(super) async fn ingestion_stage(
         &self,
         task: &ResearchTask,
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let sources = self.store.source_pdfs(&task.project_id)?;
+        let mut sources = self.store.source_pdfs(&task.project_id)?;
         let documents = self
             .store
             .latest_records(&task.project_id, "canonical_document")?;
         if sources.is_empty() && documents.is_empty() {
-            bail!("尚未导入 PDF 或 Markdown 全文，请添加论文后继续；没有文献不是科研方向不成立的证据");
+            let (downloaded, needs_repair) = self
+                .bootstrap_seed_papers(task, attempt, usage)
+                .await
+                .unwrap_or((0, 0));
+            sources = self.store.source_pdfs(&task.project_id)?;
+            if sources.is_empty() {
+                if needs_repair > 0 {
+                    bail!(
+                        "已从研究简述自动发现种子文献（其中 {needs_repair} 篇需机构授权或人工补传），请在「文献工坊 → 证据修复队列」绑定替换 PDF 或直接导入本地 PDF 后继续"
+                    );
+                }
+                if downloaded == 0 {
+                    bail!(
+                        "尚未导入 PDF 或 Markdown 全文，且冷启动检索未获取到开放获取 PDF；请到「文献工坊」检索/导入论文后继续（没有文献不是科研方向不成立的证据）"
+                    );
+                }
+            }
         }
         let mut children = vec![];
         let mut selected = vec![];
@@ -61,7 +326,22 @@ impl Engine {
             task.branch_id.as_deref(),
         )?;
         let mut review_refs = vec![];
+        let mut excluded_documents = vec![];
+        let mut skipped_documents = BTreeSet::new();
         for document in &selected {
+            if self
+                .store
+                .approved_pivot(&task.project_id, "skip_document", Some(&document.id))?
+                .is_some()
+            {
+                skipped_documents.insert(document.id.clone());
+                excluded_documents.push(json!({
+                    "document": reference(document),
+                    "title": document.title,
+                    "reason": "用户已确认跳过解析质量不合格的文档"
+                }));
+                continue;
+            }
             let doc_ref = serde_json::to_value(reference(document))?;
             if let Some(review) = reviews
                 .iter()
@@ -69,7 +349,19 @@ impl Engine {
                 .find(|r| r.body["document_ref"] == doc_ref)
             {
                 if review.body["usable_for_extraction"] != true {
-                    bail!("论文解析仍有质量问题需要处理：{}", review.body["issues"]);
+                    let reason = format!(
+                        "论文《{}》解析质量不合格：{}。同意则从本轮证据中排除该文档并继续；暂缓则保留该文档，待替换或补传更清晰的全文后重试。",
+                        document.title,
+                        review.body["issues"]
+                    );
+                    self.store.request_pivot(
+                        &new_id(),
+                        &task.project_id,
+                        "skip_document",
+                        Some(document.id.clone()),
+                        &reason,
+                    )?;
+                    bail!("{reason}");
                 }
                 review_refs.push(reference(review));
             } else {
@@ -86,7 +378,7 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
         }
-        let manifest=self.science_record(task,attempt,"document_set","本轮文献与解析范围",json!({"documents":selected.iter().map(reference).collect::<Vec<_>>(),"reviews":review_refs,"scope":"full_text_parsed","original_visual_review":"not_certified"}),EvidenceKind::Literature,selected.iter().map(reference).chain(review_refs).collect())?;
+        let manifest=self.science_record(task,attempt,"document_set","本轮文献与解析范围",json!({"documents":selected.iter().filter(|d|!skipped_documents.contains(&d.id)).map(reference).collect::<Vec<_>>(),"excluded_documents":excluded_documents,"reviews":review_refs,"scope":"full_text_parsed","original_visual_review":"not_certified"}),EvidenceKind::Literature,selected.iter().filter(|d|!skipped_documents.contains(&d.id)).map(reference).chain(review_refs).collect())?;
         let refs = vec![reference(&manifest)];
         self.finish_science_stage(
             task,
@@ -354,6 +646,28 @@ impl Engine {
                     .into_iter()
                     .map(|draft| (draft, reply.identity.clone(), reply.trace.clone())),
             );
+        }
+        let existing = self.store.stage_records_for_branch(
+            &task.project_id,
+            "evidence_claim",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let doc_count = existing
+            .iter()
+            .filter(|r| r.body["document_ref"] == json!(&doc_ref))
+            .count();
+        let budget = evidence_claim_budget(existing.len(), doc_count);
+        // shortcut: caps are read-then-trimmed per child, so same-document
+        // chunks running concurrently can overshoot by up to one chunk. Upgrade
+        // to a transactional counter if that overshoot ever matters.
+        if drafts.len() > budget {
+            drafts.sort_by(|a, b| {
+                b.0.confidence
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&a.0.confidence.unwrap_or(f64::NEG_INFINITY))
+            });
+            drafts.truncate(budget);
         }
         let mut records = vec![];
         for (draft, extraction_model, trace) in drafts {

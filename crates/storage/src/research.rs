@@ -19,18 +19,9 @@ impl Store {
                 "SELECT data FROM tasks WHERE project_id=?1 AND run_id=?2 AND status='UNKNOWN'",
                 params![project, run.id],
             )?;
-            let safe = [
-                "stage",
-                "idea_novelty",
-                "idea_debate",
-                "evidence_extract",
-                "document_review",
-                "idea_search",
-                "novelty_review",
-            ];
             let mut acknowledged = 0u64;
             for task in &mut tasks {
-                if !safe.contains(&task.kind.as_str()) {
+                if !model_task_kind(&task.kind) || external_effect_task(task) {
                     continue;
                 }
                 let Some(attempt_id) = task.attempt_id.clone() else {
@@ -116,7 +107,7 @@ impl Store {
                 .ok_or_else(|| anyhow::anyhow!("边界建议缺少来源任务"))?;
             let source_attempt: TaskAttempt =
                 read_one(tx, "SELECT data FROM attempts WHERE id=?1", [attempt_id])?;
-            let source_task: ResearchTask = read_one(
+            let mut source_task: ResearchTask = read_one(
                 tx,
                 "SELECT data FROM tasks WHERE id=?1",
                 [&source_attempt.task_id],
@@ -133,7 +124,7 @@ impl Store {
             if in_flight_count(tx, &run.id)? != 0 {
                 bail!("仍有任务在执行或状态未知，不能重排研究路线");
             }
-            let restart_stage = scope_recheck_stage(&proposal, source_task.stage)?;
+            let restart_stage = source_task.stage;
             let latest_revision: u32 = tx.query_row(
                 "SELECT coalesce(max(revision),0) FROM records WHERE id=?1",
                 [&proposal.id],
@@ -154,7 +145,7 @@ impl Store {
                 id: new_id(),
                 project_id: project_id.into(),
                 run_id: Some(run.id.clone()),
-                branch_id: None,
+                branch_id: proposal.branch_id.clone(),
                 revision: 1,
                 research_revision: run.research_revision,
                 kind: "scope_change_decision".into(),
@@ -172,32 +163,22 @@ impl Store {
                 created_at: now(),
             };
             insert_record(tx, &decision)?;
-            let recheck_id = new_id();
-            let recheck_reason = format!("用户拒绝范围变更，保持原始研究目标：{reason}");
-            insert_task(
-                tx,
-                &ResearchTask {
-                    id: recheck_id.clone(),
-                    project_id: project_id.into(),
-                    run_id: run.id.clone(),
-                    branch_id: None,
-                    research_revision: run.research_revision,
-                    stage: run.stage,
-                    kind: "recheck_stage".into(),
-                    status: TaskStatus::Queued,
-                    input: value!({"restart_stage":restart_stage,"reason":recheck_reason}),
-                    dependencies: vec![],
-                    created_at: now(),
-                    updated_at: now(),
-                    reason: None,
-                    attempt_id: None,
-                },
-            )?;
-            if run.status != RunStatus::Paused {
-                run.status = RunStatus::Blocked;
+            // Keeping the original scope must not bump the research revision or
+            // restart ideation: re-queue the failed stage task so the current
+            // stage resumes with the proposal recorded as declined. The stage
+            // prompt dedupes re-raising the same proposal.
+            let resume_reason = format!("用户拒绝范围变更，保持原始研究目标，从当前阶段继续：{reason}");
+            source_task.status = TaskStatus::Queued;
+            source_task.reason = Some(resume_reason);
+            source_task.attempt_id = None;
+            source_task.updated_at = now();
+            if let Some(input) = source_task.input.as_object_mut() {
+                input.remove("resume_after");
             }
+            put_task(tx, &source_task)?;
+            run.status = RunStatus::Running;
             run.reason = Some(format!(
-                "用户选择保留原始研究目标，正在准备从「{}」重审",
+                "用户选择保留原始研究目标，正在从「{}」继续",
                 restart_stage.label()
             ));
             run.updated_at = now();
@@ -207,14 +188,14 @@ impl Store {
                 Some(project_id),
                 "scope_change_decided",
                 &decision.id,
-                &value!({"decision":"rejected","proposal":proposal_ref,"restart_stage":restart_stage,"recheck_task":recheck_id}),
+                &value!({"decision":"rejected","proposal":proposal_ref,"restart_stage":restart_stage,"resume_task":source_task.id}),
             )?;
             Ok(value!({
                 "decision": "rejected",
                 "proposal": ObjectRef { id: resolved.id, revision: resolved.revision },
                 "record": ObjectRef { id: decision.id, revision: decision.revision },
                 "restart_stage": restart_stage,
-                "recheck_task": recheck_id,
+                "resume_task": source_task.id,
             }))
         })
     }
@@ -697,7 +678,17 @@ impl Store {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         // Paused, blocked, or cancelling runs with unresolved work continue to occupy a slot.
-        let occupied: i64=tx.query_row("SELECT count(DISTINCT r.project_id) FROM runs r WHERE r.status='RUNNING' OR EXISTS(SELECT 1 FROM tasks t WHERE t.run_id=r.id AND t.kind!='chat' AND t.status IN ('DISPATCHING','RUNNING','UNKNOWN','CANCEL_REQUESTED'))",[],|r|r.get(0))?;
+        // Occupancy is counted per project: admitting a queued run of a project that
+        // already occupies a slot (for example after a manual recheck) adds no new
+        // project and must not deadlock against its own in-flight work.
+        let occupied: std::collections::BTreeSet<String> = read_many::<String, _>(
+            &tx,
+            "SELECT DISTINCT json_quote(r.project_id) FROM runs r WHERE r.status='RUNNING' OR EXISTS(SELECT 1 FROM tasks t WHERE t.run_id=r.id AND t.kind!='chat' AND t.status IN ('DISPATCHING','RUNNING','UNKNOWN','CANCEL_REQUESTED'))",
+            [],
+        )?
+        .into_iter()
+        .collect();
+        let mut slots = occupied.len();
         let mut queued: Vec<ResearchRun> = read_many(
             &tx,
             "SELECT r.data FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.status='QUEUED' AND p.archived=0 ORDER BY r.queued_at",
@@ -705,11 +696,17 @@ impl Store {
         )?;
         let mut admitted = vec![];
         for run in &mut queued {
-            if admitted.len() + occupied as usize >= max {
-                break;
+            let already_occupies = occupied.contains(&run.project_id);
+            if !already_occupies && slots >= max {
+                // Earlier queued projects may be waiting for a slot, but a later
+                // run of an occupying project adds no new project and can proceed.
+                continue;
             }
             if run.owner_id != self.instance_id || run.handed_off {
                 continue;
+            }
+            if !already_occupies {
+                slots += 1;
             }
             run.status = RunStatus::Running;
             run.reason = None;
@@ -1245,10 +1242,28 @@ impl Store {
                             .zip(next_position)
                             .is_some_and(|(current, following)| following <= current)
                         {
-                            if pilot.revision_rounds >= pilot.max_revision_rounds {
+                            // A repair started from the simulation design or later
+                            // is charged to the code budget, not the theory budget.
+                            let simulation_repair = Stage::SIMULATION
+                                .iter()
+                                .position(|stage| *stage == task.stage)
+                                .zip(
+                                    Stage::SIMULATION
+                                        .iter()
+                                        .position(|stage| *stage == Stage::SimulationDesign),
+                                )
+                                .is_some_and(|(current, design)| current >= design);
+                            let used = if simulation_repair {
+                                pilot.code_revision_rounds
+                            } else {
+                                pilot.revision_rounds
+                            };
+                            if used >= pilot.max_revision_rounds {
                                 enqueue_next = false;
                                 pilot_stop = Some("revision_limit");
                                 branch.status = BranchStatus::Blocked;
+                            } else if simulation_repair {
+                                pilot.code_revision_rounds += 1;
                             } else {
                                 pilot.revision_rounds += 1;
                             }
@@ -1276,7 +1291,7 @@ impl Store {
                 research_revision: attempt.research_revision,
                 kind: "stage_gate".into(),
                 title: format!("{} · 阶段检查", task.stage.label()),
-                body: value!({"stage":task.stage,"checks":checks,"next":if enqueue_next { Some(next) } else { None },"pilot_stop":pilot_stop}),
+                body: value!({"stage":task.stage,"checks":checks,"next":next,"enqueued":enqueue_next,"pilot_stop":pilot_stop}),
                 evidence_kind: EvidenceKind::Inference,
                 applicability: Applicability::Current,
                 source_refs: vec![],
@@ -1450,6 +1465,7 @@ impl Store {
             run.reason = Some(error.into());
         }
         if task.kind != "chat"
+            && task.kind != "export_project"
             && task.input["manual_candidate_review"] != true
             && task.branch_id.is_none()
             && run.status == RunStatus::Running
@@ -1457,9 +1473,7 @@ impl Store {
         {
             run.status = RunStatus::Blocked;
             run.reason = Some(error.into());
-            if unknown
-                && (task.stage == Stage::SimulationExecution || task.kind == "browser_action")
-            {
+            if unknown && external_effect_task(&task) {
                 run.recovery_pending = true;
             }
         }
@@ -1570,27 +1584,8 @@ impl Store {
     }
 }
 
-fn scope_recheck_stage(proposal: &Record, source_stage: Stage) -> Result<Stage> {
-    let restart_stage = match proposal.body.get("restart_stage") {
-        Some(value) => serde_json::from_value(value.clone())?,
-        None => match source_stage {
-            Stage::ModelDebate => Stage::IdeaGeneration,
-            Stage::TheoryVerification | Stage::ResearchIteration => Stage::TheoryFormulation,
-            _ => bail!("边界建议缺少安全的重审阶段"),
-        },
-    };
-    let source_position = Stage::SIMULATION
-        .iter()
-        .position(|stage| *stage == source_stage)
-        .context("边界建议来源阶段不属于科研路线")?;
-    let restart_position = Stage::SIMULATION
-        .iter()
-        .position(|stage| *stage == restart_stage)
-        .context("边界建议的重审阶段不属于科研路线")?;
-    if restart_position > source_position || restart_stage == Stage::Closed {
-        bail!("边界建议只能从来源阶段或更早阶段重新核对");
-    }
-    Ok(restart_stage)
+fn external_effect_task(task: &ResearchTask) -> bool {
+    task.stage == Stage::SimulationExecution || task.kind == "browser_action"
 }
 
 fn model_task_kind(kind: &str) -> bool {

@@ -3,6 +3,58 @@ use serde::Deserialize;
 
 const IDEA_CONTRACT: &str = "候选字段：title、research_question、real_world_problem、importance、challenged_assumption、new_mechanism、mathematical_core、expected_theoretical_contribution、expected_engineering_contribution、why_now、novelty_hypothesis、falsifier、minimum_pilot、simulation_plan、failure_value 为字符串；hardware_plan 为字符串或 null；risks 为字符串数组；closest_prior_work、limitation_refs 和 evidence_refs 为 {id,revision} 引用数组。limitation_refs 应指向输入中实际列出的研究瓶颈，不能虚构；旧项目没有瓶颈记录时可为空。必须有具体可证伪预测，不能只替换模型、扩大参数或换数据集。未知近邻工作可暂为空，后续联网核查。";
 
+/// Keeps only the first `MAX_VERIFIED_IDEAS` candidates in literature
+/// verification, ranked by first creation time and stable id so a revised
+/// candidate keeps its place across revisions; the rest are returned so the
+/// caller can record them as explicitly unverified.
+fn split_verification_scope(mut ideas: Vec<Record>) -> (Vec<Record>, Vec<Record>) {
+    if ideas.len() <= MAX_VERIFIED_IDEAS {
+        return (ideas, vec![]);
+    }
+    ideas.sort_by(|a, b| {
+        first_created(a)
+            .cmp(first_created(b))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let deferred = ideas.split_off(MAX_VERIFIED_IDEAS);
+    (ideas, deferred)
+}
+
+/// Revision copies carry their first creation time in the body, because their
+/// `created_at` is re-stamped on every research revision.
+fn first_created(record: &Record) -> &str {
+    record.body["first_created_at"]
+        .as_str()
+        .unwrap_or(&record.created_at)
+}
+
+/// Caps the search queries one candidate may send to every literature source.
+fn bound_queries(mut queries: Vec<String>) -> Vec<String> {
+    queries.truncate(MAX_QUERIES_PER_IDEA);
+    queries
+}
+
+/// Splits the revision-wide prior-work pool evenly across the ideas that enter
+/// verification, so one idea's many hits cannot starve another idea's review.
+fn prior_work_budget(carried: usize) -> usize {
+    MAX_PRIOR_WORK_PER_REVISION.div_ceil(carried.max(1))
+}
+
+/// A candidate is debated once any debate record exists for it, including an
+/// out-of-scope one the user decided against; otherwise the stage would defer
+/// to the same finished child task on every dispatch.
+fn undebated<'a>(eligible: &[&'a Record], debates: &[Record]) -> Vec<&'a Record> {
+    eligible
+        .iter()
+        .copied()
+        .filter(|idea| {
+            !debates
+                .iter()
+                .any(|s| s.body["idea_ref"] == json!(reference(idea)))
+        })
+        .collect()
+}
+
 impl Engine {
     pub(super) async fn idea_stage(
         &self,
@@ -62,7 +114,7 @@ impl Engine {
             reason: String,
         }
         let reply:ScienceReply<Clusters>=self.science_json(task,attempt,Some("reviewer"),
-            "按机制聚类并去除重复。每个原始候选必须恰好属于一个 cluster；representative 必须也是该组成员。只合并实质相同的机制，不做没有证据的科学淘汰。以保留至少 10 个不同机制为探索目标，但合格数量据实记录，不凑数。输出 {\"clusters\":[{\"representative\":{id,revision},\"members\":[{id,revision}],\"reason\":字符串}],\"exploration_gaps\":[字符串]}。",
+            "按机制聚类并去除重复。每个原始候选必须恰好属于一个 cluster；representative 必须也是该组成员。只合并实质相同的机制，不做没有证据的科学淘汰。以保留至少 5 个不同机制为探索目标，但合格数量据实记录，不凑数。输出 {\"clusters\":[{\"representative\":{id,revision},\"members\":[{id,revision}],\"reason\":字符串}],\"exploration_gaps\":[字符串]}。",
             json!({"context":self.science_context(task,&["research_context","problem_map"] )?,"raw_ideas":raw.iter().map(compact_record).collect::<Vec<_>>()}),&BTreeSet::new(),usage).await?;
         let known = raw.iter().map(reference).collect::<BTreeSet<_>>();
         let mut covered = BTreeSet::new();
@@ -99,7 +151,7 @@ impl Engine {
             bail!("聚类未覆盖全部原始候选");
         }
         let count = records.len();
-        let summary=self.science_record(task,attempt,"idea_exploration","候选探索范围",json!({"raw":raw.len(),"deduplicated":count,"target_distinct":10,"pending_verification":count,"exploration_gaps":reply.value.exploration_gaps}),EvidenceKind::Inference,vec![reply.trace])?;
+        let summary=self.science_record(task,attempt,"idea_exploration","候选探索范围",json!({"raw":raw.len(),"deduplicated":count,"target_distinct":5,"pending_verification":count,"exploration_gaps":reply.value.exploration_gaps}),EvidenceKind::Inference,vec![reply.trace])?;
         let refs = vec![reference(&summary)];
         records.push(summary);
         self.finish_science_stage(
@@ -142,7 +194,7 @@ impl Engine {
                         .is_ok()
             })
             .collect::<Vec<_>>();
-        let reply:ScienceReply<Ideas>=self.science_json_checked(task,attempt,Some("proposer"),&format!("围绕指定机制视角探索约 6 个原始候选。整个首批以 20—30 个原始候选、至少 10 个不同机制为探索目标；质量不足时据实少留。输出 {{\"ideas\":[候选对象],\"gaps\":[字符串]}}。{IDEA_CONTRACT}"),
+        let reply:ScienceReply<Ideas>=self.science_json_checked(task,attempt,Some("proposer"),&format!("围绕指定机制视角探索约 3 个原始候选。整个首批以 8—12 个原始候选、至少 5 个不同机制为探索目标；质量不足时据实少留。输出 {{\"ideas\":[候选对象],\"gaps\":[字符串]}}。{IDEA_CONTRACT}"),
             json!({"focus":task.input["focus"],"context":self.science_context(task,&["research_context","problem_map","research_landscape","research_limitation"] )?}),&BTreeSet::new(),usage,|value:&Ideas| {
                 for idea in &value.ideas {
                     idea.validate()?;
@@ -187,18 +239,51 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let ideas = self.store.stage_records_for_branch(
+        let (ideas, deferred) = split_verification_scope(self.store.stage_records_for_branch(
             &task.project_id,
             "candidate_idea",
             task.research_revision,
             task.branch_id.as_deref(),
-        )?;
+        )?);
         let searches = self.store.stage_records_for_branch(
             &task.project_id,
             "idea_search",
             task.research_revision,
             task.branch_id.as_deref(),
         )?;
+        let unverified = deferred
+            .iter()
+            .filter(|idea| {
+                !searches
+                    .iter()
+                    .any(|r| r.body["idea_ref"] == json!(reference(idea)))
+            })
+            .collect::<Vec<_>>();
+        if !unverified.is_empty()
+            && !self
+                .store
+                .stage_records_for_branch(
+                    &task.project_id,
+                    "idea_exploration",
+                    task.research_revision,
+                    task.branch_id.as_deref(),
+                )?
+                .iter()
+                .any(|r| r.body["scope"] == "literature_verification")
+        {
+            // Bounded verification keeps the run finite; the rest stay
+            // explicitly unverified instead of being dropped silently.
+            let record = self.science_record(
+                task,
+                attempt,
+                "idea_exploration",
+                "未纳入本轮联网核查的候选",
+                json!({"scope":"literature_verification","carried":ideas.iter().map(reference).collect::<Vec<_>>(),"not_verified":unverified.iter().map(|r|json!({"ref":reference(r),"title":r.title})).collect::<Vec<_>>(),"reason":format!("单次运行进入联网核查的候选上限为 {MAX_VERIFIED_IDEAS} 个；其余候选保持未核查状态，不作为创新结论")}),
+                EvidenceKind::Inference,
+                unverified.iter().map(|r| reference(r)).collect(),
+            )?;
+            self.store.insert_record(&record)?;
+        }
         let children = ideas
             .iter()
             .filter(|idea| {
@@ -259,7 +344,7 @@ impl Engine {
             )
         } else {
             let reply:ScienceReply<Queries>=self.science_json(task,attempt,Some("literature"),
-            "为候选生成多角度英文论文检索式，覆盖核心机制、研究问题、数学模型、应用场景、最近 baseline、关键假设、目标指标、同义词以及新旧术语。初批给出 4—6 条，每条使用 3—8 个核心术语，不写长句或检索平台不支持的布尔表达式。查询用于查找近邻和反驳材料。输出严格 JSON {\"queries\":[字符串]}，不要尾逗号。",
+            "为候选生成多角度英文论文检索式，覆盖核心机制、研究问题、数学模型、应用场景、最近 baseline、关键假设、目标指标、同义词以及新旧术语。初批给出 3—4 条，每条使用 3—8 个核心术语，不写长句或检索平台不支持的布尔表达式。查询用于查找近邻和反驳材料。输出严格 JSON {\"queries\":[字符串]}，不要尾逗号。",
             json!({"idea":compact_record(&idea),"context":self.science_context(task,&["research_context"] )?,"revision_reason":self.store.run(&task.run_id)?.reason}),&BTreeSet::new(),usage).await?;
             if reply.value.queries.is_empty() {
                 bail!("候选核查没有生成检索词");
@@ -278,6 +363,7 @@ impl Engine {
             self.store.insert_record(&plan)?;
             (queries, plan_ref)
         };
+        let queries = bound_queries(queries);
         let settings = self.execution_settings(task, attempt)?;
         let mut keys = BTreeMap::new();
         for service in &settings.services {
@@ -327,10 +413,42 @@ impl Engine {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let previous_work =
-            self.store
-                .latest_attempt_records(&task.project_id, &attempt.id, "prior_work")?;
+        let previous_work = self.store.stage_records_for_branch(
+            &task.project_id,
+            "prior_work",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
         let mut work_refs = previous_work.iter().map(reference).collect::<Vec<_>>();
+        let carried = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "candidate_idea",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .len()
+            .min(MAX_VERIFIED_IDEAS);
+        let idea_traces = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "search_trace",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .into_iter()
+            .filter(|trace| trace.source_refs.iter().any(|r| r.id == idea_ref.id))
+            .map(|trace| reference(&trace))
+            .collect::<BTreeSet<_>>();
+        let own_work = previous_work
+            .iter()
+            .filter(|work| work.source_refs.iter().any(|r| idea_traces.contains(r)))
+            .count();
+        let mut work_slots = prior_work_budget(carried)
+            .saturating_sub(own_work)
+            .min(MAX_PRIOR_WORK_PER_REVISION.saturating_sub(work_refs.len()));
         let mut papers = previous_work
             .iter()
             .map(|r| {
@@ -351,7 +469,7 @@ impl Engine {
                 .cloned()
                 .collect::<Vec<_>>();
             let mut wait = 0;
-            for trace in search.search(query, &pending, 8).await {
+            for trace in search.search(query, &pending, SEARCH_RESULTS_PER_QUERY).await {
                 wait = wait.max(trace.retry_after_seconds.unwrap_or(0));
                 let r = self.science_record(
                     task,
@@ -372,6 +490,12 @@ impl Engine {
                     if !papers.insert(identity) {
                         continue;
                     }
+                    // The revision-wide pool is bounded; extra hits stay in
+                    // the search trace without becoming prior_work records.
+                    if work_slots == 0 {
+                        continue;
+                    }
+                    work_slots -= 1;
                     let record = self.science_record(
                         task,
                         attempt,
@@ -419,12 +543,29 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
-        let ideas = self.store.stage_records_for_branch(
+        let searches = self.store.stage_records_for_branch(
             &task.project_id,
-            "candidate_idea",
+            "idea_search",
             task.research_revision,
             task.branch_id.as_deref(),
         )?;
+        // Candidates above the verification cap have no search receipt and
+        // must not be reviewed as if they had been checked.
+        let ideas = self
+            .store
+            .stage_records_for_branch(
+                &task.project_id,
+                "candidate_idea",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?
+            .into_iter()
+            .filter(|idea| {
+                searches
+                    .iter()
+                    .any(|r| r.body["idea_ref"] == json!(reference(idea)))
+            })
+            .collect::<Vec<_>>();
         let reviews = self.store.stage_records_for_branch(
             &task.project_id,
             "novelty_review",
@@ -639,26 +780,18 @@ impl Engine {
             task.research_revision,
             task.branch_id.as_deref(),
         )?;
-        let scope_rejected = self
-            .store
-            .stage_records_for_branch(
-                &task.project_id,
-                "scope_change_decision",
-                task.research_revision,
-                task.branch_id.as_deref(),
-            )?
-            .iter()
-            .any(|record| record.body["decision"] == "rejected");
+        let scope_rejected = self.scope_declined(task)?;
         // A user decision to keep the original scope excludes the out-of-
         // scope candidate from downstream selection while preserving its
         // debate and proposal records for auditability.
         let sessions = if scope_rejected {
             all_sessions
-                .into_iter()
+                .iter()
+                .cloned()
                 .filter(|record| record.body["judgment"]["conforms_to_user_scope"] != false)
                 .collect::<Vec<_>>()
         } else {
-            all_sessions
+            all_sessions.clone()
         };
         let eligible = ideas
             .iter()
@@ -668,13 +801,8 @@ impl Engine {
                 })
             })
             .collect::<Vec<_>>();
-        let children = eligible
-            .iter()
-            .filter(|idea| {
-                !sessions
-                    .iter()
-                    .any(|s| s.body["idea_ref"] == json!(reference(idea)))
-            })
+        let children = undebated(&eligible, &all_sessions)
+            .into_iter()
             .map(|idea| {
                 self.science_child(
                     task,
@@ -754,12 +882,18 @@ impl Engine {
             let old = self.store.record(&task.project_id, &old_ref)?;
             let reply:ScienceReply<CandidateIdea>=self.science_json(task,attempt,Some("proposer"),&format!("根据正式辩论的反驳和必需变化修订候选。在用户原始目标与限制内改变方法或机制，不能修改明确要求。输出完整候选对象。{IDEA_CONTRACT}"),json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"previous_idea":compact_record(&old),"debate":compact_record(session)}),&BTreeSet::new(),usage).await?;
             reply.value.validate()?;
+            let first_created_at = old.body["first_created_at"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| old.created_at.clone());
             let mut revised = old.clone();
             revised.revision += 1;
-            revised.created_at = now();
+            // Keep the first-created timestamp: verification scope ranks carried
+            // candidates by creation time, so a revised candidate must not be
+            // pushed behind the cap and left unverified.
             revised.attempt_id = Some(attempt.id.clone());
             revised.title = reply.value.title.clone();
-            revised.body = json!({"idea":reply.value,"novelty_status":"unverified","revision_reason":session.body["judgment"]["required_changes"]});
+            revised.body = json!({"idea":reply.value,"novelty_status":"unverified","revision_reason":session.body["judgment"]["required_changes"],"first_created_at":first_created_at});
             revised.source_refs = vec![old_ref, reference(session), reply.trace];
             self.store.insert_record(&revised)?;
         }
@@ -1191,6 +1325,80 @@ mod contract_tests {
     }
 
     #[test]
+    fn verification_scope_and_queries_are_bounded() {
+        let idea = |title: &str, created: &str| Record {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: None,
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "candidate_idea".into(),
+            title: title.into(),
+            body: json!({}),
+            evidence_kind: EvidenceKind::Hypothesis,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: created.into(),
+        };
+        let (carried, deferred) = split_verification_scope(
+            (0..MAX_VERIFIED_IDEAS + 3)
+                .map(|i| {
+                    idea(
+                        &format!("idea-{i}"),
+                        &format!("2026-01-01T00:00:{:02}.000Z", i),
+                    )
+                })
+                .collect(),
+        );
+        assert_eq!(carried.len(), MAX_VERIFIED_IDEAS);
+        assert_eq!(
+            deferred.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["idea-6", "idea-7", "idea-8"]
+        );
+        // A revision copy re-stamps created_at, but the candidate keeps its
+        // first-created rank and must not fall outside the verification cap.
+        let mut revised = idea("revised", "2026-01-03T00:00:00.000Z");
+        revised.body["first_created_at"] = json!("2026-01-01T00:00:02.500Z");
+        let (carried, deferred) = split_verification_scope(vec![
+            idea("a", "2026-01-01T00:00:00.000Z"),
+            idea("b", "2026-01-01T00:00:01.000Z"),
+            revised,
+            idea("c", "2026-01-01T00:00:03.000Z"),
+            idea("d", "2026-01-01T00:00:04.000Z"),
+            idea("e", "2026-01-01T00:00:05.000Z"),
+            idea("f", "2026-01-01T00:00:06.000Z"),
+        ]);
+        assert!(carried.iter().any(|r| r.title == "revised"));
+        assert_eq!(
+            deferred.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["f"]
+        );
+        let (carried, deferred) = split_verification_scope(vec![
+            idea("only", "2026-01-01T00:00:00.000Z"),
+            idea("second", "2026-01-01T00:00:01.000Z"),
+        ]);
+        assert_eq!((carried.len(), deferred.len()), (2, 0));
+
+        let queries = bound_queries((0..7).map(|i| format!("q{i}")).collect());
+        assert_eq!(queries.len(), MAX_QUERIES_PER_IDEA);
+        assert_eq!(queries.last().map(String::as_str), Some("q3"));
+
+        // Every carried idea gets an equal share of the shared prior-work pool.
+        assert_eq!(prior_work_budget(1), MAX_PRIOR_WORK_PER_REVISION);
+        assert_eq!(
+            prior_work_budget(MAX_VERIFIED_IDEAS),
+            MAX_PRIOR_WORK_PER_REVISION.div_ceil(MAX_VERIFIED_IDEAS)
+        );
+        assert!(
+            prior_work_budget(MAX_VERIFIED_IDEAS) > 0
+                && prior_work_budget(MAX_VERIFIED_IDEAS) * MAX_VERIFIED_IDEAS
+                    >= MAX_PRIOR_WORK_PER_REVISION
+        );
+    }
+
+    #[test]
     fn comparison_material_has_only_current_work_refs() {
         let old = ObjectRef {
             id: new_id(),
@@ -1225,5 +1433,40 @@ mod contract_tests {
             material["body"]["full_text"]["evidence"][0]["body"]["quote"],
             "an exact quote"
         );
+    }
+
+    #[test]
+    fn out_of_scope_debate_counts_as_debated() {
+        let base = Record {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: None,
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "candidate_idea".into(),
+            title: "idea".into(),
+            body: json!({}),
+            evidence_kind: EvidenceKind::Inference,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        let other = Record {
+            id: new_id(),
+            ..base.clone()
+        };
+        let out_of_scope = Record {
+            id: new_id(),
+            kind: "debate".into(),
+            body: json!({"idea_ref":reference(&base),"judgment":{"verdict":"insufficient_evidence","conforms_to_user_scope":false}}),
+            ..base.clone()
+        };
+        assert!(undebated(&[&base], std::slice::from_ref(&out_of_scope)).is_empty());
+        let missing = undebated(&[&base, &other], std::slice::from_ref(&out_of_scope));
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].id, other.id);
+        assert_eq!(undebated(&[&base], &[]).len(), 1);
     }
 }

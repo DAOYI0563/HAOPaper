@@ -816,26 +816,60 @@ impl Engine {
             Command::ParsePaper {
                 project_id,
                 artifact_id,
-                model: _,
-                language: _,
+                model,
+                language,
             } => {
                 let artifact = self.store.artifact(&project_id, &artifact_id)?;
                 if artifact.kind != "source_pdf" {
                     bail!("此材料不是原始 PDF");
                 }
                 let settings = self.store.settings()?;
-                let (config, _, _) = self.resolve_oxr_service(&settings, None)?;
-                self.store.enqueue_manual_task(
-                    id,
-                    &project_id,
-                    "parse_paper",
-                    json!({
-                        "artifact_id": artifact_id,
-                        "model": "oxr",
-                        "language": "auto",
-                        "service_config": config
-                    }),
-                )
+                let req_model = model.trim();
+                let req_lang = if language.trim().is_empty() {
+                    "auto"
+                } else {
+                    language.trim()
+                };
+                let wants_mineru = req_model.eq_ignore_ascii_case("mineru")
+                    || req_model.eq_ignore_ascii_case("pipeline")
+                    || req_model.eq_ignore_ascii_case("vlm");
+                if wants_mineru {
+                    let mineru = settings
+                        .services
+                        .iter()
+                        .find(|s| s.kind == "mineru" && s.enabled)
+                        .cloned()
+                        .context("未在「系统与引擎 → 文献引擎」中启用 MinerU 服务")?;
+                    let mode = if req_model.eq_ignore_ascii_case("mineru") {
+                        "vlm"
+                    } else {
+                        req_model
+                    };
+                    self.store.enqueue_manual_task(
+                        id,
+                        &project_id,
+                        "parse_paper",
+                        json!({
+                            "artifact_id": artifact_id,
+                            "model": mode,
+                            "language": req_lang,
+                            "service_config": mineru
+                        }),
+                    )
+                } else {
+                    let (config, _, _) = self.resolve_oxr_service(&settings, None)?;
+                    self.store.enqueue_manual_task(
+                        id,
+                        &project_id,
+                        "parse_paper",
+                        json!({
+                            "artifact_id": artifact_id,
+                            "model": "oxr",
+                            "language": req_lang,
+                            "service_config": config
+                        }),
+                    )
+                }
             }
             Command::ImportMarkdown {
                 project_id,

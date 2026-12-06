@@ -500,6 +500,85 @@ pub struct ImpactDecision {
     pub reason: String,
 }
 
+/// Experiment parameters are passed verbatim to generated code. Values must be
+/// machine-readable scalars (numbers, booleans, or single ASCII tokens) and
+/// nested containers of them. Prose, formulas and comparing sentences belong in
+/// the experiment's textual conditions; the code cannot parse them.
+pub fn validate_execution_parameters(parameters: &serde_json::Value) -> AppResult<()> {
+    let object = parameters.as_object().ok_or_else(|| {
+        AppError::new("invalid_parameters", "实验参数必须是 JSON 对象")
+    })?;
+    for (key, value) in object {
+        if !is_machine_identifier(key) {
+            return Err(AppError::new(
+                "invalid_parameters",
+                format!("实验参数名 {key:?} 必须是英文字母、数字或下划线组成的标识符"),
+            ));
+        }
+        validate_parameter_value(key, value)?;
+    }
+    Ok(())
+}
+
+pub fn is_machine_identifier(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !key.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn validate_parameter_value(path: &str, value: &serde_json::Value) -> AppResult<()> {
+    let readable = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 64
+            && text
+                .chars()
+                .all(|c| c.is_ascii() && !c.is_whitespace() && !c.is_control())
+    };
+    match value {
+        serde_json::Value::Number(number) if number.as_f64().is_some_and(f64::is_finite) => Ok(()),
+        serde_json::Value::Bool(_) => Ok(()),
+        serde_json::Value::String(text) if readable(text) => Ok(()),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, item)| validate_parameter_value(&format!("{path}[{index}]"), item)),
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                if !is_machine_identifier(key) {
+                    return Err(AppError::new(
+                        "invalid_parameters",
+                        format!("实验参数 {path}.{key:?} 的参数名必须是英文字母、数字或下划线"),
+                    ));
+                }
+                validate_parameter_value(&format!("{path}.{key}"), item)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::String(text) => Err(AppError::new(
+            "invalid_parameters",
+            format!(
+                "实验参数 {path} 必须是数字、布尔值或机器可读标识符（不能包含空格、中文或说明文字）：{:?}；说明请放入 tests 或 comparison_conditions",
+                truncate_parameter(text)
+            ),
+        )),
+        serde_json::Value::Null => Err(AppError::new(
+            "invalid_parameters",
+            format!("实验参数 {path} 不能为 null；请给出具体值或从参数中移除"),
+        )),
+        serde_json::Value::Number(_) => Err(AppError::new(
+            "invalid_parameters",
+            format!("实验参数 {path} 不是有限数值"),
+        )),
+    }
+}
+
+fn truncate_parameter(text: &str) -> String {
+    text.chars().take(60).collect()
+}
+
 impl ExperimentDesign {
     pub fn validate(&self, theory: &TheoryPackage) -> AppResult<()> {
         if !["exploration", "validation"].contains(&self.purpose.as_str())
@@ -538,6 +617,7 @@ impl ExperimentDesign {
             if e.seeds.is_empty() {
                 return Err(AppError::new("missing_seeds", "实验必须明确随机数设置"));
             }
+            validate_execution_parameters(&e.parameters)?;
         }
         if covered != known {
             return Err(AppError::new(

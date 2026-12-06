@@ -1,6 +1,30 @@
 use super::*;
 use serde_json::json as value;
 
+/// Candidate bodies cite limiting records and evidence directly. A pilot branch
+/// must inherit those citations too, not only the candidate's source_refs.
+fn collect_body_refs(value: &serde_json::Value, refs: &mut Vec<ObjectRef>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.len() == 2 && map.contains_key("id") && map.contains_key("revision") {
+                if let Ok(reference) = serde_json::from_value::<ObjectRef>(value.clone()) {
+                    refs.push(reference);
+                }
+            } else {
+                for child in map.values() {
+                    collect_body_refs(child, refs);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                collect_body_refs(child, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Store {
     /// Freeze explicit ancestor evidence and queue this branch without changing the trunk cursor.
     pub fn start_branch(
@@ -29,6 +53,12 @@ impl Store {
             let mut refs = evidence_refs.clone();
             if let Some(pilot) = &branch.pilot {
                 refs.push(pilot.candidate_ref.clone());
+                let candidate: Record = read_one(
+                    tx,
+                    "SELECT data FROM records WHERE project_id=?1 AND id=?2 AND revision=?3",
+                    params![project, pilot.candidate_ref.id, pilot.candidate_ref.revision],
+                )?;
+                collect_body_refs(&candidate.body, &mut refs);
                 let related: Vec<Record> = read_many(tx, "SELECT data FROM records WHERE project_id=?1 AND kind IN ('idea_search','novelty_review') ORDER BY created_at,rowid", [project])?;
                 for kind in ["idea_search", "novelty_review"] {
                     if let Some(record) = related.iter().rev().find(|record| record.kind == kind
@@ -517,6 +547,7 @@ impl Store {
                 | "expand_scope"
                 | "export_complete"
                 | "resume_unknown"
+                | "skip_document"
                 | "merge_branch"
                 | "prune_branch"
         ) {
@@ -855,7 +886,7 @@ impl Store {
                 research_revision:project_row.revision, score:None, metric:None, dev_metric:None,
                 test_metric:None, trunk_metric:None, merge_margin:None, held_out_ref:None,
                 test_locked_at:None, evidence_refs:vec![candidate_ref.clone()], execution:None,
-                evaluation:None, pilot:Some(CandidatePilot { candidate_ref, max_revision_rounds, revision_rounds:0, max_experiment_shards, completed_at:None }),
+                evaluation:None, pilot:Some(CandidatePilot { candidate_ref, max_revision_rounds, revision_rounds:0, code_revision_rounds:0, max_experiment_shards, completed_at:None }),
                 merge_reason:None, prune_reason:None, created_at:at.clone(), updated_at:at,
             };
             tx.execute("INSERT INTO branches VALUES (?1,?2,?3,?4,?5,?6,?7,?8)", params![branch.id,branch.project_id,branch.run_id,branch.parent_id,enum_name(branch.status)?,branch.created_at,branch.updated_at,json(&branch)?])?;

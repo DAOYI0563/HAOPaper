@@ -214,6 +214,66 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn unverified_prior_work_acquisition_is_recorded_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(root.path().join("workspace")).unwrap());
+        let engine = Engine::new(
+            store.clone(),
+            Arc::new(CredentialStore::new(root.path().join("credentials")).unwrap()),
+        )
+        .unwrap();
+        let project: Project = serde_json::from_value(
+            store
+                .create_project(&new_id(), "Legacy fixture", "Test legacy metadata")
+                .unwrap(),
+        )
+        .unwrap();
+        store
+            .control_run(&new_id(), &project.id, RunControl::Start)
+            .unwrap();
+        store.admit_projects(1).unwrap();
+        let work = Record {
+            id: new_id(),
+            project_id: project.id.clone(),
+            run_id: Some(project.active_run_id.clone()),
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "prior_work".into(),
+            title: "Legacy metadata-only work".into(),
+            body: json!({
+                "source": "seed",
+                "source_id": "",
+                "title": "Legacy metadata-only work",
+                "url": "",
+                "abstract": "Metadata only.",
+                "identity_verified": false
+            }),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        store.insert_record(&work).unwrap();
+        store
+            .enqueue_manual_task(
+                &new_id(),
+                &project.id,
+                "paper_acquire",
+                json!({"work_ref":reference(&work)}),
+            )
+            .unwrap();
+        let (task, attempt) = store.claim_task().unwrap().unwrap();
+        engine
+            .acquire_paper(&task, &attempt, &mut Usage::default())
+            .await
+            .unwrap();
+        let downloads = store.latest_records(&project.id, "paper_download").unwrap();
+        assert_eq!(downloads.last().unwrap().body["state"], "unavailable");
+    }
 }
 fn title_key(title: &str) -> String {
     title
@@ -324,7 +384,30 @@ impl Engine {
             );
         }
         let service = self.paper_service(task, attempt)?;
-        let discovery = service.discover_pdf(&paper).await?;
+        let discovery = match service.discover_pdf(&paper).await {
+            Ok(discovery) => discovery,
+            Err(error) => {
+                let body = json!({"work_ref":work_ref,"identity":key,"state":"unavailable","reason":error.to_string()});
+                let download = self.science_record(
+                    task,
+                    attempt,
+                    "paper_download",
+                    &format!("{} · 原文获取结果", paper.title),
+                    body.clone(),
+                    EvidenceKind::Literature,
+                    vec![work_ref.clone()],
+                )?;
+                return self.store.complete_task(
+                    &task.id,
+                    &attempt.id,
+                    body,
+                    vec![download],
+                    vec![],
+                    None,
+                    usage.clone(),
+                );
+            }
+        };
         let intent = self.science_record(
             task,
             attempt,

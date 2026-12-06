@@ -1065,7 +1065,7 @@ pub async fn hub_search(
                     ];
                     if req.source.is_empty() || req.source == "auto" {
                         v.push("--sources".into());
-                        v.push("crossref,openalex,semantic_scholar".into());
+                        v.push("crossref,openalex,semantic_scholar,arxiv".into());
                     } else {
                         v.push("--platform".into());
                         v.push(req.source.clone());
@@ -1078,7 +1078,7 @@ pub async fn hub_search(
                 };
                 let _ = &mut args;
                 let raw = run_paper_search_cli(&args, proxy).await?;
-                let papers = cli_paper_list(&raw, &req.source);
+                let papers = deduplicate_hub_papers(cli_paper_list(&raw, &req.source));
                 let total = papers.len();
                 return Ok(HubSearchResponse {
                     mode: "search".into(),
@@ -1096,11 +1096,13 @@ pub async fn hub_search(
                 vec![req.source.clone()]
             };
             let traces = svc.search(query, &sources, limit).await;
-            let papers: Vec<HubPaper> = traces
-                .into_iter()
-                .flat_map(|t| t.papers)
-                .map(from_builtin_paper)
-                .collect();
+            let papers = deduplicate_hub_papers(
+                traces
+                    .into_iter()
+                    .flat_map(|t| t.papers)
+                    .map(from_builtin_paper)
+                    .collect(),
+            );
             let total = papers.len();
             Ok(HubSearchResponse {
                 mode: "search".into(),
@@ -1108,12 +1110,87 @@ pub async fn hub_search(
                 total,
                 papers,
                 note: Some(
-                    "未检测到 paper-search CLI，已回退使用内置 Crossref / OpenAlex / arXiv 检索"
+                    "未检测到 paper-search CLI，已回退使用内置 Crossref / OpenAlex / arXiv 检索（已按 DOI 与标题去重）"
                         .into(),
                 ),
             })
         }
     }
+}
+
+/// Deduplicate papers across heterogeneous academic sources using unified canonical identity:
+/// normalized DOI > normalized arXiv ID > normalized lowercase title.
+/// Keeps the richer record (preferring open-access PDF URL / abstract / citation count).
+pub fn deduplicate_hub_papers(papers: Vec<HubPaper>) -> Vec<HubPaper> {
+    let mut seen_doi = BTreeMap::<String, usize>::new();
+    let mut seen_arxiv = BTreeMap::<String, usize>::new();
+    let mut seen_title = BTreeMap::<String, usize>::new();
+    let mut out: Vec<HubPaper> = Vec::with_capacity(papers.len());
+
+    let richness = |p: &HubPaper| -> u32 {
+        (if p.pdf_url.as_deref().is_some_and(|u| !u.trim().is_empty()) { 4 } else { 0 })
+            + (if p.doi.as_deref().is_some_and(|d| !d.trim().is_empty()) { 2 } else { 0 })
+            + (if !p.abstract_text.trim().is_empty() { 2 } else { 0 })
+            + (if p.citation_count.is_some() { 1 } else { 0 })
+            + (if !p.authors.is_empty() { 1 } else { 0 })
+    };
+
+    for paper in papers {
+        let doi_key = paper
+            .doi
+            .as_deref()
+            .map(normalize_doi)
+            .filter(|s| !s.is_empty());
+        let arxiv_key = paper
+            .arxiv_id
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let title_key: String = paper
+            .title
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+
+        let existing = doi_key
+            .as_ref()
+            .and_then(|k| seen_doi.get(k).copied())
+            .or_else(|| arxiv_key.as_ref().and_then(|k| seen_arxiv.get(k).copied()))
+            .or_else(|| {
+                (!title_key.is_empty())
+                    .then(|| seen_title.get(&title_key).copied())
+                    .flatten()
+            });
+
+        if let Some(idx) = existing {
+            if richness(&paper) > richness(&out[idx]) {
+                out[idx] = paper;
+            }
+            if let Some(k) = doi_key {
+                seen_doi.insert(k, idx);
+            }
+            if let Some(k) = arxiv_key {
+                seen_arxiv.insert(k, idx);
+            }
+            if !title_key.is_empty() {
+                seen_title.insert(title_key, idx);
+            }
+        } else {
+            let idx = out.len();
+            if let Some(k) = doi_key {
+                seen_doi.insert(k, idx);
+            }
+            if let Some(k) = arxiv_key {
+                seen_arxiv.insert(k, idx);
+            }
+            if !title_key.is_empty() {
+                seen_title.insert(title_key, idx);
+            }
+            out.push(paper);
+        }
+    }
+    out
 }
 
 /// EasyScholar journal metrics lookup via `paper-search journal-metrics`.
@@ -1753,5 +1830,42 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].doi.as_deref(), Some("10.1109/tsp.2013.2288675"));
         assert_eq!(items[0].authors.len(), 2);
+    }
+
+    #[test]
+    fn deduplicates_across_doi_arxiv_and_title_preferring_richer_record() {
+        let mk = |id: &str, title: &str, doi: Option<&str>, pdf: Option<&str>| HubPaper {
+            id: id.into(),
+            title: title.into(),
+            authors: vec![],
+            year: Some(2024),
+            journal: "IEEE".into(),
+            doi: doi.map(str::to_owned),
+            pmid: None,
+            arxiv_id: None,
+            doc_id: None,
+            unique_id: None,
+            url: "https://example.org".into(),
+            pdf_url: pdf.map(str::to_owned),
+            abstract_text: String::new(),
+            snippet: None,
+            offset: None,
+            page_no: None,
+            citation_count: None,
+            source: "crossref".into(),
+            is_content_accessible: false,
+            vendor: None,
+        };
+        let deduped = deduplicate_hub_papers(vec![
+            mk("1", "Semantic Receiver", Some("https://doi.org/10.1109/ABC.1"), None),
+            mk("2", "Semantic Receiver", Some("10.1109/abc.1"), Some("https://arxiv.org/pdf/2401.00001.pdf")),
+            mk("3", "semantic-receiver!", None, None),
+            mk("4", "Distinct Paper", Some("10.1109/XYZ.2"), None),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(
+            deduped[0].pdf_url.as_deref(),
+            Some("https://arxiv.org/pdf/2401.00001.pdf")
+        );
     }
 }

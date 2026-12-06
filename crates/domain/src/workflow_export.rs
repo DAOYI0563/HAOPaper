@@ -164,6 +164,8 @@ pub fn render_bibtex(archive: &ResearchArchive) -> (String, usize) {
     let mut out = String::new();
     let mut count = 0usize;
 
+    let mut seen_titles = BTreeSet::new();
+    let mut seen_dois = BTreeSet::new();
     for record in papers {
         let title = str_field(&record.body, &["title"]);
         let title = if title.is_empty() {
@@ -174,6 +176,7 @@ pub fn render_bibtex(archive: &ResearchArchive) -> (String, usize) {
         if title.is_empty() {
             continue;
         }
+        seen_titles.insert(ascii_slug(title));
         let authors = authors_list(&record.body);
         let year = year_field(&record.body);
         let journal = str_field(&record.body, &["journal", "venue"]);
@@ -185,6 +188,9 @@ pub fn render_bibtex(archive: &ResearchArchive) -> (String, usize) {
             .trim_start_matches("doi:")
             .trim_start_matches("DOI:")
             .trim();
+        if !doi.is_empty() {
+            seen_dois.insert(doi.to_ascii_lowercase());
+        }
         let arxiv = str_field(&record.body, &["arxiv_id"]);
         let url = str_field(&record.body, &["url"]);
         let entry_type = if !journal.is_empty() {
@@ -225,8 +231,75 @@ pub fn render_bibtex(archive: &ResearchArchive) -> (String, usize) {
         count += 1;
     }
 
+    // Fallback for PDF/Markdown-only projects: synthesize honest BibTeX entries from
+    // parsed `canonical_document` records that do not already have a `prior_work` entry.
+    for doc in latest_active_records(archive, "canonical_document") {
+        let excerpt = doc
+            .body
+            .get("quality")
+            .and_then(|q| q.get("first_excerpt"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let inferred_title = excerpt
+            .lines()
+            .find_map(|line| {
+                let t = line.trim().trim_start_matches('#').trim();
+                (t.len() >= 12 && !t.to_ascii_lowercase().starts_with("doi:")).then_some(t)
+            })
+            .unwrap_or_else(|| {
+                doc.title
+                    .split(" · ")
+                    .next()
+                    .unwrap_or(doc.title.as_str())
+                    .trim()
+            });
+        let title_slug = ascii_slug(inferred_title);
+        if inferred_title.is_empty() || (!title_slug.is_empty() && seen_titles.contains(&title_slug)) {
+            continue;
+        }
+        let doi = excerpt
+            .split_whitespace()
+            .find_map(|tok| {
+                let clean = tok
+                    .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '.' | '[' | ']'))
+                    .trim_start_matches("https://doi.org/")
+                    .trim_start_matches("http://doi.org/")
+                    .trim_start_matches("doi:")
+                    .trim_start_matches("DOI:");
+                (clean.starts_with("10.") && clean.contains('/') && clean.len() >= 8)
+                    .then(|| clean.to_owned())
+            })
+            .unwrap_or_default();
+        if !doi.is_empty() && seen_dois.contains(&doi.to_ascii_lowercase()) {
+            continue;
+        }
+        let year = excerpt
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|w| w.len() == 4 && (w.starts_with("19") || w.starts_with("20")))
+            .unwrap_or("")
+            .to_owned();
+        if !title_slug.is_empty() {
+            seen_titles.insert(title_slug);
+        }
+        if !doi.is_empty() {
+            seen_dois.insert(doi.to_ascii_lowercase());
+        }
+        let key = make_citekey(&[], &year, inferred_title, &mut used_keys);
+        out.push_str(&format!("@misc{{{key},\n"));
+        out.push_str(&format!("  title = {{{{{}}}}},\n", escape_bib(inferred_title)));
+        if !year.is_empty() {
+            out.push_str(&format!("  year = {{{}}},\n", escape_bib(&year)));
+        }
+        if !doi.is_empty() {
+            out.push_str(&format!("  doi = {{{}}},\n", escape_bib(&doi)));
+        }
+        out.push_str("  note = {Parsed from imported project document; verify metadata before final submission},\n");
+        out.push_str("}\n\n");
+        count += 1;
+    }
+
     if count == 0 {
-        out.push_str("% 当前项目尚未入库带元数据的联网文献（prior_work）。\n% 请在「文献与 PDF → 搜论文 · 精读 · 下载」中点击「加入文献库」后重新导出。\n");
+        out.push_str("% 当前项目尚未入库带元数据的文献（prior_work 或已解析全文）。\n% 请在「文献工坊」检索或导入论文后重新导出。\n");
     }
     (out, count)
 }
@@ -713,5 +786,26 @@ mod tests {
         assert!(md.contains("self-attention scales quadratically"));
         assert!(!md.contains("gone"));
         assert!(md.contains("[局限/瓶颈] 核心局限"));
+    }
+
+    #[test]
+    fn bibtex_falls_back_to_canonical_documents_without_duplicating_prior_work() {
+        let archive = sample_archive(vec![mk_rec(
+            "doc-1",
+            1,
+            "canonical_document",
+            "paper.pdf · OXR 解析结果",
+            json!({
+                "quality": {
+                    "first_excerpt": "# Uniform Asymptotics for Robust Location Estimates\n2004, Vol. 32\nDOI: 10.1214/009053604000000544"
+                }
+            }),
+        )]);
+        let (bib, count) = render_bibtex(&archive);
+        assert_eq!(count, 1);
+        assert!(bib.contains("@misc{"));
+        assert!(bib.contains("Uniform Asymptotics for Robust Location Estimates"));
+        assert!(bib.contains("10.1214/009053604000000544"));
+        assert!(bib.contains("year = {2004}"));
     }
 }
