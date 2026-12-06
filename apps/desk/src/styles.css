@@ -82,6 +82,13 @@ body,
   margin: 0;
 }
 
+/* 横幅在流内时，让下面的 shell 占满剩余高度（否则 100dvh 会把页面撑高） */
+#root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 html {
   background: var(--canvas);
 }
@@ -868,7 +875,8 @@ fieldset.field {
 /* --------------------------------------------------------------------- home */
 
 .home-shell {
-  height: 100dvh;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1235,7 +1243,7 @@ fieldset.field {
 /* ---------------------------------------------------------------- desk shell */
 
 .desk-shell {
-  height: 100dvh;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3109,17 +3117,12 @@ fieldset.field {
 
 /* 默认模型不可用的非阻塞横幅（Home 与 Desk 共用） */
 .model-alert {
-  position: fixed;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 60;
-  max-width: min(680px, calc(100vw - 32px));
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 10px max(12px, calc((100vw - 1200px) / 2));
+  border-bottom: 1px solid var(--line);
   background: var(--warn-soft);
   color: var(--warn);
   box-shadow: var(--shadow-float);
