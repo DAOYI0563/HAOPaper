@@ -70,6 +70,13 @@ const ROUTE_ID = 'desk-default';
 const SECRET_REF = 'desk-model-key';
 export const DEBATE_ROLES = ['proposer', 'lead_skeptic', 'judge'] as const;
 
+// 新装研究台的默认模型连接：本机 Magpie 的 OpenAI 兼容端点与其默认模型。
+// 仅在没有任何 provider 时作为空表单的预填值；mock 模式自带 provider，不受影响。
+const DEFAULT_MODEL = {
+  baseUrl: 'http://127.0.0.1:3425/v1',
+  model: 'auto/gpt-6.2-sol',
+} as const;
+
 export function resolveDebateModels(
   available: string[],
   chosen: string,
@@ -169,8 +176,8 @@ export function formFromSettings(settings: Settings | null): ConfigForm {
     );
   return {
     protocol: provider?.protocol === 'anthropic_messages' ? 'anthropic' : 'openai',
-    baseUrl: provider?.base_url ?? '',
-    model: provider?.models[0]?.id ?? '',
+    baseUrl: provider?.base_url ?? DEFAULT_MODEL.baseUrl,
+    model: provider?.models[0]?.id ?? DEFAULT_MODEL.model,
     apiKey: '',
     credentialRef: provider?.credential_ref || SECRET_REF,
     parsing: {
