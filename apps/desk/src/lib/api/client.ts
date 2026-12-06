@@ -157,8 +157,14 @@ async function mockInvoke<T>(name: string, args: Record<string, any> = {}): Prom
       case 'save_settings':
         previewState.settings = structuredClone(payload.settings);
         return structuredClone(previewState.settings) as T;
-      case 'discover_models':
-        return ['gpt-5', 'claude-sonnet', 'deepseek-r1', 'gemini-2.5-pro'] as T;
+      case 'discover_models': {
+        // ?mock-stale-model=1 让默认模型 gpt-5 从列表消失，用于演练“模型缺失”横幅。
+        const stale =
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('mock-stale-model') === '1';
+        const models = ['gpt-5', 'claude-sonnet', 'deepseek-r1', 'gemini-2.5-pro'];
+        return (stale ? models.filter((id) => id !== 'gpt-5') : models) as T;
+      }
       case 'paper_meta_list':        return structuredClone(previewState.paperMeta) as T;
       case 'paper_meta_set': {
         const idx = previewState.paperMeta.findIndex((m) => m.paper_id === payload.paper_id);

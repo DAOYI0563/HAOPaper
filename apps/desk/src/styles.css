@@ -3107,6 +3107,75 @@ fieldset.field {
   color: var(--rail-ink);
 }
 
+/* 默认模型不可用的非阻塞横幅（Home 与 Desk 共用） */
+.model-alert {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(680px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  box-shadow: var(--shadow-float);
+  font-size: 12px;
+  line-height: 1.5;
+  animation: desk-rise 180ms ease-out both;
+}
+
+.model-alert > svg {
+  flex: 0 0 auto;
+}
+
+.model-alert > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-alert .button {
+  flex: 0 0 auto;
+}
+
+.model-alert-close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: currentColor;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.model-alert-close:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+/* 模型名称字段：标签 + 刷新按钮同一行 */
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.field-label-row .text-button {
+  font-size: 11px;
+}
+
+.field-warn {
+  color: var(--warn);
+}
+
 /* ---------------------------------------------------------------- responsive */
 
 @media (max-width: 1250px) {

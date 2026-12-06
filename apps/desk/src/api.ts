@@ -113,6 +113,45 @@ export function isModelConfigured(settings: Settings | null): boolean {
   );
 }
 
+export interface DefaultModelAlert {
+  name: string;
+  reason: string;
+}
+
+export function defaultModelRef(
+  settings: Settings | null,
+): { providerId: string; model: string } | null {
+  const route = settings?.routes.find(
+    (item) => !item.project_id && !item.stage && !item.role,
+  );
+  if (!route?.primary?.model) return null;
+  return { providerId: route.primary.provider_id, model: route.primary.model };
+}
+
+// 启动后的后台自检：默认模型是否真的还能用。返回 null 表示可用，否则给出简短原因。
+// 不阻塞首屏、不自动切换模型，只用于提示。
+export async function checkDefaultModel(
+  settings: Settings | null,
+): Promise<DefaultModelAlert | null> {
+  const ref = defaultModelRef(settings);
+  if (!ref) return null;
+  let live: string[] = [];
+  try {
+    live = await discoverModels(ref.providerId);
+  } catch (reason) {
+    return { name: ref.model, reason: resolveErrorMessage(reason) || '无法连接模型服务' };
+  }
+  if (live.length > 0 && !live.includes(ref.model)) {
+    return { name: ref.model, reason: 'Magpie 当前没有这个模型' };
+  }
+  try {
+    await rpc('test_model', { model: { provider_id: ref.providerId, model: ref.model } });
+  } catch (reason) {
+    return { name: ref.model, reason: resolveErrorMessage(reason) || '连接测试没有通过' };
+  }
+  return null;
+}
+
 export function formFromSettings(settings: Settings | null): ConfigForm {
   const provider =
     settings?.providers.find((item) => item.id === PROVIDER_ID) ??

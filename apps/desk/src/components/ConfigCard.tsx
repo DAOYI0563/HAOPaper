@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,6 +9,7 @@ import {
   EyeOff,
   Loader2,
   LockKeyhole,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import {
@@ -75,6 +76,9 @@ export function ConfigCard({
   const [busy, setBusy] = useState(false);
   const [testState, setTestState] = useState<TestState>({ state: 'idle' });
   const [error, setError] = useState<string | null>(null);
+  const [discover, setDiscover] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  // 记录上次成功发现时用的服务地址；地址变了才需要重新落盘并发现。
+  const discoveredUrlRef = useRef(form.baseUrl.trim());
 
   useEffect(() => {
     let active = true;
@@ -91,32 +95,62 @@ export function ConfigCard({
     };
   }, [form.credentialRef, form.parsing.credentialRef]);
 
-  useEffect(() => {
+  const providerId = useMemo(() => {
     const provider =
       initial?.providers.find((item) => item.id === PROVIDER_ID) ??
       initial?.providers.find((item) => item.enabled && item.models.length > 0);
-    if (!provider) return;
+    return provider?.id ?? PROVIDER_ID;
+  }, [initial]);
+
+  const applyLive = (models: string[]) => {
+    setForm((current) => {
+      const picks = resolveDebateModels(models, current.model, current.debate);
+      return {
+        ...current,
+        debate: {
+          available: models,
+          skeptic: current.debate.skeptic || picks?.[0] || '',
+          judge: current.debate.judge || picks?.[1] || '',
+        },
+      };
+    });
+  };
+
+  // 卡片打开即拉取 Magpie 的实时模型列表；只读已保存的 provider，不因为打开就保存设置。
+  useEffect(() => {
     let active = true;
-    discoverModels(provider.id)
+    setDiscover('loading');
+    discoverModels(providerId)
       .then((models) => {
-        if (!active || models.length === 0) return;
-        setForm((current) => {
-          const picks = resolveDebateModels(models, current.model, current.debate);
-          return {
-            ...current,
-            debate: {
-              available: models,
-              skeptic: current.debate.skeptic || picks?.[0] || '',
-              judge: current.debate.judge || picks?.[1] || '',
-            },
-          };
-        });
+        if (!active) return;
+        applyLive(models);
+        discoveredUrlRef.current = form.baseUrl.trim();
+        setDiscover('ready');
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setDiscover('error');
+      });
     return () => {
       active = false;
     };
-  }, [initial]);
+    // 仅在挂载时按已保存的 provider 发现一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerId]);
+
+  // 用户改了服务地址或点“刷新”时：discover_models 按 provider_id 读取已保存配置，
+  // 所以先用最小保存把当前地址落盘，再按新地址发现。
+  const refreshModels = async () => {
+    setDiscover('loading');
+    try {
+      await saveModelConfig(form, false);
+      const models = await discoverModels(PROVIDER_ID);
+      applyLive(models);
+      discoveredUrlRef.current = form.baseUrl.trim();
+      setDiscover('ready');
+    } catch {
+      setDiscover('error');
+    }
+  };
 
   const heading = useMemo(
     () =>
@@ -146,6 +180,14 @@ export function ConfigCard({
     form.debate.available.length > 0 && debateModelCount < 3
       ? `找方向阶段需要三个不同模型来互相辩论；当前服务只有 ${debateModelCount} 个。`
       : null;
+
+  // 只有真正拿到实时列表后才判断“缺失”，避免把还没发现当成缺失。
+  const liveSet = useMemo(() => new Set(form.debate.available), [form.debate.available]);
+  const hasLive = discover === 'ready' && form.debate.available.length > 0;
+  const missingNote = 'Magpie 当前没有这个模型';
+  const modelMissing = hasLive && !!form.model.trim() && !liveSet.has(form.model.trim());
+  const skepticMissing = hasLive && !!form.debate.skeptic && !liveSet.has(form.debate.skeptic);
+  const judgeMissing = hasLive && !!form.debate.judge && !liveSet.has(form.debate.judge);
 
   const update = <K extends keyof ConfigForm>(key: K, value: ConfigForm[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -310,6 +352,10 @@ export function ConfigCard({
               <input
                 value={form.baseUrl}
                 onChange={(event) => update('baseUrl', event.target.value)}
+                onBlur={() => {
+                  // 地址改动后重新发现，确保列表来自表单里当前的地址。
+                  if (form.baseUrl.trim() !== discoveredUrlRef.current) void refreshModels();
+                }}
                 placeholder={
                   form.protocol === 'anthropic'
                     ? 'https://api.anthropic.com'
@@ -322,16 +368,46 @@ export function ConfigCard({
               <small>填到服务根路径即可，研究台会自己补上接口路径。</small>
             </label>
 
-            <label className="field">
-              <span>模型名称</span>
+            <div className="field">
+              <span className="field-label-row">
+                <span id="desk-model-name-label">模型名称</span>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => void refreshModels()}
+                  disabled={discover === 'loading'}
+                >
+                  <RefreshCw size={13} className={discover === 'loading' ? 'spin' : ''} aria-hidden="true" />
+                  刷新
+                </button>
+              </span>
               <input
+                id="desk-model-name"
+                aria-labelledby="desk-model-name-label"
                 value={form.model}
                 onChange={(event) => update('model', event.target.value)}
                 placeholder={form.protocol === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-5'}
                 spellCheck={false}
                 autoComplete="off"
+                list="desk-model-options"
               />
-            </label>
+              <datalist id="desk-model-options">
+                {form.debate.available.map((id) => (
+                  <option key={id} value={id} />
+                ))}
+              </datalist>
+              {modelMissing ? (
+                <small className="field-warn" role="status">
+                  {missingNote}
+                </small>
+              ) : null}
+              {discover === 'error' ? (
+                <small className="field-warn" role="status">
+                  暂时连不上模型服务，可手动填写
+                </small>
+              ) : null}
+              {discover === 'loading' ? <small>正在读取 Magpie 的模型列表…</small> : null}
+            </div>
 
             <label className="field">
               <span>API 密钥</span>
@@ -416,6 +492,11 @@ export function ConfigCard({
                         </option>
                       ))}
                     </select>
+                    {skepticMissing ? (
+                      <small className="field-warn" role="status">
+                        {missingNote}
+                      </small>
+                    ) : null}
                   </label>
                   <label className="field">
                     <span>裁决者</span>
@@ -430,6 +511,11 @@ export function ConfigCard({
                         </option>
                       ))}
                     </select>
+                    {judgeMissing ? (
+                      <small className="field-warn" role="status">
+                        {missingNote}
+                      </small>
+                    ) : null}
                   </label>
                   {debateWarning ? (
                     <p className="debate-warning" role="status">

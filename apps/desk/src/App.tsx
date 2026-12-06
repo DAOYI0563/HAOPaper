@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { Project, WorkspaceSnapshot } from './lib/types';
-import { isModelConfigured, rpc, type Settings } from './api';
+import { checkDefaultModel, isModelConfigured, rpc, type DefaultModelAlert, type Settings } from './api';
 import { ConfigCard } from './components/ConfigCard';
 import { Desk } from './components/Desk';
 import { Home, type PendingFile } from './components/Home';
@@ -38,6 +39,9 @@ export function App() {
   const [homeError, setHomeError] = useState<string | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [startupNotice, setStartupNotice] = useState<string | null>(null);
+  const [modelAlert, setModelAlert] = useState<DefaultModelAlert | null>(null);
+  const [modelAlertDismissed, setModelAlertDismissed] = useState(false);
+  const modelCheckRef = useRef(false);
 
   const fetchWorkspace = useCallback(async () => {
     const next = await rpc<WorkspaceSnapshot>('workspace');
@@ -77,6 +81,21 @@ export function App() {
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  // 首屏加载后，在后台自检默认模型是否真的可用；每次启动最多跑一次，不阻塞研究。
+  useEffect(() => {
+    if (modelCheckRef.current) return;
+    if (!settings) return;
+    if (screen !== 'home' && screen !== 'desk') return;
+    if (!isModelConfigured(settings)) return;
+    modelCheckRef.current = true;
+    void checkDefaultModel(settings).then((alert) => {
+      if (alert) {
+        setModelAlert(alert);
+        setModelAlertDismissed(false);
+      }
+    });
+  }, [settings, screen]);
 
   const openHome = useCallback(async () => {
     setScreen('home');
@@ -181,6 +200,8 @@ export function App() {
 
   const handleFirstConfig = async (next: Settings) => {
     setSettings(next);
+    setModelAlert(null);
+    setModelAlertDismissed(false);
     try {
       await fetchWorkspace();
     } catch {
@@ -192,6 +213,8 @@ export function App() {
 
   const handleSettingsSaved = async (next: Settings) => {
     setSettings(next);
+    setModelAlert(null);
+    setModelAlertDismissed(false);
     if (returnScreen === 'desk' && projectId) {
       setScreen('desk');
     } else {
@@ -250,29 +273,60 @@ export function App() {
     );
   }
 
+  const modelBanner =
+    modelAlert && !modelAlertDismissed ? (
+      <div className="model-alert" role="status">
+        <AlertTriangle size={16} aria-hidden="true" />
+        <span>
+          默认模型 {modelAlert.name} 现在不可用（{modelAlert.reason}）
+        </span>
+        <button
+          type="button"
+          className="button button-quiet button-small"
+          onClick={() => openSettings(screen === 'desk' ? 'desk' : 'home')}
+        >
+          重新选择模型
+        </button>
+        <button
+          type="button"
+          className="model-alert-close"
+          aria-label="关闭提示"
+          onClick={() => setModelAlertDismissed(true)}
+        >
+          ×
+        </button>
+      </div>
+    ) : null;
+
   if (screen === 'desk' && projectId) {
     return (
-      <Desk
-        key={projectId}
-        projectId={projectId}
-        startupNotice={startupNotice}
-        onBack={() => void openHome()}
-        onSettings={() => openSettings('desk')}
-      />
+      <>
+        {modelBanner}
+        <Desk
+          key={projectId}
+          projectId={projectId}
+          startupNotice={startupNotice}
+          onBack={() => void openHome()}
+          onSettings={() => openSettings('desk')}
+        />
+      </>
     );
   }
 
   return (
-    <Home
-      workspace={workspace}
-      loading={homeLoading}
-      creating={creating}
-      error={homeError}
-      onStart={startResearch}
-      onOpenProject={openProject}
-      onSettings={() => openSettings('home')}
-      onRetry={() => void openHome()}
-    />
+    <>
+      {modelBanner}
+      <Home
+        workspace={workspace}
+        loading={homeLoading}
+        creating={creating}
+        error={homeError}
+        onStart={startResearch}
+        onOpenProject={openProject}
+        onSettings={() => openSettings('home')}
+        onRetry={() => void openHome()}
+      />
+    </>
   );
 }
 
