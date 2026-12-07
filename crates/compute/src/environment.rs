@@ -115,9 +115,17 @@ impl NativeSsh {
             &format!("{relative}/requirements.in"),
         )
         .await?;
+        // shortcut: pinned for CUDA 12.4 driver, derive from nvidia-smi when targets differ
+        // PyTorch >= 2.9 ships CUDA 13 wheels, which need a 580+ driver; the
+        // shared lab driver is 550 (CUDA 12.4), so pin the matching CUDA 12.4 line.
+        self.upload_bytes(
+            b"torch==2.5.1\n",
+            &format!("{relative}/constraints.txt"),
+        )
+        .await?;
         let executable = format!("{directory}/.venv/bin/python");
         let script = format!(
-            "set -eu\nexport UV_CACHE_DIR={}\nexport UV_PYTHON_INSTALL_DIR={}\nexport UV_CONCURRENT_BUILDS={}\n{} venv --python {} {}\n{} pip compile --python {} {} --output-file {}\n{} pip sync --python {} {}\n{} --version\n{} pip freeze --python {}\n",
+            "set -eu\nexport UV_CACHE_DIR={}\nexport UV_PYTHON_INSTALL_DIR={}\nexport UV_CONCURRENT_BUILDS={}\n{} venv --python {} {}\n{} pip compile --python {} --constraint {} {} --output-file {}\n{} pip sync --python {} {}\n{} --version\n{} pip freeze --python {}\n",
             shell_quote(&format!("{}/tools/uv-cache", self.target.work_directory))?,
             shell_quote(&format!("{}/tools/python", self.target.work_directory))?,
             self.target.cpus_per_job.max(1),
@@ -126,6 +134,7 @@ impl NativeSsh {
             shell_quote(&format!("{directory}/.venv"))?,
             shell_quote(uv)?,
             shell_quote(&executable)?,
+            shell_quote(&format!("{directory}/constraints.txt"))?,
             shell_quote(&format!("{directory}/requirements.in"))?,
             shell_quote(&format!("{directory}/requirements.lock"))?,
             shell_quote(uv)?,
