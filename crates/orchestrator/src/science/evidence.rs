@@ -262,6 +262,30 @@ impl Engine {
         let documents = self
             .store
             .latest_records(&task.project_id, "canonical_document")?;
+        // A retried shelf download can import identical bytes twice; the same PDF
+        // must not yield two documents and duplicated evidence.
+        let store = self.store.clone();
+        let project_id = task.project_id.clone();
+        let ids = sources.iter().map(|source| source.id.clone()).collect::<Vec<_>>();
+        let digests = tokio::task::spawn_blocking(move || {
+            ids.into_iter()
+                .map(|id| {
+                    let digest = store
+                        .artifact_path(&project_id, &id)
+                        .ok()
+                        .and_then(|path| std::fs::read(path).ok())
+                        .map(|bytes| {
+                            use sha2::{Digest, Sha256};
+                            format!("{:x}", Sha256::digest(&bytes))
+                        });
+                    (id, digest)
+                })
+                .collect::<BTreeMap<String, Option<String>>>()
+        })
+        .await?;
+        sources = keep_first_per_digest(sources, |source| {
+            digests.get(&source.id).and_then(|digest| digest.as_deref())
+        });
         if sources.is_empty() && documents.is_empty() {
             let (downloaded, needs_repair) = self
                 .bootstrap_seed_papers(task, attempt, usage)
@@ -377,6 +401,17 @@ impl Engine {
             self.store
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
+        }
+        let usable = selected
+            .iter()
+            .filter(|d| !skipped_documents.contains(&d.id))
+            .collect::<Vec<_>>();
+        if usable.is_empty() {
+            // An empty document set cannot produce located evidence; keep the run
+            // at ingestion so newly added PDFs are parsed on the next resume.
+            bail!(
+                "当前没有可用于证据提取的全文文档（已解析文档均被跳过或复核未通过）；请补充 PDF 后继续"
+            );
         }
         let manifest=self.science_record(task,attempt,"document_set","本轮文献与解析范围",json!({"documents":selected.iter().filter(|d|!skipped_documents.contains(&d.id)).map(reference).collect::<Vec<_>>(),"excluded_documents":excluded_documents,"reviews":review_refs,"scope":"full_text_parsed","original_visual_review":"not_certified"}),EvidenceKind::Literature,selected.iter().filter(|d|!skipped_documents.contains(&d.id)).map(reference).chain(review_refs).collect())?;
         let refs = vec![reference(&manifest)];
@@ -872,4 +907,36 @@ fn compact_evidence_block(block: &Value) -> Value {
         compact["text"] = Value::String(clipped);
     }
     compact
+}
+
+/// Keeps the first item per content digest; items without a digest are kept.
+fn keep_first_per_digest<T, D: AsRef<str>>(
+    items: Vec<T>,
+    digest: impl Fn(&T) -> Option<D>,
+) -> Vec<T> {
+    let mut seen = BTreeSet::new();
+    items
+        .into_iter()
+        .filter(|item| digest(item).is_none_or(|digest| seen.insert(digest.as_ref().to_owned())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_sources_are_ingested_once() {
+        let items = vec![
+            ("a", Some("x")),
+            ("b", Some("y")),
+            ("c", Some("x")),
+            ("d", None),
+        ];
+        let kept = keep_first_per_digest(items, |item| item.1);
+        assert_eq!(
+            kept.into_iter().map(|item| item.0).collect::<Vec<_>>(),
+            ["a", "b", "d"]
+        );
+    }
 }
