@@ -540,6 +540,16 @@ impl Engine {
             Command::AcknowledgeResearchUnknown { project_id } => {
                 self.store.acknowledge_research_unknown(id, &project_id)
             }
+            Command::ReconcileExternalUnknown {
+                project_id,
+                task_id,
+                confirmed,
+            } => self.store.reconcile_external_unknown(
+                id,
+                &project_id,
+                &task_id,
+                confirmed,
+            ),
             Command::SendMessage {
                 project_id,
                 content,

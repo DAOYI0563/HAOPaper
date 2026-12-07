@@ -68,6 +68,78 @@ impl Store {
         })
     }
 
+    /// Close a single external-effect task whose receipt was never collected.
+    /// This is the only path that may mark an external task (SSH/browser/
+    /// simulation) as resolved, because the user has inspected the remote
+    /// evidence themselves and confirmed there is nothing left to recover.
+    /// Refusing to confirm keeps the task UNKNOWN and the run BLOCKED.
+    pub fn reconcile_external_unknown(
+        &self,
+        request: &str,
+        project: &str,
+        task_id: &str,
+        confirmed: bool,
+    ) -> Result<Value> {
+        self.mutate(request, |tx| {
+            let project_data: Project =
+                read_one(tx, "SELECT data FROM projects WHERE id=?1", [project])?;
+            let run: ResearchRun = read_one(
+                tx,
+                "SELECT data FROM runs WHERE id=?1",
+                [&project_data.active_run_id],
+            )?;
+            let mut task: ResearchTask =
+                read_one(tx, "SELECT data FROM tasks WHERE id=?1", [task_id])?;
+            if task.project_id != project || task.run_id != run.id {
+                bail!("任务不属于当前项目");
+            }
+            if task.status != TaskStatus::Unknown {
+                bail!("该任务回执已取得，无需核对");
+            }
+            if !external_effect_task(&task) {
+                bail!("该任务不是外部任务，不能在此路径确认");
+            }
+            if !confirmed {
+                bail!("未确认远程证据前不能清除这条外部任务回执");
+            }
+            let Some(attempt_id) = task.attempt_id.clone() else {
+                bail!("任务缺少尝试标识，无法核对回执");
+            };
+            let mut attempt: TaskAttempt =
+                read_one(tx, "SELECT data FROM attempts WHERE id=?1", [&attempt_id])?;
+            if attempt.status != TaskStatus::Unknown {
+                return Ok(value!({"reconciled":0,"message":"该任务回执已由其他路径取得"}));
+            }
+            task.status = TaskStatus::Failed;
+            task.reason = Some(
+                "用户已核对远端证据，确认无可恢复结果；继续时重新执行这一步".into(),
+            );
+            task.updated_at = now();
+            attempt.status = TaskStatus::Failed;
+            attempt.error = task.reason.clone();
+            attempt.finished_at = Some(now());
+            put_task(tx, &task)?;
+            tx.execute(
+                "UPDATE attempts SET status='FAILED',data=?2 WHERE id=?1",
+                params![attempt.id, json(&attempt)?],
+            )?;
+            update_message_state(tx, &task, "failed")?;
+            event(
+                tx,
+                Some(project),
+                "external_unknown_reconciled",
+                &task.id,
+                &value!({"task_kind":task.kind,"stage":enum_name(task.stage)?}),
+            )?;
+            let mut run = run;
+            run.status = RunStatus::Blocked;
+            run.recovery_pending = false;
+            run.reason = Some("外部任务回执已核对，等待继续".into());
+            put_run(tx, &run)?;
+            Ok(value!({"reconciled":1,"task_id":task_id}))
+        })
+    }
+
     pub fn resolve_scope_change(
         &self,
         request: &str,

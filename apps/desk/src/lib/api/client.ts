@@ -368,6 +368,8 @@ async function mockInvoke<T>(name: string, args: Record<string, any> = {}): Prom
         return null as T;
       case 'recovery_preflight':
         return { ready: true, checks: [], message: '恢复预检通过' } as T;
+      case 'reconcile_external_unknown':
+        return { request_id: args.envelope.request_id, state: 'accepted', message: '已核对该条外部任务回执，继续时重新执行' } as T;
       case 'policies':
         return structuredClone(previewState.policies) as T;
       case 'policy_evaluation_status':

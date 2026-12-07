@@ -605,6 +605,93 @@ fn unknown_external_effect_task_still_requires_manual_reconciliation() {
 }
 
 #[test]
+fn external_unknown_can_be_reconciled_after_user_inspection() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let project = create(&store, "外部任务回执核对");
+    store
+        .control_run(&new_id(), &project.id, RunControl::Start)
+        .unwrap();
+    let run = store.admit_projects(1).unwrap().remove(0);
+    store.ensure_stage_task(&run, json!({})).unwrap();
+    store.claim_task().unwrap().unwrap();
+    store
+        .enqueue_manual_task(
+            &new_id(),
+            &project.id,
+            "browser_action",
+            json!({"action": "open"}),
+        )
+        .unwrap();
+    let (task, attempt) = store.claim_task().unwrap().unwrap();
+    assert_eq!(task.kind, "browser_action");
+    store
+        .fail_task(&task.id, &attempt.id, "浏览器结果未知", true, Usage::default())
+        .unwrap();
+    assert!(store
+        .acknowledge_research_unknown(&new_id(), &project.id)
+        .is_err());
+    // The user has inspected the remote evidence themselves and confirms there
+    // is nothing left to recover, so the external receipt may be closed.
+    let receipt = store
+        .reconcile_external_unknown(
+            &new_id(),
+            &project.id,
+            &task.id,
+            true,
+        )
+        .unwrap();
+    assert_eq!(receipt["reconciled"], 1);
+    let snapshot = store.snapshot(&project.id).unwrap();
+    assert_eq!(
+        snapshot
+            .tasks
+            .iter()
+            .find(|item| item.id == task.id)
+            .unwrap()
+            .status,
+        TaskStatus::Failed
+    );
+    // Refusing to confirm on a still-unknown external task keeps it UNKNOWN.
+    store
+        .enqueue_manual_task(
+            &new_id(),
+            &project.id,
+            "browser_action",
+            json!({"action": "open"}),
+        )
+        .unwrap();
+    let (task2, attempt2) = store.claim_task().unwrap().unwrap();
+    store
+        .fail_task(&task2.id, &attempt2.id, "远端结果未知", true, Usage::default())
+        .unwrap();
+    assert!(store
+        .reconcile_external_unknown(&new_id(), &project.id, &task2.id, false)
+        .is_err());
+    let snapshot = store.snapshot(&project.id).unwrap();
+    assert_eq!(
+        snapshot
+            .tasks
+            .iter()
+            .find(|item| item.id == task2.id)
+            .unwrap()
+            .status,
+        TaskStatus::Unknown
+    );
+    // A model task cannot be closed through this path either.
+    store
+        .send_message(&new_id(), &project.id, "当前进度", None, vec![])
+        .unwrap();
+    let (task3, attempt3) = store.claim_task().unwrap().unwrap();
+    store
+        .fail_task(&task3.id, &attempt3.id, "模型结果未知", true, Usage::default())
+        .unwrap();
+    assert!(store
+        .reconcile_external_unknown(&new_id(), &project.id, &task3.id, true)
+        .is_err());
+}
+
+#[test]
 fn rejecting_scope_change_resumes_current_stage_without_revision_bump() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();

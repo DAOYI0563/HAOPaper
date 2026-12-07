@@ -361,6 +361,22 @@ export function Desk({ projectId, onBack, onSettings, startupNotice }: DeskProps
     () => (snapshot?.tasks ?? []).filter((task) => task.status === 'UNKNOWN').slice(0, 3),
     [snapshot],
   );
+  const externalUnknownTasks = useMemo(
+    () =>
+      unknownTasks.filter(
+        (task) =>
+          task.stage === 'SIMULATION_EXECUTION' || task.kind === 'browser_action',
+      ),
+    [unknownTasks],
+  );
+  const modelUnknownTasks = useMemo(
+    () =>
+      unknownTasks.filter(
+        (task) =>
+          task.stage !== 'SIMULATION_EXECUTION' && task.kind !== 'browser_action',
+      ),
+    [unknownTasks],
+  );
   const retryableBranches = useMemo(() => {
     if (!snapshot) return [];
     return snapshot.branches.filter((branch) => {
@@ -512,6 +528,23 @@ export function Desk({ projectId, onBack, onSettings, startupNotice }: DeskProps
         project_id: projectId,
       });
       notify(receipt?.message || '已确认在途任务，继续时会重新执行。');
+      await load(false);
+    } catch (reason) {
+      notify(humanError(reason), 'warn');
+    } finally {
+      setGateBusy(null);
+    }
+  };
+
+  const reconcileExternalUnknown = async (task: ResearchTask) => {
+    setGateBusy(`ext-${task.id}`);
+    try {
+      const receipt = await rpc<CommandReceipt>('reconcile_external_unknown', {
+        project_id: projectId,
+        task_id: task.id,
+        confirmed: true,
+      });
+      notify(receipt?.message || '已核对远端证据，这条外部任务回执已确认，继续时重新执行。');
       await load(false);
     } catch (reason) {
       notify(humanError(reason), 'warn');
@@ -843,7 +876,35 @@ export function Desk({ projectId, onBack, onSettings, startupNotice }: DeskProps
                     </div>
                   </article>
                 ))}
-                {unknownTasks.map((task) => (
+                {externalUnknownTasks.map((task) => (
+                  <article className="decision-card" key={`ext-${task.id}`}>
+                    <div className="decision-copy">
+                      <p className="decision-kind">远端任务回执未取得，要不要核对</p>
+                      <p>
+                        {STAGE_LABELS[task.stage]}这一步在远端执行时，应用退出没有拿到终态回执。
+                      </p>
+                      <span className="decision-sub">
+                        远端证据需要你亲自核对（仿真作业、浏览器动作等）。确认无恢复结果后点下面按钮，这条外部任务会标记为已核对，继续时重新执行这一步；不确认则保持阻塞。
+                      </span>
+                    </div>
+                    <div className="decision-actions">
+                      <button
+                        type="button"
+                        className="button button-primary button-small"
+                        disabled={gateBusy === `ext-${task.id}`}
+                        onClick={() => void reconcileExternalUnknown(task)}
+                      >
+                        {gateBusy === `ext-${task.id}` ? (
+                          <Loader2 size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <Check size={14} aria-hidden="true" />
+                        )}
+                        核对回执并继续
+                      </button>
+                    </div>
+                  </article>
+                ))}
+                {modelUnknownTasks.map((task) => (
                   <article className="decision-card" key={`unknown-${task.id}`}>
                     <div className="decision-copy">
                       <p className="decision-kind">上一步结果未知，要不要继续</p>

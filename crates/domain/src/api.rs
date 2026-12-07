@@ -130,6 +130,16 @@ pub enum Command {
     AcknowledgeResearchUnknown {
         project_id: String,
     },
+    /// Explicitly close an external-effect task whose receipt was never
+    /// collected (e.g. a remote simulation job that died with the desktop
+    /// session). Unlike AcknowledgeResearchUnknown this may mark an
+    /// external task Failed, because the user has inspected the remote
+    /// evidence and confirmed there is nothing to recover.
+    ReconcileExternalUnknown {
+        project_id: String,
+        task_id: String,
+        confirmed: bool,
+    },
     SendMessage {
         project_id: String,
         content: String,
