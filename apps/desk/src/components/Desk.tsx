@@ -25,6 +25,7 @@ import type {
   ResearchTask,
   Stage,
 } from '../lib/types';
+import { RUN_MODE_SHORT } from '../lib/types';
 import {
   isDesktop,
   rpc,
@@ -83,6 +84,7 @@ function pivotLabel(kind: string): string {
     pivot: '是否调整研究方向',
     scope: '是否接受研究范围变化',
     skip_document: '有一篇论文解析不合格，要不要跳过它继续',
+    provisional_direction: '辩论没有形成通过方向，先按这个暂定方向推进？',
   };
   return labels[kind] ?? '是否继续这一步';
 }
@@ -296,6 +298,8 @@ export function Desk({ projectId, onBack, onSettings, startupNotice }: DeskProps
     snapshot &&
       debateSettled &&
       (preSelectionStage ||
+        // 暂定方向继续推进后，仍然给你换一个候选的入口。
+        pendingPivots.some((decision) => decision.kind === 'provisional_direction') ||
         ['BLOCKED', 'PAUSED', 'FAILED'].includes(snapshot.run.status)),
   );
   useEffect(() => {
@@ -645,6 +649,7 @@ export function Desk({ projectId, onBack, onSettings, startupNotice }: DeskProps
           <p>
             <span className={`status-dot ${snapshot.run.status === 'RUNNING' ? 'is-live' : ''}`} aria-hidden="true" />
             {currentPhase.label} · {STAGE_LABELS[snapshot.run.stage]} · {plainRunStatus(snapshot.run)}
+            <span className="run-mode-badge">{RUN_MODE_SHORT[snapshot.project.run_mode ?? 'fast']}</span>
             {snapshot.run.iteration_count > 1 ? ` · 第 ${snapshot.run.iteration_count} 轮` : ''}
           </p>
         </div>

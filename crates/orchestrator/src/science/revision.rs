@@ -72,6 +72,33 @@ impl Engine {
             }
         }
         let records = latest.values().collect::<Vec<_>>();
+        if self.run_mode(task)? == RunMode::Fast && !task.input["new_papers"].is_null() {
+            // Fast mode never re-verifies the whole record graph on a mid-run
+            // import: existing results are reused as they are and the new
+            // papers enter the searches that follow.
+            let stage = self.store.run(&task.run_id)?.stage;
+            let impact = RevisionImpact {
+                decisions: records
+                    .iter()
+                    .map(|r| ImpactDecision {
+                        record_ref: reference(r),
+                        action: "reuse".into(),
+                        reason: "快速模式沿用已有结果，新增论文只用于后续检索".into(),
+                    })
+                    .collect(),
+                restart_stage: if Stage::SIMULATION[..18].contains(&stage) {
+                    stage
+                } else {
+                    Stage::ResearchIteration
+                },
+                explanation: "快速模式：追加论文未触发全量影响复核，沿用既有阶段成果".into(),
+                new_material_relevance: "新增论文将在下一轮联网核查与新颖性审查中使用".into(),
+                missing_information: vec![],
+            };
+            return self
+                .store
+                .apply_revision_impact(task, attempt, &impact, usage.clone());
+        }
         // A revision can cover hundreds of records; one reply per batch keeps
         // each call small and a retry cheap instead of resending everything.
         let mut replies = Vec::new();
@@ -380,5 +407,118 @@ mod tests {
         assert_eq!(impact.restart_stage, Stage::ProjectIntake);
         assert!(!impact.explanation.trim().is_empty());
         assert_eq!(empty_impact(true).restart_stage, Stage::PaperIngestion);
+    }
+
+    #[tokio::test]
+    async fn fast_mode_mid_run_import_reuses_without_model_call() {
+        use haopaper_storage::{CredentialStore, Store};
+        use std::sync::Arc;
+
+        async fn run_import(mode: RunMode) -> (tempfile::TempDir, Result<()>, Arc<Store>, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let store_arc = Arc::new(Store::open(dir.path().join("workspace")).unwrap());
+            let engine = Engine::new(
+                Arc::clone(&store_arc),
+                Arc::new(CredentialStore::new(dir.path().join("credentials")).unwrap()),
+            )
+            .unwrap();
+            let project: Project = serde_json::from_value(
+                store_arc
+                    .create_project_with_mode(&new_id(), "追加论文测试", "测试快速模式复用", mode)
+                    .unwrap(),
+            )
+            .unwrap();
+            let evidence = Record {
+                id: new_id(),
+                project_id: project.id.clone(),
+                run_id: Some(project.active_run_id.clone()),
+                branch_id: None,
+                revision: 1,
+                research_revision: 1,
+                kind: "evidence_claim".into(),
+                title: "已有证据".into(),
+                body: json!({"quote": "fact"}),
+                evidence_kind: EvidenceKind::Literature,
+                applicability: Applicability::Current,
+                source_refs: vec![],
+                attempt_id: None,
+                created_at: now(),
+            };
+            store_arc.insert_record(&evidence).unwrap();
+            store_arc
+                .control_run(&new_id(), &project.id, RunControl::Resume)
+                .unwrap();
+            store_arc.admit_projects(1).unwrap();
+            let run = store_arc.run(&project.active_run_id).unwrap();
+            store_arc.ensure_stage_task(&run, json!({})).unwrap();
+            let (t0, a0) = store_arc.claim_task().unwrap().unwrap();
+            store_arc
+                .complete_task(
+                    &t0.id,
+                    &a0.id,
+                    json!({}),
+                    vec![],
+                    vec![GateCheck {
+                        name: "setup".into(),
+                        passed: true,
+                        reason: "ok".into(),
+                        evidence: vec![reference(&evidence)],
+                        reviewer: "test".into(),
+                    }],
+                    Some(Stage::TheoryFormulation),
+                    Usage::default(),
+                )
+                .unwrap();
+            let pdf = dir.path().join("extra.pdf");
+            std::fs::write(&pdf, b"%PDF-1.4\nfixture").unwrap();
+            store_arc
+                .import_papers(&new_id(), &project.id, &[pdf.to_string_lossy().into()])
+                .unwrap();
+            let artifact = store_arc.source_pdfs(&project.id).unwrap().pop().unwrap();
+            store_arc
+                .insert_record(&Record {
+                    id: new_id(),
+                    project_id: project.id.clone(),
+                    run_id: Some(project.active_run_id.clone()),
+                    branch_id: None,
+                    revision: 1,
+                    research_revision: 2,
+                    kind: "canonical_document".into(),
+                    title: "已解析追加论文".into(),
+                    body: json!({"source_pdf": artifact.id, "markdown": "# Extra", "quality": "ok"}),
+                    evidence_kind: EvidenceKind::Literature,
+                    applicability: Applicability::Current,
+                    source_refs: vec![ObjectRef {
+                        id: artifact.id,
+                        revision: 1,
+                    }],
+                    attempt_id: None,
+                    created_at: now(),
+                })
+                .unwrap();
+            let (task, attempt) = store_arc.claim_task().unwrap().unwrap();
+            assert_eq!(task.kind, "revision_impact");
+            let mut usage = Usage::default();
+            let outcome = engine.revision_impact(&task, &attempt, &mut usage).await;
+            let pid = project.id.clone();
+            (dir, outcome, store_arc, pid)
+        }
+
+        let (_dir, fast_res, fast_store, fast_pid) = run_import(RunMode::Fast).await;
+        assert!(fast_res.is_ok(), "快速模式追加论文应直接复用：{fast_res:?}");
+        let reused = fast_store.stage_records(&fast_pid, "evidence_claim", 2).unwrap();
+        assert_eq!(reused.len(), 1);
+        assert!(reused[0].body.get("reuse_basis").is_some());
+        let project = fast_store.project(&fast_pid).unwrap();
+        assert_eq!(
+            fast_store.run(&project.active_run_id).unwrap().stage,
+            Stage::TheoryFormulation
+        );
+
+        let (_dir2, full_res, _, _) = run_import(RunMode::Full).await;
+        assert!(
+            full_res.is_err(),
+            "完整模式必须调模型复核，无模型路由时应报错"
+        );
     }
 }

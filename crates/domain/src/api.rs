@@ -114,6 +114,10 @@ pub enum Command {
     CreateProject {
         title: String,
         brief: String,
+        /// `None` takes `Settings::run_mode_for_new_project`; the composer sends
+        /// an explicit choice to override it. No second default literal.
+        #[serde(default)]
+        run_mode: Option<RunMode>,
     },
     ArchiveProject {
         project_id: String,

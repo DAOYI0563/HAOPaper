@@ -12,9 +12,19 @@ import {
 import {
   invokeNative,
   isDesktop,
+  localGet,
+  localSet,
   subscribeFileDrop,
 } from '../api';
 import type { WorkspaceSnapshot } from '../lib/types';
+import {
+  RUN_MODE_ASK_KEY,
+  RUN_MODE_LABELS,
+  RUN_MODE_NOTE,
+  RUN_MODE_SHORT,
+  RUN_MODE_TIMES,
+  type RunMode,
+} from '../lib/types';
 import {
   activeRun,
   formatWhen,
@@ -36,7 +46,9 @@ interface HomeProps {
   creating: boolean;
   error: string | null;
   initialBrief?: string;
-  onStart: (brief: string, files: PendingFile[]) => Promise<void>;
+  /** 设置里的默认模式；开始页用它初始化。 */
+  defaultMode: RunMode;
+  onStart: (brief: string, files: PendingFile[], mode: RunMode) => Promise<void>;
   onOpenProject: (projectId: string) => void;
   onSettings: () => void;
   onRetry: () => void;
@@ -58,12 +70,23 @@ export function Home({
   creating,
   error,
   initialBrief = '',
+  defaultMode,
   onStart,
   onOpenProject,
   onSettings,
   onRetry,
 }: HomeProps) {
   const [brief, setBrief] = useState(initialBrief);
+  const [runMode, setRunMode] = useState<RunMode>(defaultMode);
+  // 复选框状态纯本地：只决定这张表单要不要再问，不进入设置。
+  const [askBeforeNewRun, setAskBeforeNewRun] = useState<boolean>(
+    () => localGet(RUN_MODE_ASK_KEY) !== '0',
+  );
+  useEffect(() => setRunMode(defaultMode), [defaultMode]);
+  const toggleAsk = (ask: boolean) => {
+    setAskBeforeNewRun(ask);
+    localSet(RUN_MODE_ASK_KEY, ask ? '1' : '0');
+  };
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -133,7 +156,7 @@ export function Home({
     if (!brief.trim() || creating) return;
     setLocalError(null);
     try {
-      await onStart(brief.trim(), files);
+      await onStart(brief.trim(), files, runMode);
     } catch {
       // The app-level error banner already explains what happened.
     }
@@ -203,6 +226,54 @@ export function Home({
               rows={7}
               placeholder="例如：在未知强度的脉冲噪声下，如何让稀疏信号恢复不再依赖手工调参？我希望方法能证明收敛，并在公开基线上做仿真对照。"
             />
+
+            <div className="run-mode-picker">
+              {askBeforeNewRun ? (
+                <>
+                  <span className="run-mode-label" id="run-mode-label">
+                    本次运行模式
+                  </span>
+                  <div className="segmented" role="radiogroup" aria-labelledby="run-mode-label">
+                    {(['fast', 'full'] as RunMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        className={runMode === mode ? 'is-selected' : ''}
+                        aria-checked={runMode === mode}
+                        onClick={() => setRunMode(mode)}
+                      >
+                        {RUN_MODE_LABELS[mode]}（{RUN_MODE_TIMES[mode]}）
+                      </button>
+                    ))}
+                  </div>
+                  <small>{RUN_MODE_NOTE}</small>
+                  <label className="run-mode-ask">
+                    <input
+                      type="checkbox"
+                      checked={askBeforeNewRun}
+                      onChange={(event) => toggleAsk(event.target.checked)}
+                    />
+                    每次开始研究前确认运行模式
+                  </label>
+                </>
+              ) : (
+                <small>
+                  按{RUN_MODE_SHORT[defaultMode]}开始 ·{' '}
+                  <button type="button" className="text-button" onClick={onSettings}>
+                    改默认
+                  </button>{' '}
+                  <label className="run-mode-ask">
+                    <input
+                      type="checkbox"
+                      checked={askBeforeNewRun}
+                      onChange={(event) => toggleAsk(event.target.checked)}
+                    />
+                    改回每次都问
+                  </label>
+                </small>
+              )}
+            </div>
 
             <div
               className={`drop-zone${dragActive ? ' is-dragging' : ''}`}

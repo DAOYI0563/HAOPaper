@@ -746,6 +746,21 @@ fn check_packages(records: &BTreeMap<(String, u32), &Record>, report: &mut Integ
                 "记录导出目录并校验文件清单",
             );
         }
+        // The run mode bounds how much verification happened, so a package
+        // without it cannot be read as a full-mode result.
+        if !matches!(
+            record.body["run_mode"].as_str(),
+            Some("fast") | Some("full")
+        ) {
+            push(
+                report,
+                "package_gap",
+                Severity::Major,
+                format!("资料包 {} 未记录运行模式", record.id),
+                vec![reference(record)],
+                "在资料包中记录本次运行的快速或完整模式",
+            );
+        }
     }
 }
 
@@ -965,6 +980,7 @@ mod tests {
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 archived: false,
                 active_run_id: "run".into(),
+                run_mode: haopaper_domain::RunMode::default(),
             },
             run: ResearchRun {
                 id: "run".into(),

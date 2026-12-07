@@ -30,6 +30,43 @@ pub(super) const MAX_EVIDENCE_CLAIMS_PER_REVISION: usize = 400;
 /// passed to exploratory simulation with its reviewed, incomplete proof status.
 pub(super) const MAX_THEORY_REVISION_ROUNDS: u32 = 3;
 
+/// One automatic targeted evidence round after a debate dead-end; at most this
+/// many inconclusive candidates are re-debated in it.
+pub(super) const MAX_EVIDENCE_ROUND_CANDIDATES: usize = 6;
+
+/// Per-run caps derived from the project's run mode. Fast mode trades verification
+/// depth for wall-clock time; the code-repair budget is the same in both modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RunCaps {
+    pub verified_ideas: usize,
+    pub queries_per_idea: usize,
+    pub theory_revision_rounds: u32,
+    /// Extra automatic gap-driven debate rounds after the first one.
+    pub evidence_rounds: u32,
+}
+
+impl RunCaps {
+    pub(super) const FULL: Self = Self {
+        verified_ideas: MAX_VERIFIED_IDEAS,
+        queries_per_idea: MAX_QUERIES_PER_IDEA,
+        theory_revision_rounds: MAX_THEORY_REVISION_ROUNDS,
+        evidence_rounds: 1,
+    };
+    pub(super) const FAST: Self = Self {
+        verified_ideas: 3,
+        queries_per_idea: 2,
+        theory_revision_rounds: 1,
+        evidence_rounds: 0,
+    };
+
+    pub(super) fn for_mode(mode: RunMode) -> Self {
+        match mode {
+            RunMode::Fast => Self::FAST,
+            RunMode::Full => Self::FULL,
+        }
+    }
+}
+
 /// Remaining evidence-claim budget for one extraction child: the smaller of the
 /// per-document and per-revision headrooms.
 fn evidence_claim_budget(existing_total: usize, existing_for_doc: usize) -> usize {
@@ -45,6 +82,18 @@ pub(super) struct ScienceReply<T> {
 }
 
 impl Engine {
+    pub(super) fn run_caps(&self, task: &ResearchTask) -> Result<RunCaps> {
+        Ok(RunCaps::for_mode(
+            self.store.project(&task.project_id)?.run_mode,
+        ))
+    }
+
+    /// The run mode recorded in every disclosure string, so a fast result is
+    /// never read as a full-mode one.
+    pub(super) fn run_mode(&self, task: &ResearchTask) -> Result<RunMode> {
+        Ok(self.store.project(&task.project_id)?.run_mode)
+    }
+
     /// True when the user already declined a scope change in this revision, so
     /// the stage must continue under the original brief instead of re-raising
     /// the same proposal.
@@ -79,6 +128,7 @@ impl Engine {
             "evidence_extract" => self.extract_evidence(task, attempt, usage).await?,
             "idea_batch" => self.generate_idea_batch(task, attempt, usage).await?,
             "idea_search" => self.search_idea(task, attempt, usage).await?,
+            "idea_gap_search" => self.gap_search_idea(task, attempt, usage).await?,
             "idea_novelty" => self.review_idea_novelty(task, attempt, usage).await?,
             "idea_debate" => self.debate_idea(task, attempt, usage).await?,
             "idea_evolution" => self.evolve_candidate_pilot(task, attempt, usage).await?,
@@ -552,7 +602,8 @@ fn scientific_schema<T: 'static>() -> Option<Value> {
     let properties = if std::any::TypeId::of::<T>() == std::any::TypeId::of::<DebateStatement>() {
         json!({"position":{"type":"string"},"arguments":strings,"evidence_refs":refs,"unresolved":strings})
     } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<DebateJudgment>() {
-        json!({"verdict":{"type":"string","enum":["survived","requires_revision","insufficient_evidence","overlap_found","reject"]},"rationale":{"type":"string"},"evidence_refs":refs,"unresolved":strings,"required_changes":strings,"conforms_to_user_scope":{"type":"boolean"}})
+        let gap = json!({"type":"object","additionalProperties":false,"properties":{"gap":{"type":"string"},"why_it_matters":{"type":"string"},"closing_probe":{"type":"string"}},"required":["gap","why_it_matters","closing_probe"]});
+        json!({"verdict":{"type":"string","enum":["survived","requires_revision","insufficient_evidence","overlap_found","reject"]},"rationale":{"type":"string"},"evidence_refs":refs,"unresolved":strings,"required_changes":strings,"conforms_to_user_scope":{"type":"boolean"},"evidence_gaps":{"type":"array","items":gap},"promising_core":{"type":"string"}})
     } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<NoveltyReview>() {
         let comparison = json!({"type":"object","additionalProperties":false,"properties":{"work_ref":object_ref,"problem":{"type":"string"},"assumptions":{"type":"string"},"model":{"type":"string"},"mechanism":{"type":"string"},"algorithm":{"type":"string"},"objective":{"type":"string"},"dataset":{"type":"string"},"scenario":{"type":"string"},"metric":{"type":"string"},"evidence_scope":{"type":"string"},"overlap":{"type":"string"},"difference":{"type":"string"}},"required":["work_ref","problem","assumptions","model","mechanism","algorithm","objective","dataset","scenario","metric","evidence_scope","overlap","difference"]});
         json!({"idea_ref":object_ref,"status":{"type":"string","enum":["unverified","searching","overlap_found","adjacent","possibly_distinct","strongly_distinct_candidate","needs_debate","rejected"]},"comparisons":{"type":"array","items":comparison},"search_refs":refs,"conclusion":{"type":"string"},"missing_evidence":strings,"rejection_evidence":refs})
@@ -961,6 +1012,43 @@ mod tests {
             evidence_claim_budget(MAX_EVIDENCE_CLAIMS_PER_REVISION, 0),
             0
         );
+    }
+    #[test]
+    fn judge_contract_schema_requires_gaps_and_a_promising_core() {
+        let schema = scientific_schema::<DebateJudgment>().expect("裁决合同应有 schema");
+        let properties = schema["properties"].as_object().unwrap();
+        assert!(properties.contains_key("evidence_gaps"));
+        assert!(properties.contains_key("promising_core"));
+        assert_eq!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|key| {
+                    matches!(key.as_str(), Some("evidence_gaps") | Some("promising_core"))
+                })
+                .count(),
+            2,
+            "缺口与可检验核心必须是必填字段"
+        );
+        let gap = properties["evidence_gaps"]["items"].clone();
+        assert_eq!(
+            gap["required"].as_array().unwrap().len(),
+            3,
+            "每条缺口都要写缺口、影响与补证办法"
+        );
+    }
+    #[test]
+    fn run_caps_trimm_fan_out_but_keep_the_repair_budget() {
+        assert!(RunCaps::FAST.verified_ideas < RunCaps::FULL.verified_ideas);
+        assert!(RunCaps::FAST.queries_per_idea < RunCaps::FULL.queries_per_idea);
+        assert_eq!(RunCaps::FAST.evidence_rounds, 0);
+        assert_eq!(RunCaps::FULL.evidence_rounds, 1);
+        assert_eq!(
+            RunCaps::for_mode(RunMode::Fast),
+            RunCaps { theory_revision_rounds: 1, ..RunCaps::FAST }
+        );
+        assert_eq!(RunCaps::for_mode(RunMode::Full), RunCaps::FULL);
     }
     #[test]
     fn fixes_only_invalid_latex_escapes() {

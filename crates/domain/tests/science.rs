@@ -39,9 +39,43 @@ fn debate() -> DebateSession {
             unresolved: vec![],
             required_changes: vec![],
             conforms_to_user_scope: true,
+            evidence_gaps: vec![],
+            promising_core: String::new(),
         },
         formal: true,
     }
+}
+
+/// An `insufficient_evidence` verdict is only admissible with concrete gaps and
+/// a testable core, so the debate can never dead-end without a next step.
+#[test]
+fn insufficient_evidence_must_carry_gaps_and_a_promising_core() {
+    let mut session = debate();
+    session.judgment.verdict = DebateVerdict::InsufficientEvidence;
+    assert!(
+        session.validate().is_err(),
+        "证据不足必须给出具体缺口"
+    );
+    session.judgment.evidence_gaps = vec![EvidenceGap {
+        gap: "缺少同预算下的对照实验".into(),
+        why_it_matters: "无法判断增益来自机制还是调参".into(),
+        closing_probe: "compressed sensing impulsive noise benchmark".into(),
+    }];
+    assert!(
+        session.validate().is_err(),
+        "缺口齐了但仍要写明可检验核心"
+    );
+    session.judgment.promising_core = "把噪声强度作为可辨识参数估计".into();
+    assert!(session.validate().is_ok());
+    session.judgment.evidence_gaps[0].closing_probe = "  ".into();
+    assert!(
+        session.validate().is_err(),
+        "空白的补证办法不能算缺口"
+    );
+    // A real rejection keeps the old, stricter-free contract.
+    let mut rejected = debate();
+    rejected.judgment.verdict = DebateVerdict::Reject;
+    assert!(rejected.validate().is_ok());
 }
 
 #[test]

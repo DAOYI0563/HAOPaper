@@ -251,6 +251,15 @@ pub struct DebateTurn {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceGap {
+    /// What is missing, including why it blocks a firmer verdict.
+    pub gap: String,
+    pub why_it_matters: String,
+    /// Literature query or minimal diagnostic experiment that would close it.
+    pub closing_probe: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DebateJudgment {
     pub verdict: DebateVerdict,
     pub rationale: String,
@@ -258,6 +267,27 @@ pub struct DebateJudgment {
     pub unresolved: Vec<String>,
     pub required_changes: Vec<String>,
     pub conforms_to_user_scope: bool,
+    /// Concrete gaps required whenever the verdict is `insufficient_evidence`.
+    #[serde(default)]
+    pub evidence_gaps: Vec<EvidenceGap>,
+    /// The testable core worth keeping even when evidence is incomplete.
+    #[serde(default)]
+    pub promising_core: String,
+}
+
+/// A candidate the debate could not conclude but that still has a testable core
+/// worth advancing. Both the automatic evidence round and the provisional
+/// direction use this one predicate, so the two can never disagree.
+impl DebateJudgment {
+    pub fn has_promising_core(&self) -> bool {
+        self.verdict == DebateVerdict::InsufficientEvidence
+            && self.conforms_to_user_scope
+            && !self.promising_core.trim().is_empty()
+            && self
+                .evidence_gaps
+                .iter()
+                .any(|gap| !gap.closing_probe.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +346,30 @@ impl DebateSession {
         }
         if self.judgment.evidence_refs.is_empty() {
             return Err(AppError::new("ungrounded_judgment", "裁决缺少证据依据"));
+        }
+        if self.judgment.verdict == DebateVerdict::InsufficientEvidence {
+            if self.judgment.evidence_gaps.is_empty() {
+                return Err(AppError::new(
+                    "empty_evidence_gaps",
+                    "证据不足的裁决必须给出具体缺口、影响和补证办法",
+                ));
+            }
+            if self.judgment.evidence_gaps.iter().any(|gap| {
+                gap.gap.trim().is_empty()
+                    || gap.why_it_matters.trim().is_empty()
+                    || gap.closing_probe.trim().is_empty()
+            }) {
+                return Err(AppError::new(
+                    "incomplete_evidence_gap",
+                    "每个证据缺口都必须写明缺口、影响及检索词或最小诊断",
+                ));
+            }
+            if self.judgment.promising_core.trim().is_empty() {
+                return Err(AppError::new(
+                    "missing_promising_core",
+                    "证据不足的裁决必须保留一个可检验的核心",
+                ));
+            }
         }
         Ok(())
     }

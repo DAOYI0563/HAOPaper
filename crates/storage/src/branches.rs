@@ -550,6 +550,7 @@ impl Store {
                 | "skip_document"
                 | "merge_branch"
                 | "prune_branch"
+                | "provisional_direction"
         ) {
             bail!("不支持的 pivot 类型");
         }

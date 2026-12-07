@@ -3,12 +3,12 @@ use serde::Deserialize;
 
 const IDEA_CONTRACT: &str = "候选字段：title、research_question、real_world_problem、importance、challenged_assumption、new_mechanism、mathematical_core、expected_theoretical_contribution、expected_engineering_contribution、why_now、novelty_hypothesis、falsifier、minimum_pilot、simulation_plan、failure_value 为字符串；hardware_plan 为字符串或 null；risks 为字符串数组；closest_prior_work、limitation_refs 和 evidence_refs 为 {id,revision} 引用数组。limitation_refs 应指向输入中实际列出的研究瓶颈，不能虚构；旧项目没有瓶颈记录时可为空。必须有具体可证伪预测，不能只替换模型、扩大参数或换数据集。未知近邻工作可暂为空，后续联网核查。";
 
-/// Keeps only the first `MAX_VERIFIED_IDEAS` candidates in literature
-/// verification, ranked by first creation time and stable id so a revised
-/// candidate keeps its place across revisions; the rest are returned so the
-/// caller can record them as explicitly unverified.
-fn split_verification_scope(mut ideas: Vec<Record>) -> (Vec<Record>, Vec<Record>) {
-    if ideas.len() <= MAX_VERIFIED_IDEAS {
+/// Keeps only the first verification-cap candidates in literature verification,
+/// ranked by first creation time and stable id so a revised candidate keeps its
+/// place across revisions; the rest are returned so the caller can record them
+/// as explicitly unverified.
+fn split_verification_scope(mut ideas: Vec<Record>, cap: usize) -> (Vec<Record>, Vec<Record>) {
+    if ideas.len() <= cap {
         return (ideas, vec![]);
     }
     ideas.sort_by(|a, b| {
@@ -16,7 +16,7 @@ fn split_verification_scope(mut ideas: Vec<Record>) -> (Vec<Record>, Vec<Record>
             .cmp(first_created(b))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let deferred = ideas.split_off(MAX_VERIFIED_IDEAS);
+    let deferred = ideas.split_off(cap);
     (ideas, deferred)
 }
 
@@ -29,8 +29,8 @@ fn first_created(record: &Record) -> &str {
 }
 
 /// Caps the search queries one candidate may send to every literature source.
-fn bound_queries(mut queries: Vec<String>) -> Vec<String> {
-    queries.truncate(MAX_QUERIES_PER_IDEA);
+fn bound_queries(mut queries: Vec<String>, cap: usize) -> Vec<String> {
+    queries.truncate(cap);
     queries
 }
 
@@ -53,6 +53,168 @@ fn undebated<'a>(eligible: &[&'a Record], debates: &[Record]) -> Vec<&'a Record>
                 .any(|s| s.body["idea_ref"] == json!(reference(idea)))
         })
         .collect()
+}
+
+fn gap_queries(session: &DebateSession) -> Vec<String> {
+    session
+        .judgment
+        .evidence_gaps
+        .iter()
+        .map(|gap| gap.closing_probe.trim().to_owned())
+        .filter(|probe| !probe.is_empty())
+        .take(3)
+        .collect()
+}
+
+/// Latest inconclusive-but-promising debate per candidate, bounded for the
+/// automatic targeted evidence round. Candidates with a real rejection are
+/// never re-debated.
+fn evidence_round_candidates(sessions: &[Record]) -> Result<Vec<(Record, DebateSession)>> {
+    let mut latest: BTreeMap<String, &Record> = BTreeMap::new();
+    for record in sessions {
+        let Some(id) = record.body["idea_ref"]["id"].as_str() else {
+            continue;
+        };
+        latest.insert(id.to_owned(), record);
+    }
+    let mut candidates = vec![];
+    for record in latest.into_values() {
+        let session: DebateSession = serde_json::from_value(record.body.clone())?;
+        if session.formal && session.judgment.has_promising_core() {
+            candidates.push((record.clone(), session));
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.0.created_at
+            .cmp(&b.0.created_at)
+            .then(a.0.id.cmp(&b.0.id))
+    });
+    candidates.truncate(MAX_EVIDENCE_ROUND_CANDIDATES);
+    Ok(candidates)
+}
+
+/// The strongest inconclusive candidate to keep as a provisional direction,
+/// ranked deterministically: evidence-gap cores first, then fewest unresolved
+/// objections, then a stable id. `include_revision` also lets a fast run advance
+/// on a candidate the debate wants revised, instead of starting another
+/// verification cycle.
+struct Provisional {
+    idea_ref: ObjectRef,
+    promising: bool,
+    session: DebateSession,
+    core: String,
+    status: String,
+}
+
+fn provisional_pick(sessions: &[Record], include_revision: bool) -> Result<Option<Provisional>> {
+    let mut latest: BTreeMap<String, &Record> = BTreeMap::new();
+    for record in sessions {
+        if let Some(id) = record.body["idea_ref"]["id"].as_str() {
+            latest.insert(id.to_owned(), record);
+        }
+    }
+    let mut picks: Vec<Provisional> = vec![];
+    for record in latest.into_values() {
+        let session: DebateSession = serde_json::from_value(record.body.clone())?;
+        if !session.formal {
+            continue;
+        }
+        // Same predicate the automatic evidence round uses.
+        let status = if session.judgment.has_promising_core() {
+            let gaps = session
+                .judgment
+                .evidence_gaps
+                .iter()
+                .map(|gap| format!("{}（{}）", gap.gap, gap.closing_probe))
+                .collect::<Vec<_>>()
+                .join("；");
+            format!("证据仍不足：{gaps}")
+        } else if include_revision
+            && session.judgment.verdict == DebateVerdict::RequiresRevision
+            && session.judgment.conforms_to_user_scope
+        {
+            let changes = session.judgment.required_changes.join("；");
+            format!("辩论要求修订：{changes}")
+        } else {
+            continue;
+        };
+        let core = if session.judgment.promising_core.trim().is_empty() {
+            session.judgment.rationale.clone()
+        } else {
+            session.judgment.promising_core.clone()
+        };
+        picks.push(Provisional {
+            idea_ref: session.idea_ref.clone(),
+            promising: session.judgment.has_promising_core(),
+            session,
+            core,
+            status,
+        });
+    }
+    // An evidence-gap core outranks a merely revisable candidate; then the
+    // fewest unresolved objections, then a stable id.
+    picks.sort_by(|a, b| {
+        b.promising
+            .cmp(&a.promising)
+            .then_with(|| {
+                a.session
+                    .judgment
+                    .unresolved
+                    .len()
+                    .cmp(&b.session.judgment.unresolved.len())
+            })
+            .then_with(|| a.idea_ref.id.cmp(&b.idea_ref.id))
+    });
+    Ok(picks.into_iter().next())
+}
+
+fn gap_queries_from_value(body: &serde_json::Value, cap: usize) -> Vec<String> {
+    body["queries"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::to_owned)
+                .filter(|query| !query.is_empty())
+                .take(cap)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Latest debate record per candidate `idea_ref.id`, preserving chronological order
+/// of their most recent verdict so re-debates supersede earlier verdicts.
+fn latest_debates(sessions: &[Record]) -> Vec<Record> {
+    let mut latest = BTreeMap::<String, usize>::new();
+    for (idx, record) in sessions.iter().enumerate() {
+        if let Some(id) = record.body["idea_ref"]["id"].as_str() {
+            latest.insert(id.to_owned(), idx);
+        }
+    }
+    let mut indices = latest.into_values().collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.into_iter().map(|idx| sessions[idx].clone()).collect()
+}
+
+/// True when this gap round already produced its re-debate record.
+fn re_debated(sessions: &[Record], round: &Record) -> bool {
+    sessions
+        .iter()
+        .any(|s| s.body["evidence_round_ref"] == json!(reference(round)))
+}
+
+/// The number the next gap round would get, from the rounds already recorded.
+/// `None` entries (legacy rounds without a number) count as round 1.
+fn next_gap_round(gap_rounds: &[&Record]) -> u32 {
+    1 + gap_rounds
+        .iter()
+        .filter_map(|r| match r.body["round"].as_u64() {
+            Some(n) => Some(n as u32),
+            None => Some(1),
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 impl Engine {
@@ -239,12 +401,13 @@ impl Engine {
         attempt: &TaskAttempt,
         usage: &mut Usage,
     ) -> Result<()> {
+        let cap = self.run_caps(task)?.verified_ideas;
         let (ideas, deferred) = split_verification_scope(self.store.stage_records_for_branch(
             &task.project_id,
             "candidate_idea",
             task.research_revision,
             task.branch_id.as_deref(),
-        )?);
+        )?, cap);
         let searches = self.store.stage_records_for_branch(
             &task.project_id,
             "idea_search",
@@ -278,7 +441,7 @@ impl Engine {
                 attempt,
                 "idea_exploration",
                 "未纳入本轮联网核查的候选",
-                json!({"scope":"literature_verification","carried":ideas.iter().map(reference).collect::<Vec<_>>(),"not_verified":unverified.iter().map(|r|json!({"ref":reference(r),"title":r.title})).collect::<Vec<_>>(),"reason":format!("单次运行进入联网核查的候选上限为 {MAX_VERIFIED_IDEAS} 个；其余候选保持未核查状态，不作为创新结论")}),
+                json!({"scope":"literature_verification","run_mode":self.run_mode(task)?,"carried":ideas.iter().map(reference).collect::<Vec<_>>(),"not_verified":unverified.iter().map(|r|json!({"ref":reference(r),"title":r.title})).collect::<Vec<_>>(),"reason":format!("本轮进入联网核查的候选上限为 {cap} 个（{}模式）；其余候选保持未核查状态，不作为创新结论",self.run_mode(task)?.label())}),
                 EvidenceKind::Inference,
                 unverified.iter().map(|r| reference(r)).collect(),
             )?;
@@ -363,7 +526,7 @@ impl Engine {
             self.store.insert_record(&plan)?;
             (queries, plan_ref)
         };
-        let queries = bound_queries(queries);
+        let queries = bound_queries(queries, self.run_caps(task)?.queries_per_idea);
         let settings = self.execution_settings(task, attempt)?;
         let mut keys = BTreeMap::new();
         for service in &settings.services {
@@ -429,7 +592,7 @@ impl Engine {
                 task.branch_id.as_deref(),
             )?
             .len()
-            .min(MAX_VERIFIED_IDEAS);
+            .min(self.run_caps(task)?.verified_ideas);
         let idea_traces = self
             .store
             .stage_records_for_branch(
@@ -530,6 +693,188 @@ impl Engine {
             &task.id,
             &attempt.id,
             json!({"search_complete":true}),
+            vec![record],
+            vec![],
+            None,
+            usage.clone(),
+        )
+    }
+
+    /// One targeted literature round driven by the judge's concrete evidence
+    /// gaps. Results stay in the same search/prior-work pool the re-debate
+    /// reads; nothing here asserts that a gap was actually closed.
+    pub(super) async fn gap_search_idea(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        let round_ref: ObjectRef =
+            serde_json::from_value(task.input["evidence_round_ref"].clone())?;
+        let round = self.store.record(&task.project_id, &round_ref)?;
+        if round.kind != "evidence_round" || round.body["kind"] != "debate_gap" {
+            bail!("定向补证任务必须绑定辩论缺口记录");
+        }
+        let idea_ref: ObjectRef = serde_json::from_value(round.body["idea_ref"].clone())?;
+        let queries = gap_queries_from_value(
+            &round.body,
+            self.run_caps(task)?.queries_per_idea,
+        );
+        if queries.is_empty() {
+            bail!("证据缺口记录没有可用检索词");
+        }
+        let settings = self.execution_settings(task, attempt)?;
+        let mut keys = BTreeMap::new();
+        for service in &settings.services {
+            if let Some(reference) = &service.credential_ref {
+                if let Ok(key) = self.credentials.get(reference) {
+                    keys.insert(service.kind.clone(), key);
+                }
+            }
+        }
+        let mut sources = settings
+            .services
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && [
+                        "crossref",
+                        "openalex",
+                        "sciverse",
+                        "semantic_scholar",
+                        "arxiv",
+                        "europepmc",
+                        "dblp",
+                    ]
+                    .contains(&s.kind.as_str())
+            })
+            .map(|s| s.kind.clone())
+            .collect::<Vec<_>>();
+        if sources.is_empty() {
+            sources = vec!["crossref".into(), "arxiv".into()];
+        }
+        let search = haopaper_literature::search::PaperSearchService::new_with_proxy(
+            settings.services,
+            keys,
+            settings.proxy.url().as_deref(),
+        )?;
+        let mut trace_map = self
+            .store
+            .latest_attempt_records(&task.project_id, &attempt.id, "search_trace")?
+            .into_iter()
+            .map(|r| {
+                (
+                    (
+                        r.body["query"].as_str().unwrap_or("").to_owned(),
+                        r.body["source"].as_str().unwrap_or("").to_owned(),
+                    ),
+                    r,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let previous_work = self.store.stage_records_for_branch(
+            &task.project_id,
+            "prior_work",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let mut work_slots = MAX_PRIOR_WORK_PER_REVISION.saturating_sub(previous_work.len());
+        let mut known_papers = previous_work
+            .iter()
+            .map(|r| {
+                let id = r.body["doi"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{}:{}", r.body["source"], r.body["source_id"]));
+                (id, reference(r))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut work_refs = Vec::new();
+        for query in &queries {
+            let pending = sources
+                .iter()
+                .filter(|source| {
+                    trace_map
+                        .get(&(query.clone(), (*source).clone()))
+                        .is_none_or(|r| r.body["state"] == "waiting")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut wait = 0;
+            for trace in search.search(query, &pending, SEARCH_RESULTS_PER_QUERY).await {
+                wait = wait.max(trace.retry_after_seconds.unwrap_or(0));
+                let record = self.science_record(
+                    task,
+                    attempt,
+                    "search_trace",
+                    &format!("证据缺口补证 · {} · {query}", trace.source),
+                    &trace,
+                    EvidenceKind::Literature,
+                    vec![round_ref.clone(), idea_ref.clone()],
+                )?;
+                let trace_ref = reference(&record);
+                self.store.insert_record(&record)?;
+                trace_map.insert((query.clone(), trace.source.clone()), record);
+                for paper in trace.papers {
+                    let identity = paper.doi.clone().unwrap_or_else(|| {
+                        format!("{}:{}", json!(paper.source), json!(paper.source_id))
+                    });
+                    if let Some(existing) = known_papers.get(&identity) {
+                        if !work_refs.contains(existing) {
+                            work_refs.push(existing.clone());
+                        }
+                        continue;
+                    }
+                    if work_slots == 0 {
+                        continue;
+                    }
+                    work_slots -= 1;
+                    let work = self.science_record(
+                        task,
+                        attempt,
+                        "prior_work",
+                        &paper.title,
+                        &paper,
+                        EvidenceKind::Literature,
+                        vec![trace_ref.clone()],
+                    )?;
+                    let wref = reference(&work);
+                    known_papers.insert(identity, wref.clone());
+                    work_refs.push(wref);
+                    self.store.insert_record(&work)?;
+                }
+            }
+            if wait > 0 {
+                return Err(haopaper_literature::search::ServiceWait {
+                    message: "补证检索被文献源限流，已完成的结果已保存".into(),
+                    retry_after_seconds: wait,
+                }
+                .into());
+            }
+        }
+        let successes = trace_map
+            .values()
+            .filter(|r| r.body["state"] == "completed")
+            .count();
+        if successes == 0 {
+            bail!("证据缺口补证检索全部失败，不能据此判断文献情况");
+        }
+        let trace_refs = trace_map.values().map(reference).collect::<Vec<_>>();
+        let mut refs = trace_refs.clone();
+        refs.extend(work_refs.iter().cloned());
+        let record = self.science_record(
+            task,
+            attempt,
+            "idea_search",
+            "证据缺口定向补证检索",
+            json!({"idea_ref":idea_ref,"queries":queries,"search_refs":trace_refs,"work_refs":work_refs,"successful_requests":successes,"scope":"metadata_and_available_abstracts","evidence_round_ref":round_ref,"purpose":"debate_gap"}),
+            EvidenceKind::Literature,
+            refs,
+        )?;
+        self.store.complete_task(
+            &task.id,
+            &attempt.id,
+            json!({"gap_search_complete":true}),
             vec![record],
             vec![],
             None,
@@ -817,7 +1162,8 @@ impl Engine {
                 .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
             return Ok(());
         }
-        let survived = sessions
+        let latest = latest_debates(&sessions);
+        let survived = latest
             .iter()
             .filter(|s| {
                 s.body["formal"] == true
@@ -837,8 +1183,8 @@ impl Engine {
                 usage,
             );
         }
-        if !sessions.is_empty()
-            && sessions.iter().all(|s| {
+        if !latest.is_empty()
+            && latest.iter().all(|s| {
                 s.body["judgment"]["verdict"] == "reject"
                     || s.body["judgment"]["verdict"] == "overlap_found"
             })
@@ -861,12 +1207,86 @@ impl Engine {
                 usage,
             );
         }
-        let reasons = sessions
+        let caps = self.run_caps(task)?;
+        // Fast mode spends no gap round and no revision cycle: it keeps the
+        // testable core and moves on, disclosing the gaps.
+        let fast = caps.evidence_rounds == 0;
+        let evidence_round = self.store.stage_records_for_branch(
+            &task.project_id,
+            "evidence_round",
+            task.research_revision,
+            task.branch_id.as_deref(),
+        )?;
+        let gap_rounds = evidence_round
+            .iter()
+            .filter(|r| r.body["kind"] == "debate_gap")
+            .collect::<Vec<_>>();
+        let next_round = next_gap_round(&gap_rounds);
+        if !fast && next_round <= caps.evidence_rounds {
+            let mut children = vec![];
+            for (_, session) in evidence_round_candidates(&sessions)? {
+                if gap_rounds.iter().any(|r| {
+                    r.body["round"] == json!(next_round) && r.body["idea_ref"] == json!(session.idea_ref)
+                }) {
+                    continue;
+                }
+                let record = self.science_record(
+                    task,
+                    attempt,
+                    "evidence_round",
+                    &format!("第 {next_round} 轮证据缺口定向补证 · {}", session.idea_ref.id),
+                    json!({"kind":"debate_gap","round":next_round,"idea_ref":session.idea_ref,"gaps":session.judgment.evidence_gaps,"promising_core":session.judgment.promising_core,"queries":gap_queries(&session)}),
+                    EvidenceKind::Inference,
+                    sessions
+                        .iter()
+                        .filter(|r| r.body["idea_ref"] == json!(session.idea_ref))
+                        .map(reference)
+                        .collect(),
+                )?;
+                self.store.insert_record(&record)?;
+                children.push(self.science_child(
+                    task,
+                    "idea_gap_search",
+                    Stage::LiteratureVerification,
+                    json!({"evidence_round_ref":reference(&record),"idea_ref":session.idea_ref}),
+                ));
+            }
+            if !children.is_empty() {
+                self.store
+                    .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+                return Ok(());
+            }
+        } else {
+            // The single round is spent: re-debate only the candidates whose gap
+            // search finished, then fall through to selection or a provisional
+            // direction. A second gap round never starts here.
+            let children = gap_rounds
+                .iter()
+                .filter(|round| !re_debated(&all_sessions, round))
+                .map(|round| {
+                    self.science_child(
+                        task,
+                        "idea_debate",
+                        Stage::ModelDebate,
+                        json!({
+                            "idea_ref": round.body["idea_ref"],
+                            "evidence_round_ref": reference(round),
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !children.is_empty() {
+                self.store
+                    .defer_to_children(&task.id, &attempt.id, children, usage.clone())?;
+                return Ok(());
+            }
+        }
+        let reasons = latest
             .iter()
             .map(|s| s.body["judgment"].to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        if sessions
+        if latest
             .iter()
             .any(|s| s.body["judgment"]["conforms_to_user_scope"] == false)
         {
@@ -874,7 +1294,76 @@ impl Engine {
             self.store.insert_record(&proposal)?;
             bail!("辩论提出了涉及用户目标或限制的变更，需先保存用户决定：{reasons}");
         }
-        for session in sessions
+        // Nothing survived and the one targeted evidence round is spent (or fast
+        // mode does not loop for another round): keep the strongest testable core
+        // as a provisional direction instead of dead-ending on the user.
+        if next_round > caps.evidence_rounds {
+            if let Some(pick) = provisional_pick(&sessions, fast)? {
+                let idea = self.store.record(&task.project_id, &pick.idea_ref)?;
+                let mut refs = vec![pick.idea_ref.clone()];
+                refs.extend(sessions.iter().map(reference));
+                refs.sort_by(|a, b| (&a.id, a.revision).cmp(&(&b.id, b.revision)));
+                refs.dedup();
+                let rationale = if fast {
+                    format!(
+                        "快速模式首轮辩论未形成通过候选，按可检验核心暂定「{}」为方向；这是暂定方向，不是已验证的创新",
+                        idea.title
+                    )
+                } else {
+                    format!(
+                        "定向补证后仍无候选通过正式辩论，按可检验核心暂定「{}」为方向；这是暂定方向，不是已验证的创新",
+                        idea.title
+                    )
+                };
+                let selection = json!({
+                    "primary": pick.idea_ref,
+                    "backups": [],
+                    "selection_kind": "provisional_after_evidence_round",
+                    "status": pick.status,
+                    "run_mode": self.run_mode(task)?,
+                    "promising_core": pick.core,
+                    "evidence_gaps": pick.session.judgment.evidence_gaps,
+                    "rationale": rationale,
+                    "evidence_refs": refs,
+                });
+                let record = self.science_record(
+                    task,
+                    attempt,
+                    "selected_topic",
+                    "证据不足下的暂定方向",
+                    selection,
+                    EvidenceKind::Hypothesis,
+                    refs.clone(),
+                )?;
+                let reason = pick.status.clone();
+                // 已有未处理的暂定方向时不再重复发卡。
+                let pending = self
+                    .store
+                    .pivot_decisions(&task.project_id)?
+                    .into_iter()
+                    .any(|d| d.kind == "provisional_direction" && d.status == "pending");
+                if !pending {
+                    self.store.request_pivot(
+                        &format!("provisional-{}", record.id),
+                        &task.project_id,
+                        "provisional_direction",
+                        Some(record.id.clone()),
+                        &reason,
+                    )?;
+                }
+                return self.finish_science_stage(
+                    task,
+                    attempt,
+                    vec![record],
+                    Stage::TheoryFormulation,
+                    &format!("辩论未形成通过候选，已按可检验核心暂定方向继续；{reason}"),
+                    refs,
+                    "three distinct core models",
+                    usage,
+                );
+            }
+        }
+        for session in latest
             .iter()
             .filter(|s| s.body["judgment"]["verdict"] == "requires_revision")
         {
@@ -971,6 +1460,46 @@ impl Engine {
                     .map(|r| compact_record(&r))
             })
             .collect::<Result<Vec<_>>>()?;
+        // A targeted evidence round re-debates only the inconclusive candidates
+        // and only with the search results that round actually produced.
+        let mut gap_provenance_refs = vec![];
+        let gap_evidence = if task.input["evidence_round_ref"].is_null() {
+            json!(null)
+        } else {
+            let round_ref: ObjectRef =
+                serde_json::from_value(task.input["evidence_round_ref"].clone())?;
+            let round = self.store.record(&task.project_id, &round_ref)?;
+            gap_provenance_refs.push(round_ref.clone());
+            let searches = self.store.stage_records_for_branch(
+                &task.project_id,
+                "idea_search",
+                task.research_revision,
+                task.branch_id.as_deref(),
+            )?;
+            let gap_searches = searches
+                .iter()
+                .filter(|s| {
+                    s.body["purpose"] == "debate_gap"
+                        && s.body["evidence_round_ref"] == json!(round_ref)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut materials = vec![];
+            let mut seen_work = BTreeSet::new();
+            for search in &gap_searches {
+                gap_provenance_refs.push(reference(search));
+                let work_refs: Vec<ObjectRef> =
+                    serde_json::from_value(search.body["work_refs"].clone())?;
+                for work_ref in work_refs {
+                    if !seen_work.insert(work_ref.id.clone()) {
+                        continue;
+                    }
+                    let work = self.store.latest_record(&task.project_id, &work_ref.id)?;
+                    materials.push(compact_record(&work));
+                }
+            }
+            json!({"round":compact_record(&round),"new_source_materials":materials})
+        };
         let mut turns = vec![];
         for (role, phase, instruction) in [
             (
@@ -981,7 +1510,7 @@ impl Engine {
             (
                 "lead_skeptic",
                 "challenge",
-                "从近邻工作、数学假设、实验替代解释和工程可行性攻击候选，寻找最强反例。",
+                "从近邻工作、数学假设、实验替代解释和工程可行性攻击候选，寻找最强反例；若认为证据不足，须写明缺什么、为何关键及能检验的检索词或最小诊断。",
             ),
             (
                 "proposer",
@@ -991,7 +1520,7 @@ impl Engine {
             (
                 "lead_skeptic",
                 "recheck",
-                "重新核对回应是否真正解决问题，保留尚未解决的关键反驳及其证据。",
+                "重新核对回应是否真正解决问题，保留尚未解决的关键反驳及其证据；仍有证据缺口时给出具体检索词或最小诊断。",
             ),
         ] {
             let exclude = identities
@@ -999,7 +1528,7 @@ impl Engine {
                 .filter(|(r, _)| r.as_str() != role)
                 .flat_map(|(_, s)| s.iter().cloned())
                 .collect::<BTreeSet<_>>();
-            let reply:ScienceReply<DebateStatement>=self.science_json(task,attempt,Some(role),&format!("{instruction} 输出 {{\"position\":字符串,\"arguments\":[字符串],\"evidence_refs\":[{{id,revision}}],\"unresolved\":[字符串]}}。"),json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"turns":turns}),&exclude,usage).await?;
+            let reply:ScienceReply<DebateStatement>=self.science_json(task,attempt,Some(role),&format!("{instruction} 输出 {{\"position\":字符串,\"arguments\":[字符串],\"evidence_refs\":[{{id,revision}}],\"unresolved\":[字符串]}}。"),json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"gap_evidence":gap_evidence,"turns":turns}),&exclude,usage).await?;
             self.validate_model_refs(task, &reply.value)?;
             identities
                 .entry(role.into())
@@ -1019,8 +1548,8 @@ impl Engine {
             .flat_map(|(_, s)| s.iter().cloned())
             .collect::<BTreeSet<_>>();
         let judge:ScienceReply<DebateJudgment>=self.science_json(task,attempt,Some("judge"),
-            "依据证据、反驳和回应独立裁决。输出 {\"verdict\":\"survived|requires_revision|insufficient_evidence|overlap_found|reject\",\"rationale\":字符串,\"evidence_refs\":[{id,revision}],\"unresolved\":[字符串],\"required_changes\":[字符串],\"conforms_to_user_scope\":bool}。多数赞同不等于证据。重要近邻或核心机制缺证据时应保留不足状态；正常否定也是有效科研结果。",
-            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"turns":turns}),&exclude,usage).await?;
+            "依据证据、反驳和回应独立裁决。输出 {\"verdict\":\"survived|requires_revision|insufficient_evidence|overlap_found|reject\",\"rationale\":字符串,\"evidence_refs\":[{id,revision}],\"unresolved\":[字符串],\"required_changes\":[字符串],\"conforms_to_user_scope\":bool,\"evidence_gaps\":[{\"gap\":字符串,\"why_it_matters\":字符串,\"closing_probe\":字符串}],\"promising_core\":字符串}。verdict 为 insufficient_evidence 时 evidence_gaps 至少一条，每条写明缺什么、为什么影响判断、以及一条检索词或最小诊断实验；promising_core 写明值得保留并推进的可检验核心。多数赞同不等于证据。重要近邻或核心机制缺证据时应保留不足状态；正常否定也是有效科研结果。",
+            json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"idea":compact_record(&idea),"novelty":compact_record(&novelty),"source_materials":evidence,"gap_evidence":gap_evidence,"turns":turns}),&exclude,usage).await?;
         self.validate_model_refs(task, &judge.value)?;
         let session = DebateSession {
             idea_ref: idea_ref.clone(),
@@ -1037,12 +1566,18 @@ impl Engine {
             .map(|t| t.trace_ref.clone())
             .collect::<Vec<_>>();
         refs.extend([idea_ref, reference(&novelty), session.judge_trace.clone()]);
+        refs.extend(gap_provenance_refs);
+        let mut body = serde_json::to_value(&session)?;
+        if !task.input["evidence_round_ref"].is_null() {
+            // Marks this debate as the re-debate of one targeted gap round.
+            body["evidence_round_ref"] = task.input["evidence_round_ref"].clone();
+        }
         let record = self.science_record(
             task,
             attempt,
             "debate",
             &format!("{} · 正式辩论", idea.title),
-            session,
+            body,
             EvidenceKind::Inference,
             refs,
         )?;
@@ -1351,7 +1886,22 @@ mod contract_tests {
                     )
                 })
                 .collect(),
+            RunCaps::FULL.verified_ideas,
         );
+        // Fast mode carries fewer candidates into the same code path.
+        let (fast_carried, fast_deferred) = split_verification_scope(
+            (0..MAX_VERIFIED_IDEAS + 3)
+                .map(|i| {
+                    idea(
+                        &format!("idea-{i}"),
+                        &format!("2026-01-01T00:00:{:02}.000Z", i),
+                    )
+                })
+                .collect(),
+            RunCaps::FAST.verified_ideas,
+        );
+        assert_eq!(fast_carried.len(), RunCaps::FAST.verified_ideas);
+        assert_eq!(fast_deferred.len(), MAX_VERIFIED_IDEAS + 3 - fast_carried.len());
         assert_eq!(carried.len(), MAX_VERIFIED_IDEAS);
         assert_eq!(
             deferred.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
@@ -1369,7 +1919,7 @@ mod contract_tests {
             idea("d", "2026-01-01T00:00:04.000Z"),
             idea("e", "2026-01-01T00:00:05.000Z"),
             idea("f", "2026-01-01T00:00:06.000Z"),
-        ]);
+        ], RunCaps::FULL.verified_ideas);
         assert!(carried.iter().any(|r| r.title == "revised"));
         assert_eq!(
             deferred.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
@@ -1378,12 +1928,15 @@ mod contract_tests {
         let (carried, deferred) = split_verification_scope(vec![
             idea("only", "2026-01-01T00:00:00.000Z"),
             idea("second", "2026-01-01T00:00:01.000Z"),
-        ]);
+        ], RunCaps::FULL.verified_ideas);
         assert_eq!((carried.len(), deferred.len()), (2, 0));
 
-        let queries = bound_queries((0..7).map(|i| format!("q{i}")).collect());
+        let queries = bound_queries((0..7).map(|i| format!("q{i}")).collect(), RunCaps::FULL.queries_per_idea);
         assert_eq!(queries.len(), MAX_QUERIES_PER_IDEA);
         assert_eq!(queries.last().map(String::as_str), Some("q3"));
+        let fast_queries = bound_queries((0..7).map(|i| format!("q{i}")).collect(), RunCaps::FAST.queries_per_idea);
+        assert_eq!(fast_queries.len(), 2);
+        assert_eq!(fast_queries.last().map(String::as_str), Some("q1"));
 
         // Every carried idea gets an equal share of the shared prior-work pool.
         assert_eq!(prior_work_budget(1), MAX_PRIOR_WORK_PER_REVISION);
@@ -1396,6 +1949,124 @@ mod contract_tests {
                 && prior_work_budget(MAX_VERIFIED_IDEAS) * MAX_VERIFIED_IDEAS
                     >= MAX_PRIOR_WORK_PER_REVISION
         );
+    }
+
+    fn debate_record(
+        idea_id: &str,
+        verdict: &str,
+        core: &str,
+        probes: &[&str],
+        unresolved: usize,
+    ) -> Record {
+        let gaps = probes
+            .iter()
+            .map(|probe| json!({"gap":format!("缺少{probe}的证据"),"why_it_matters":"影响判断","closing_probe":probe}))
+            .collect::<Vec<_>>();
+        Record {
+            id: new_id(),
+            project_id: new_id(),
+            run_id: None,
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "debate".into(),
+            title: idea_id.into(),
+            body: json!({"idea_ref":{"id":idea_id,"revision":1},"turns":[],"judge_model":"j","judge_trace":{"id":"t","revision":1},"judgment":{"verdict":verdict,"rationale":"r","evidence_refs":[{"id":"e","revision":1}],"unresolved":(0..unresolved).map(|i|format!("u{i}")).collect::<Vec<_>>(),"required_changes":[],"conforms_to_user_scope":true,"evidence_gaps":gaps,"promising_core":core},"formal":true}),
+            evidence_kind: EvidenceKind::Inference,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        }
+    }
+
+    /// The automatic round takes only inconclusive-with-core candidates, one per
+    /// candidate, and never more than the cap.
+    #[test]
+    fn evidence_round_takes_only_promising_inconclusive_candidates() {
+        let mut a = debate_record("gap-a", "insufficient_evidence", "核心 A", &["query a"], 1);
+        a.created_at = "2026-01-01T00:00:01.000Z".into();
+        let mut b = debate_record("gap-b", "insufficient_evidence", "核心 B", &["query b"], 0);
+        b.created_at = "2026-01-01T00:00:02.000Z".into();
+        let sessions = vec![
+            a,
+            b,
+            debate_record("rejected", "reject", "", &[], 0),
+            debate_record("empty-core", "insufficient_evidence", "   ", &[], 0),
+            debate_record("no-probe", "insufficient_evidence", "核心", &["  "], 0),
+        ];
+        let picked = evidence_round_candidates(&sessions).unwrap();
+        let ids = picked
+            .iter()
+            .map(|(_, s)| s.idea_ref.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["gap-a", "gap-b"]);
+        assert_eq!(gap_queries(&picked[0].1), ["query a"]);
+        // Over the cap, the earliest records win and the list stays bounded.
+        let many = (0..MAX_EVIDENCE_ROUND_CANDIDATES + 4)
+            .map(|i| {
+                let mut record =
+                    debate_record(&format!("idea-{i}"), "insufficient_evidence", "核心", &["q"], 0);
+                record.created_at = format!("2026-01-01T00:00:{i:02}.000Z");
+                record
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            evidence_round_candidates(&many).unwrap().len(),
+            MAX_EVIDENCE_ROUND_CANDIDATES
+        );
+    }
+
+    /// The round counter is what bounds the loop: it never asks for a second one.
+    #[test]
+    fn only_one_gap_round_is_ever_planned() {
+        let mut first = debate_record("x", "insufficient_evidence", "核心", &["q"], 0);
+        first.kind = "evidence_round".into();
+        first.body = json!({"kind": "debate_gap", "round": 1});
+        assert_eq!(next_gap_round(&[]), 1);
+        assert_eq!(next_gap_round(&[&first]), 2);
+        assert!(2 > RunCaps::FULL.evidence_rounds);
+        assert!(2 > RunCaps::FAST.evidence_rounds);
+        // A legacy round without a number still counts as the one round.
+        let mut legacy = first.clone();
+        legacy.body = json!({"kind": "debate_gap"});
+        assert_eq!(next_gap_round(&[&legacy]), 2);
+    }
+
+    #[test]
+    fn re_debate_is_recorded_once_per_gap_round() {
+        let round = debate_record("x", "insufficient_evidence", "核心", &["q"], 0);
+        let mut round = round;
+        round.kind = "evidence_round".into();
+        assert!(!re_debated(&[], &round));
+        let mut debate = debate_record("x", "insufficient_evidence", "核心", &["q"], 0);
+        debate.body["evidence_round_ref"] = json!(reference(&round));
+        assert!(re_debated(std::slice::from_ref(&debate), &round));
+        let other = Record {
+            id: new_id(),
+            ..round.clone()
+        };
+        assert!(!re_debated(std::slice::from_ref(&debate), &other));
+    }
+
+    /// After the round, the strongest testable core becomes a provisional
+    /// direction instead of a dead end; a real rejection never does.
+    #[test]
+    fn provisional_pick_keeps_the_strongest_testable_core() {
+        let sessions = vec![
+            debate_record("many-unresolved", "insufficient_evidence", "核心一", &["q"], 3),
+            debate_record("few-unresolved", "insufficient_evidence", "核心二", &["q"], 1),
+        ];
+        let pick = provisional_pick(&sessions, false).unwrap().expect("应有暂定方向");
+        assert_eq!(pick.idea_ref.id, "few-unresolved");
+        assert!(pick.status.starts_with("证据仍不足："));
+        assert_eq!(pick.core, "核心二");
+        // Full mode does not promote a merely-revisable candidate.
+        let revision = vec![debate_record("rev", "requires_revision", "", &[], 0)];
+        assert!(provisional_pick(&revision, false).unwrap().is_none());
+        assert!(provisional_pick(&revision, true).unwrap().is_some());
+        let rejected = vec![debate_record("rej", "reject", "", &[], 0)];
+        assert!(provisional_pick(&rejected, true).unwrap().is_none());
     }
 
     #[test]
@@ -1468,5 +2139,357 @@ mod contract_tests {
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].id, other.id);
         assert_eq!(undebated(&[&base], &[]).len(), 1);
+    }
+
+    async fn seed_debate_project(
+        mode: RunMode,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Store>,
+        Arc<Engine>,
+        Project,
+        Record,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("workspace")).unwrap());
+        let engine = Engine::new(
+            Arc::clone(&store),
+            Arc::new(CredentialStore::new(dir.path().join("credentials")).unwrap()),
+        )
+        .unwrap();
+        let project: Project = serde_json::from_value(
+            store
+                .create_project_with_mode(&new_id(), "辩论补证测试", "验证自动补证与暂定方向", mode)
+                .unwrap(),
+        )
+        .unwrap();
+        let mut idea = Record {
+            id: new_id(),
+            project_id: project.id.clone(),
+            run_id: Some(project.active_run_id.clone()),
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "candidate_idea".into(),
+            title: "自适应尺度估计核心".into(),
+            body: json!({"idea":{"title":"自适应尺度估计核心"}}),
+            evidence_kind: EvidenceKind::Hypothesis,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        };
+        store.insert_record(&idea).unwrap();
+        let novelty = Record {
+            id: new_id(),
+            kind: "novelty_review".into(),
+            title: "新颖性核查".into(),
+            body: json!({"idea_ref":reference(&idea),"status":"needs_debate","comparisons":[],"search_refs":[{"id":"s","revision":1}],"conclusion":"缺同预算对比","missing_evidence":[],"rejection_evidence":[]}),
+            evidence_kind: EvidenceKind::Inference,
+            ..idea.clone()
+        };
+        store.insert_record(&novelty).unwrap();
+        let mut debate = debate_record(
+            &idea.id,
+            "insufficient_evidence",
+            "在未知脉冲噪声下通过单步尺度统计量消除手工阈值",
+            &["impulsive noise sparse recovery adaptive scale"],
+            1,
+        );
+        debate.project_id = project.id.clone();
+        debate.run_id = Some(project.active_run_id.clone());
+        store.insert_record(&debate).unwrap();
+        idea.body["novelty_ref"] = json!(reference(&novelty));
+        store
+            .control_run(&new_id(), &project.id, RunControl::Resume)
+            .unwrap();
+        store.admit_projects(1).unwrap();
+        let run = store.run(&project.active_run_id).unwrap();
+        store.ensure_stage_task(&run, json!({})).unwrap();
+        let (t0, a0) = store.claim_task().unwrap().unwrap();
+        store
+            .complete_task(
+                &t0.id,
+                &a0.id,
+                json!({}),
+                vec![],
+                vec![GateCheck {
+                    name: "setup".into(),
+                    passed: true,
+                    reason: "test".into(),
+                    evidence: vec![reference(&debate)],
+                    reviewer: "test".into(),
+                }],
+                Some(Stage::ModelDebate),
+                Usage::default(),
+            )
+            .unwrap();
+        let run = store.run(&project.active_run_id).unwrap();
+        store.ensure_stage_task(&run, json!({})).unwrap();
+        (dir, store, engine, project, idea)
+    }
+
+    #[test]
+    fn judge_contract_parses_with_gaps_and_promising_core() {
+        let raw = r#"{
+            "verdict": "insufficient_evidence",
+            "rationale": "与近邻工作相比缺少同算力与未知噪声强度的直接对照",
+            "evidence_refs": [{"id": "w1", "revision": 1}],
+            "unresolved": ["未知脉冲参数下是否保持无偏"],
+            "required_changes": [],
+            "conforms_to_user_scope": true,
+            "evidence_gaps": [{
+                "gap": "缺少同 SNR 下与 Huber-OMP 的对比",
+                "why_it_matters": "无法确认增益是否来自阈值机制",
+                "closing_probe": "Huber OMP impulsive noise sparse recovery"
+            }],
+            "promising_core": "使用局部中位数残差动态标定阈值"
+        }"#;
+        let parsed: DebateJudgment = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.verdict, DebateVerdict::InsufficientEvidence);
+        assert!(parsed.has_promising_core());
+        let session = DebateSession {
+            idea_ref: ObjectRef {
+                id: "idea-1".into(),
+                revision: 1,
+            },
+            turns: vec![
+                DebateTurn {
+                    role: "proposer".into(),
+                    phase: "proposal".into(),
+                    model_identity: "m1".into(),
+                    trace_ref: ObjectRef {
+                        id: "t1".into(),
+                        revision: 1,
+                    },
+                    statement: DebateStatement {
+                        position: "p".into(),
+                        arguments: vec!["a".into()],
+                        evidence_refs: vec![],
+                        unresolved: vec![],
+                    },
+                },
+                DebateTurn {
+                    role: "lead_skeptic".into(),
+                    phase: "challenge".into(),
+                    model_identity: "m2".into(),
+                    trace_ref: ObjectRef {
+                        id: "t2".into(),
+                        revision: 1,
+                    },
+                    statement: DebateStatement {
+                        position: "c".into(),
+                        arguments: vec!["a".into()],
+                        evidence_refs: vec![],
+                        unresolved: vec![],
+                    },
+                },
+                DebateTurn {
+                    role: "proposer".into(),
+                    phase: "response".into(),
+                    model_identity: "m1".into(),
+                    trace_ref: ObjectRef {
+                        id: "t3".into(),
+                        revision: 1,
+                    },
+                    statement: DebateStatement {
+                        position: "r".into(),
+                        arguments: vec!["a".into()],
+                        evidence_refs: vec![],
+                        unresolved: vec![],
+                    },
+                },
+                DebateTurn {
+                    role: "lead_skeptic".into(),
+                    phase: "recheck".into(),
+                    model_identity: "m2".into(),
+                    trace_ref: ObjectRef {
+                        id: "t4".into(),
+                        revision: 1,
+                    },
+                    statement: DebateStatement {
+                        position: "k".into(),
+                        arguments: vec!["a".into()],
+                        evidence_refs: vec![],
+                        unresolved: vec![],
+                    },
+                },
+            ],
+            judge_model: "m3".into(),
+            judge_trace: ObjectRef {
+                id: "tj".into(),
+                revision: 1,
+            },
+            judgment: parsed,
+            formal: true,
+        };
+        assert!(session.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn debate_stage_runs_one_evidence_round_then_selects_provisional() {
+        let (_dir, store, engine, project, idea) = seed_debate_project(RunMode::Full).await;
+        // 1. First ModelDebate dispatch -> creates 1 evidence_round + defers idea_gap_search.
+        let (task1, attempt1) = store.claim_task().unwrap().unwrap();
+        assert_eq!(task1.stage, Stage::ModelDebate);
+        let mut usage = Usage::default();
+        engine.debate_stage(&task1, &attempt1, &mut usage).await.unwrap();
+        let rounds = store
+            .stage_records_for_branch(&project.id, "evidence_round", 1, None)
+            .unwrap();
+        assert_eq!(rounds.len(), 1, "只应创建一轮定向补证记录");
+        assert_eq!(rounds[0].body["round"], 1);
+
+        // Complete the deferred idea_gap_search child task.
+        let (gap_task, gap_attempt) = store.claim_task().unwrap().unwrap();
+        assert_eq!(gap_task.kind, "idea_gap_search");
+        store
+            .complete_task(
+                &gap_task.id,
+                &gap_attempt.id,
+                json!({"gap_search_complete":true}),
+                vec![],
+                vec![],
+                None,
+                Usage::default(),
+            )
+            .unwrap();
+
+        // 2. Second ModelDebate dispatch -> does NOT start round 2; defers targeted re-debate.
+        let (task2, attempt2) = store.claim_task().unwrap().unwrap();
+        assert_eq!(task2.stage, Stage::ModelDebate);
+        engine.debate_stage(&task2, &attempt2, &mut usage).await.unwrap();
+        assert_eq!(
+            store
+                .stage_records_for_branch(&project.id, "evidence_round", 1, None)
+                .unwrap()
+                .len(),
+            1,
+            "补证结束后绝不再开启第二轮补证"
+        );
+        let (redebate_task, redebate_attempt) = store.claim_task().unwrap().unwrap();
+        assert_eq!(redebate_task.kind, "idea_debate");
+        assert_eq!(
+            redebate_task.input["evidence_round_ref"],
+            json!(reference(&rounds[0]))
+        );
+        let mut redebate = debate_record(
+            &idea.id,
+            "insufficient_evidence",
+            "在未知脉冲噪声下通过单步尺度统计量消除手工阈值",
+            &["impulsive noise sparse recovery adaptive scale"],
+            1,
+        );
+        redebate.project_id = project.id.clone();
+        redebate.run_id = Some(project.active_run_id.clone());
+        redebate.attempt_id = Some(redebate_attempt.id.clone());
+        redebate.body["evidence_round_ref"] = json!(reference(&rounds[0]));
+        store
+            .complete_task(
+                &redebate_task.id,
+                &redebate_attempt.id,
+                json!({"formal":true}),
+                vec![redebate],
+                vec![],
+                None,
+                Usage::default(),
+            )
+            .unwrap();
+
+        // 3. Third ModelDebate dispatch -> still insufficient -> selects provisional direction once.
+        let (task3, attempt3) = store.claim_task().unwrap().unwrap();
+        assert_eq!(task3.stage, Stage::ModelDebate);
+        engine.debate_stage(&task3, &attempt3, &mut usage).await.unwrap();
+        assert_eq!(
+            store
+                .stage_records_for_branch(&project.id, "evidence_round", 1, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.run(&project.active_run_id).unwrap().stage,
+            Stage::TheoryFormulation
+        );
+        let selected = store
+            .stage_records_for_branch(&project.id, "selected_topic", 1, None)
+            .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            selected[0].body["selection_kind"],
+            "provisional_after_evidence_round"
+        );
+        assert!(
+            selected[0].body["status"]
+                .as_str()
+                .unwrap()
+                .starts_with("证据仍不足：")
+        );
+        let pivots = store.pivot_decisions(&project.id).unwrap();
+        assert_eq!(
+            pivots
+                .iter()
+                .filter(|d| d.kind == "provisional_direction" && d.status == "pending")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn fast_mode_debate_stage_advances_in_one_round_with_provisional_direction() {
+        let (_dir, store, engine, project, _) = seed_debate_project(RunMode::Fast).await;
+        let (task, attempt) = store.claim_task().unwrap().unwrap();
+        let mut usage = Usage::default();
+        engine.debate_stage(&task, &attempt, &mut usage).await.unwrap();
+        assert!(
+            store
+                .stage_records_for_branch(&project.id, "evidence_round", 1, None)
+                .unwrap()
+                .is_empty(),
+            "快速模式只辩论一轮，不再起补证轮"
+        );
+        assert_eq!(
+            store.run(&project.active_run_id).unwrap().stage,
+            Stage::TheoryFormulation
+        );
+        let selected = store
+            .stage_records_for_branch(&project.id, "selected_topic", 1, None)
+            .unwrap();
+        assert_eq!(
+            selected[0].body["selection_kind"],
+            "provisional_after_evidence_round"
+        );
+        assert_eq!(selected[0].body["run_mode"], "fast");
+    }
+
+    #[tokio::test]
+    async fn debate_stage_marks_no_viable_direction_when_redebate_rejects() {
+        let (_dir, store, engine, project, idea) = seed_debate_project(RunMode::Full).await;
+        let (task1, attempt1) = store.claim_task().unwrap().unwrap();
+        let mut usage = Usage::default();
+        engine.debate_stage(&task1, &attempt1, &mut usage).await.unwrap();
+        let rounds = store
+            .stage_records_for_branch(&project.id, "evidence_round", 1, None)
+            .unwrap();
+        let (gt, ga) = store.claim_task().unwrap().unwrap();
+        store
+            .complete_task(&gt.id, &ga.id, json!({}), vec![], vec![], None, Usage::default())
+            .unwrap();
+        let (task2, attempt2) = store.claim_task().unwrap().unwrap();
+        engine.debate_stage(&task2, &attempt2, &mut usage).await.unwrap();
+        let (rt, ra) = store.claim_task().unwrap().unwrap();
+        let mut rejected = debate_record(&idea.id, "reject", "", &[], 0);
+        rejected.project_id = project.id.clone();
+        rejected.run_id = Some(project.active_run_id.clone());
+        rejected.attempt_id = Some(ra.id.clone());
+        rejected.body["evidence_round_ref"] = json!(reference(&rounds[0]));
+        store
+            .complete_task(&rt.id, &ra.id, json!({}), vec![rejected], vec![], None, Usage::default())
+            .unwrap();
+        let (task3, attempt3) = store.claim_task().unwrap().unwrap();
+        engine.debate_stage(&task3, &attempt3, &mut usage).await.unwrap();
+        let run = store.run(&project.active_run_id).unwrap();
+        assert_eq!(run.stage, Stage::FinalValidation);
+        assert_eq!(run.outcome.as_deref(), Some("no_viable_direction"));
     }
 }

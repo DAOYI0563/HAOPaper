@@ -1416,3 +1416,25 @@ fn a_failed_export_does_not_block_the_research_run() {
         RunStatus::Blocked
     );
 }
+
+#[test]
+fn create_project_uses_settings_default_run_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let default_proj = create(&store, "默认快速");
+    assert_eq!(default_proj.run_mode, RunMode::Fast);
+
+    let mut settings = store.settings().unwrap();
+    settings.run_mode_for_new_project = RunMode::Full;
+    store.save_settings(&new_id(), settings).unwrap();
+    let full_proj = create(&store, "配置默认完整");
+    assert_eq!(full_proj.run_mode, RunMode::Full);
+
+    let override_proj: Project = serde_json::from_value(
+        store
+            .create_project_with_mode(&new_id(), "覆盖快速", "研究描述", RunMode::Fast)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(override_proj.run_mode, RunMode::Fast);
+}

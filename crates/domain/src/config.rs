@@ -1,4 +1,4 @@
-use crate::{AppError, AppResult, Stage};
+use crate::{AppError, AppResult, RunMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -296,6 +296,8 @@ pub struct Settings {
     pub compute_targets: Vec<ComputeTarget>,
     pub default_compute_target: Option<String>,
     pub default_language: String,
+    /// The run mode a new project gets when the composer does not say.
+    pub run_mode_for_new_project: RunMode,
 }
 
 impl Default for Settings {
@@ -318,6 +320,7 @@ impl Default for Settings {
             compute_targets: vec![],
             default_compute_target: None,
             default_language: "python".into(),
+            run_mode_for_new_project: RunMode::default(),
         }
     }
 }

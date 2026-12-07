@@ -668,7 +668,9 @@ fn estimate_value(value: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use haopaper_domain::{EvidenceKind, ObjectRef, Project, ResearchRun, RunStatus, Stage, Usage};
+    use haopaper_domain::{
+        EvidenceKind, ObjectRef, Project, ResearchRun, RunMode, RunStatus, Stage, Usage,
+    };
     use serde_json::json;
 
     fn snapshot(records: Vec<Record>) -> ProjectSnapshot {
@@ -682,6 +684,7 @@ mod tests {
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 archived: false,
                 active_run_id: "run".into(),
+                run_mode: RunMode::default(),
             },
             run: ResearchRun {
                 id: "run".into(),

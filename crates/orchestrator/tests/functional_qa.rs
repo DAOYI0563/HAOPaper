@@ -69,6 +69,7 @@ async fn edge_cases_and_backup_restore_roundtrip() {
             Command::CreateProject {
                 title: "边界与备份还原验收".into(),
                 brief: "验证错误边界、去重、大文件拒绝与备份迁移完整性".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -418,6 +419,7 @@ async fn live_comprehensive_functional_qa() {
             Command::CreateProject {
                 title: "OFDM 导频信道估计 OXR 全链路实测".into(),
                 brief: "测试 OXR 解析 IEEE OFDM 论文后自动提出多个研究方向并评估创新性与难度".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -587,6 +589,7 @@ async fn live_comprehensive_functional_qa() {
             Command::CreateProject {
                 title: "全量 51 篇信号处理 Markdown 压测".into(),
                 brief: "验证一次性递归导入整个信号处理经典算法文件夹与大规模全文检索问答".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -731,6 +734,7 @@ async fn live_51_corpus_cross_lingual_paper_retrieval() {
             Command::CreateProject {
                 title: "51篇跨语言检索验收".into(),
                 brief: "验证中文提问能从 51 篇含 README 的语料中精准命中的英文论文全文".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await

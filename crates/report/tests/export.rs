@@ -75,6 +75,7 @@ fn fixture(root: &Path) -> ResearchArchive {
             updated_at: now(),
             archived: false,
             active_run_id: run_id.clone(),
+            run_mode: RunMode::default(),
         },
         run: ResearchRun {
             id: run_id,
@@ -131,6 +132,11 @@ fn frozen_html_markdown_and_materials_move_together() {
     fs::rename(output, &moved).unwrap();
     let html = fs::read_to_string(moved.join("index.html")).unwrap();
     let markdown = fs::read_to_string(moved.join("report.md")).unwrap();
+    // The header must name the run mode, so a fast run is not read as a
+    // fully verified one.
+    assert_eq!(result.run_mode, RunMode::Fast);
+    assert!(markdown.contains("运行模式：快速"));
+    assert!(html.contains("运行模式：快速"));
     assert!(html.contains(&a.snapshot_id));
     assert!(markdown.contains(&a.snapshot_id));
     assert!(html.contains("assets/katex.min.js"));

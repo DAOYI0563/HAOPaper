@@ -114,6 +114,7 @@ pub struct ExportResult {
     pub created_at: String,
     pub validation_scope: String,
     pub evidence: String,
+    pub run_mode: RunMode,
 }
 
 pub fn export(
@@ -185,11 +186,12 @@ pub fn export(
         artifact_links.insert(format!("{}:{}", artifact.id, artifact.revision), link);
     }
     let mut report = format!(
-        "# {}\n\n研究版本：{} · 阶段：{} · 状态：{}\n\n快照：{} · {}\n\n验证范围：**仿真阶段**。硬件验证：本版本未纳入。\n\n研究结果：{}\n\n## 用户原始研究描述\n\n{}\n\n",
+        "# {}\n\n研究版本：{} · 阶段：{} · 状态：{} · 运行模式：{}\n\n快照：{} · {}\n\n验证范围：**仿真阶段**。硬件验证：本版本未纳入。\n\n研究结果：{}\n\n## 用户原始研究描述\n\n{}\n\n",
         archive.project.title,
         archive.run.research_revision,
         archive.run.stage.label(),
         archive.run.status.label(),
+        archive.project.run_mode.label(),
         archive.snapshot_id,
         archive.snapshot_at,
         match archive.run.outcome.as_deref() {
@@ -514,6 +516,7 @@ pub fn export(
         sections,
         created_at: archive.snapshot_at.clone(),
         validation_scope: "simulation".into(),
+        run_mode: archive.project.run_mode,
         evidence: evidence_relative.into(),
     })
 }

@@ -344,7 +344,21 @@ impl Store {
             })?)
         })
     }
+    /// Existing callers keep this shape; the default mode comes from settings,
+    /// so it has exactly one source of truth. The Desk composer uses
+    /// `create_project_with_mode` for the user's explicit choice.
     pub fn create_project(&self, request: &str, title: &str, brief: &str) -> Result<Value> {
+        let default_mode = self.settings()?.run_mode_for_new_project;
+        self.create_project_with_mode(request, title, brief, default_mode)
+    }
+
+    pub fn create_project_with_mode(
+        &self,
+        request: &str,
+        title: &str,
+        brief: &str,
+        run_mode: RunMode,
+    ) -> Result<Value> {
         let title = title.trim();
         let brief = brief.trim();
         if title.is_empty() || title.chars().count() > 160 || brief.is_empty() {
@@ -363,6 +377,7 @@ impl Store {
                 updated_at: at.clone(),
                 archived: false,
                 active_run_id: run_id.clone(),
+                run_mode,
             };
             let run = ResearchRun {
                 id: run_id.clone(),

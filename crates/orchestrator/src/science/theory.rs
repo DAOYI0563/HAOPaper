@@ -92,14 +92,15 @@ impl Engine {
     }
 
     fn theory_round_limit(&self, task: &ResearchTask) -> Result<u32> {
+        let base = self.run_caps(task)?.theory_revision_rounds;
         Ok(if let Some(id) = task.branch_id.as_deref() {
             self.store
                 .branch(&task.project_id, id)?
                 .pilot
                 .map(|pilot| pilot.max_revision_rounds)
-                .unwrap_or(MAX_THEORY_REVISION_ROUNDS)
+                .unwrap_or(base)
         } else {
-            MAX_THEORY_REVISION_ROUNDS
+            base
         })
     }
 
@@ -767,5 +768,46 @@ mod theory_gate_tests {
             .is_some_and(|value| value.contains("用户原始研究简报")));
         let main = theory_revision_context(&task(None), Some("main run reason".into()), &[review]);
         assert_eq!(main, json!("main run reason"));
+    }
+
+    #[test]
+    fn fast_mode_limits_theory_revision_rounds_to_one_and_proceeds() {
+        use haopaper_storage::{CredentialStore, Store};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("workspace")).unwrap());
+        let engine = Engine::new(
+            Arc::clone(&store),
+            Arc::new(CredentialStore::new(dir.path().join("credentials")).unwrap()),
+        )
+        .unwrap();
+        let fast: Project = serde_json::from_value(
+            store
+                .create_project_with_mode(&new_id(), "fast", "brief", RunMode::Fast)
+                .unwrap(),
+        )
+        .unwrap();
+        let full: Project = serde_json::from_value(
+            store
+                .create_project_with_mode(&new_id(), "full", "brief", RunMode::Full)
+                .unwrap(),
+        )
+        .unwrap();
+        let mut t_fast = task(None);
+        t_fast.project_id = fast.id;
+        let mut t_full = task(None);
+        t_full.project_id = full.id;
+        assert_eq!(engine.theory_round_limit(&t_fast).unwrap(), 1);
+        assert_eq!(engine.theory_round_limit(&t_full).unwrap(), 3);
+        let soft = review(true, ProofStatus::ProofPending);
+        assert_eq!(
+            theory_gate(&soft, 1, engine.theory_round_limit(&t_fast).unwrap()),
+            TheoryGate::ProceedAtLimit
+        );
+        assert_eq!(
+            theory_gate(&soft, 1, engine.theory_round_limit(&t_full).unwrap()),
+            TheoryGate::Revise
+        );
     }
 }

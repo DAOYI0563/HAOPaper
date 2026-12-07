@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import type { Project, WorkspaceSnapshot } from './lib/types';
+import type { Project, RunMode, WorkspaceSnapshot } from './lib/types';
 import { checkDefaultModel, isModelConfigured, rpc, type DefaultModelAlert, type Settings } from './api';
 import { ConfigCard } from './components/ConfigCard';
 import { Desk } from './components/Desk';
@@ -143,7 +143,7 @@ export function App() {
     setScreen(returnScreen === 'desk' && projectId ? 'desk' : 'home');
   };
 
-  const startResearch = async (brief: string, files: PendingFile[]) => {
+  const startResearch = async (brief: string, files: PendingFile[], mode: RunMode) => {
     setCreating(true);
     setHomeError(null);
     let created: Project | null = null;
@@ -152,6 +152,7 @@ export function App() {
       created = await rpc<Project>('create_project', {
         title: titleFromBrief(brief),
         brief,
+        run_mode: mode,
       });
     } catch (reason) {
       setHomeError(humanError(reason));
@@ -321,6 +322,7 @@ export function App() {
         loading={homeLoading}
         creating={creating}
         error={homeError}
+        defaultMode={settings?.run_mode_for_new_project ?? 'fast'}
         onStart={startResearch}
         onOpenProject={openProject}
         onSettings={() => openSettings('home')}

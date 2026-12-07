@@ -216,6 +216,7 @@ async fn create_project(engine: &Arc<Engine>, title: &str, brief: &str) -> Resul
         Command::CreateProject {
             title: title.into(),
             brief: brief.into(),
+            run_mode: Some(RunMode::Full),
         },
     )
     .await?;
@@ -264,6 +265,7 @@ async fn project_create() -> Result<Vec<CheckResult>> {
         command: Command::CreateProject {
             title: title.into(),
             brief: brief.into(),
+            run_mode: Some(RunMode::Full),
         },
     };
     let first = engine.dispatch(envelope.clone()).await?;
@@ -1633,6 +1635,7 @@ fn fixture_archive(records: Vec<Record>) -> ResearchArchive {
             updated_at: "2026-01-01T00:00:00Z".into(),
             archived: false,
             active_run_id: "eval-run".into(),
+            run_mode: RunMode::default(),
         },
         run: ResearchRun {
             id: "eval-run".into(),

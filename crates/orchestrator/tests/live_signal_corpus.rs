@@ -107,6 +107,7 @@ async fn live_signal_processing_full_workflow_roundtrip() {
             Command::CreateProject {
                 title: "信号处理七大经典算法：非平稳通信与雷达信号的自适应模态分解研究".into(),
                 brief: "基于 VMD、CEEMDAN、EEMD、EMD、WT、STFT、FFT 七大经典信号处理算法，系统梳理它们在强噪声、多分量混叠与非平稳无线通信/雷达场景下的核心机制、参数取舍与失效边界，并提出可证伪的自适应无先验 K 分解假设与最小诊断方案。".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -1042,6 +1043,7 @@ async fn manual_export_passes_integrity_audit_and_artifact_validation() {
             Command::CreateProject {
                 title: "导出回归验证".into(),
                 brief: "验证手动正式导出完整性审计与不重复插入 artifact_record".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -1167,6 +1169,7 @@ async fn import_markdown_auto_links_pdf_and_passes_export_integrity() {
             Command::CreateProject {
                 title: "Markdown 导入回归测试".into(),
                 brief: "验证本地 Markdown 全文导入、同主干 PDF 自动关联与正式导出完整性".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -1336,6 +1339,7 @@ async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
             Command::CreateProject {
                 title: "OXR 解析与 Markdown 导入实测".into(),
                 brief: "实测自部署 OXR 解析真实 IEEE PDF 与导入已有 VMD Markdown 全文".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await
@@ -1532,6 +1536,7 @@ async fn live_post_parse_propose_directions_with_novelty_and_difficulty() {
             Command::CreateProject {
                 title: "模态分解研究方向自动评估实测".into(),
                 brief: "基于已解析的 VMD 与 EMD 经典论文，自动提出多个具体研究方向并评估创新性与实现难度".into(),
+                run_mode: Some(RunMode::Full),
             },
         )
         .await

@@ -651,6 +651,7 @@ mod tests {
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 archived: false,
                 active_run_id: "r1".into(),
+                run_mode: RunMode::default(),
             },
             run: ResearchRun {
                 id: "r1".into(),

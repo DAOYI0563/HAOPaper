@@ -12,6 +12,7 @@ fn project() -> Project {
         updated_at: "2026-01-01T00:00:00Z".into(),
         archived: false,
         active_run_id: "run".into(),
+        run_mode: RunMode::default(),
     }
 }
 
@@ -206,6 +207,44 @@ fn secret_leakage() {
             vec![],
         ),
         "secret_leakage",
+    );
+}
+
+/// A research package must say which run mode produced it, so a fast result is
+/// never read as a fully verified one. Like the other package gaps this is a
+/// Major finding: visible in the report, not a hard block.
+#[test]
+fn package_without_run_mode() {
+    let missing = audit(&archive(
+        vec![record(
+            "research_package",
+            json!({"directory": "export/one", "missing_artifacts": []}),
+        )],
+        vec![],
+    ));
+    assert!(
+        missing
+            .findings
+            .iter()
+            .any(|finding| finding.check == "package_gap"
+                && finding.message.contains("运行模式")),
+        "{:?}",
+        missing.findings
+    );
+    let stated = audit(&archive(
+        vec![record(
+            "research_package",
+            json!({"directory":"export/one","missing_artifacts":[],"run_mode":"fast"}),
+        )],
+        vec![],
+    ));
+    assert!(
+        !stated
+            .findings
+            .iter()
+            .any(|finding| finding.check == "package_gap"),
+        "{:?}",
+        stated.findings
     );
 }
 

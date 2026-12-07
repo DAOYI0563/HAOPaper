@@ -1,6 +1,8 @@
 import {
   invokeNative,
   isTauriRuntime,
+  localGet,
+  localSet,
   rpc,
   subscribeFileDrop,
   subscribeUpdates,
@@ -11,6 +13,7 @@ import type {
   ModelProvider,
   ModelRoute,
   Project,
+  RunMode,
   ServiceConfig,
   Settings,
   Stage,
@@ -19,6 +22,8 @@ import type {
 export {
   invokeNative,
   isTauriRuntime,
+  localGet,
+  localSet,
   rpc,
   subscribeFileDrop,
   subscribeUpdates,
@@ -52,6 +57,7 @@ export interface DebateForm {
 export interface ConfigForm extends ModelForm {
   parsing: ParsingForm;
   debate: DebateForm;
+  runModeForNewProject: RunMode;
 }
 
 export interface DebateSaveState {
@@ -191,6 +197,7 @@ export function formFromSettings(settings: Settings | null): ConfigForm {
       skeptic: debateRoute('lead_skeptic')?.primary.model ?? '',
       judge: debateRoute('judge')?.primary.model ?? '',
     },
+    runModeForNewProject: settings?.run_mode_for_new_project ?? 'fast',
   };
 }
 
@@ -334,6 +341,7 @@ export async function saveModelConfig(
     providers,
     routes,
     services: includeParsing ? mergeService(existing, form.parsing) : existing.services,
+    run_mode_for_new_project: form.runModeForNewProject,
   };
   let saved = await rpc<Settings>('save_settings', { settings: next });
   if (form.apiKey.trim()) {

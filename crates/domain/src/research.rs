@@ -336,6 +336,23 @@ pub struct PivotDecision {
     pub decided_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RunMode {
+    #[default]
+    Fast,
+    Full,
+}
+
+impl RunMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "快速",
+            Self::Full => "完整",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -346,6 +363,8 @@ pub struct Project {
     pub updated_at: String,
     pub archived: bool,
     pub active_run_id: String,
+    #[serde(default)]
+    pub run_mode: RunMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

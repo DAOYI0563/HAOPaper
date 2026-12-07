@@ -573,6 +573,7 @@ fn fixture() -> ProjectSnapshot {
             updated_at: at.into(),
             archived: false,
             active_run_id: "fixture".into(),
+            run_mode: RunMode::default(),
         },
         run: ResearchRun {
             id: "fixture".into(),

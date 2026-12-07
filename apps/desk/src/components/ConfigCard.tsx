@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import {
   formFromSettings,
+  localGet,
+  localSet,
   saveModelConfig,
   secretConfigured,
   testModelConnection,
@@ -24,6 +26,12 @@ import {
   type ConfigForm,
   type Settings,
 } from '../api';
+import {
+  RUN_MODE_ASK_KEY,
+  RUN_MODE_LABELS,
+  RUN_MODE_TIMES,
+  type RunMode,
+} from '../lib/types';
 import { Wordmark } from './Wordmark';
 
 interface ConfigCardProps {
@@ -70,6 +78,9 @@ export function ConfigCard({
   onClose,
 }: ConfigCardProps) {
   const [form, setForm] = useState<ConfigForm>(() => formFromSettings(firstRun ? null : initial));
+  const [askBeforeNewRun, setAskBeforeNewRun] = useState<boolean>(
+    () => localGet(RUN_MODE_ASK_KEY) !== '0',
+  );
   const [modelSaved, setModelSaved] = useState(false);
   const [pdfSaved, setPdfSaved] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -525,6 +536,44 @@ export function ConfigCard({
                 </div>
               </div>
             </details>
+
+            <div className="form-heading">
+              <div>
+                <h2>研究台默认</h2>
+                <p>决定新研究怎么开始。</p>
+              </div>
+            </div>
+
+            <fieldset className="field">
+              <legend>默认运行模式</legend>
+              <div className="segmented" role="radiogroup" aria-label="默认运行模式">
+                {(['fast', 'full'] as RunMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    className={form.runModeForNewProject === mode ? 'is-selected' : ''}
+                    aria-checked={form.runModeForNewProject === mode}
+                    onClick={() => update('runModeForNewProject', mode)}
+                  >
+                    {RUN_MODE_LABELS[mode]}（{RUN_MODE_TIMES[mode]}）
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            <label className="run-mode-ask">
+              <input
+                type="checkbox"
+                checked={askBeforeNewRun}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setAskBeforeNewRun(next);
+                  localSet(RUN_MODE_ASK_KEY, next ? '1' : '0');
+                }}
+              />
+              每次开始研究前确认运行模式
+            </label>
 
             <div className="form-message" aria-live="polite">
               {error ? (

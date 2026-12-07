@@ -642,6 +642,7 @@ mod tests {
                 brief: "在强脉冲噪声下提升恢复精度".into(),
                 revision: 1,
                 active_run_id: "r1".into(),
+                run_mode: crate::RunMode::default(),
                 archived: false,
                 created_at: now(),
                 updated_at: now(),

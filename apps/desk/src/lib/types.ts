@@ -234,6 +234,29 @@ export interface Usage {
   compute_seconds: number;
 }
 
+export type RunMode = 'fast' | 'full';
+
+/** 唯一的名称词表。 */
+export const RUN_MODE_LABELS: Record<RunMode, string> = {
+  fast: '快速',
+  full: '完整',
+};
+
+export const RUN_MODE_TIMES: Record<RunMode, string> = {
+  fast: '约 1 小时',
+  full: '更严谨，3–4 小时',
+};
+
+export const RUN_MODE_NOTE = '快速更少检索与辩论轮次；完整多轮辩论、理论修订与文献复查。';
+
+/** 项目条上只用短名。 */
+export const RUN_MODE_SHORT: Record<RunMode, string> = {
+  fast: `${RUN_MODE_LABELS.fast}模式`,
+  full: `${RUN_MODE_LABELS.full}模式`,
+};
+
+export const RUN_MODE_ASK_KEY = 'haopaper.desk.ask_run_mode';
+
 export interface Project {
   id: string;
   title: string;
@@ -243,6 +266,8 @@ export interface Project {
   updated_at: string;
   archived: boolean;
   active_run_id: string;
+  /** Old projects predate the field; the backend defaults them to fast. */
+  run_mode?: RunMode;
 }
 
 export interface ResearchRun {
@@ -712,6 +737,8 @@ export interface Settings {
   compute_targets: ComputeTarget[];
   default_compute_target?: string | null;
   default_language: string;
+  /** New projects take this when the caller does not choose; Rust defaults it. */
+  run_mode_for_new_project?: RunMode;
 }
 
 export interface BackupJob {

@@ -5,6 +5,7 @@ import {
   type ProjectSnapshot,
   type ResearchBranch,
   type ResearchRecord,
+  type RunMode,
   type Settings,
 } from '../types';
 import {
@@ -302,6 +303,7 @@ async function mockInvoke<T>(name: string, args: Record<string, any> = {}): Prom
           updated_at: new Date().toISOString(),
           archived: false,
           active_run_id: newId(),
+          run_mode: payload.run_mode ?? 'fast',
         };
         previewState.workspace.projects.unshift(proj);
         previewState.snapshot.project = proj;

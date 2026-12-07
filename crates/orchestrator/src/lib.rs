@@ -522,9 +522,14 @@ impl Engine {
                 target,
             } => self.translate_text(project_id.as_deref(), &text, &target).await,
             Command::ProxyTest { host, port } => self.proxy_test(&host, port).await,
-            Command::CreateProject { title, brief } => {
-                self.store.create_project(id, &title, &brief)
-            }
+            Command::CreateProject {
+                title,
+                brief,
+                run_mode,
+            } => match run_mode {
+                Some(mode) => self.store.create_project_with_mode(id, &title, &brief, mode),
+                None => self.store.create_project(id, &title, &brief),
+            },
             Command::ArchiveProject {
                 project_id,
                 archived,

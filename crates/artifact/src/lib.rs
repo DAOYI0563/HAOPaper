@@ -665,7 +665,7 @@ fn escape(value: &str) -> String {
 mod tests {
     use super::*;
     use haopaper_domain::{
-        Applicability, EvidenceKind, Project, ResearchRun, RunStatus, Stage, Usage,
+        Applicability, EvidenceKind, Project, ResearchRun, RunMode, RunStatus, Stage, Usage,
     };
 
     fn archive() -> ResearchArchive {
@@ -682,6 +682,7 @@ mod tests {
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 archived: false,
                 active_run_id: "run".into(),
+                run_mode: RunMode::default(),
             },
             run: ResearchRun {
                 id: "run".into(),
