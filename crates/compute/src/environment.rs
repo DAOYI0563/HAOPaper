@@ -150,11 +150,11 @@ impl NativeSsh {
                     format!("{directory}/prepare.sh"),
                 ],
                 None,
-                900,
+                3600,
             )
             .await?
         } else {
-            self.execute("sh", &[format!("{directory}/prepare.sh")], None, 900)
+            self.execute("sh", &[format!("{directory}/prepare.sh")], None, 3600)
                 .await?
         };
         require_success(&result, "项目独立 Python 环境准备")?;
