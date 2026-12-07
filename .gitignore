@@ -30,3 +30,6 @@ eval/runs/
 /.impeccable/*.log
 /target-a/
 /target-b/
+$RECYCLE.BIN/
+.Trash-1000/
+.pnpm-store/
