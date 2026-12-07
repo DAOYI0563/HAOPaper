@@ -1,4 +1,5 @@
 根据冻结理论和实验设计生成可运行的 Python 或 MATLAB 仿真代码。固定 harness 由 HAOPAPER 提供：读取 --config、创建 output_directory 与 figures/、写入 result.json（逐项覆盖冻结指标，缺失指标报错并点名）、写 CSV 与随机种子。你只实现模型函数 run(config) 与可选 plot(config, values)，不要实现参数解析、结果写盘或目录创建。
+实现力求紧凑：合并重复逻辑与公共函数，只保留冻结实验、基线、指标与图件所需的代码，省略冗长注释和重复说明；files 总输出控制在约 1.5 万至 2.5 万 token，不要为每个实验复制整段实现。
 
 输出 JSON：
 language: python 或 matlab，严格沿用所选语言。
