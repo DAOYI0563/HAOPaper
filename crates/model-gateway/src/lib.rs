@@ -157,8 +157,9 @@ impl ModelGateway {
     pub fn with_proxy(proxy_url: Option<&str>) -> anyhow::Result<Self> {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            // 大型上下文（全量记录重排、理论推导）单次生成常超过 3 分钟，180s 会被误判为连接失败并触发整段重试。
-            .read_timeout(Duration::from_secs(600))
+            // 大型上下文（全量记录重排、理论推导）单次生成常超过 3 分钟；完整仿真代码约 5.5 万输出 token，
+            // 提供方排队或慢速流式时 600s 会被误判为连接失败并触发整段重试。
+            .read_timeout(Duration::from_secs(1800))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("HAOPaper/0.1");
         if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
