@@ -754,7 +754,13 @@ pub(crate) fn insert_record(tx: &Connection, record: &Record) -> Result<()> {
             branch_id
         ],
     )?;
+    // A record may reference the same object twice (model output plus a
+    // program-added ref); the dependency graph is a set, not a multiset.
+    let mut seen = std::collections::BTreeSet::new();
     for source in &record.source_refs {
+        if !seen.insert((source.id.clone(), source.revision)) {
+            continue;
+        }
         tx.execute(
             "INSERT INTO record_dependencies VALUES (?1,?2,?3,?4,?5)",
             params![

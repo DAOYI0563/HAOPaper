@@ -1478,3 +1478,49 @@ fn create_project_uses_settings_default_run_mode() {
     .unwrap();
     assert_eq!(override_proj.run_mode, RunMode::Fast);
 }
+
+#[test]
+fn duplicate_source_refs_are_stored_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let project = create(&store, "重复依赖");
+    let first = Record {
+        id: new_id(),
+        project_id: project.id.clone(),
+        run_id: Some(project.active_run_id.clone()),
+        branch_id: None,
+        revision: 1,
+        research_revision: 1,
+        kind: "research_context".into(),
+        title: "来源".into(),
+        body: json!({}),
+        evidence_kind: EvidenceKind::Inference,
+        applicability: Applicability::Current,
+        source_refs: vec![],
+        attempt_id: None,
+        created_at: now(),
+    };
+    store.insert_record(&first).unwrap();
+    let duplicated = ObjectRef {
+        id: first.id.clone(),
+        revision: first.revision,
+    };
+    store
+        .insert_record(&Record {
+            id: new_id(),
+            project_id: project.id.clone(),
+            run_id: Some(project.active_run_id.clone()),
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "theory_package".into(),
+            title: "重复引用".into(),
+            body: json!({}),
+            evidence_kind: EvidenceKind::Theoretical,
+            applicability: Applicability::Current,
+            source_refs: vec![duplicated.clone(), duplicated],
+            attempt_id: None,
+            created_at: now(),
+        })
+        .unwrap();
+}
