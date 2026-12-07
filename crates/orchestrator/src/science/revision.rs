@@ -75,23 +75,44 @@ impl Engine {
         if self.run_mode(task)? == RunMode::Fast && !task.input["new_papers"].is_null() {
             // Fast mode never re-verifies the whole record graph on a mid-run
             // import: existing results are reused as they are and the new
-            // papers enter the searches that follow.
+            // papers enter the searches that follow. Before any evidence claim
+            // exists there is nothing to follow, so the new papers must re-enter
+            // ingestion and rebuild the document set instead of being dropped.
             let stage = self.store.run(&task.run_id)?.stage;
+            let rebuild_documents = !new_sources.is_empty()
+                && self
+                    .store
+                    .latest_records(&task.project_id, "evidence_claim")?
+                    .is_empty();
             let impact = RevisionImpact {
                 decisions: records
                     .iter()
                     .map(|r| ImpactDecision {
                         record_ref: reference(r),
-                        action: "reuse".into(),
-                        reason: "快速模式沿用已有结果，新增论文只用于后续检索".into(),
+                        action: if rebuild_documents && r.kind == "document_set" {
+                            "review".into()
+                        } else {
+                            "reuse".into()
+                        },
+                        reason: if rebuild_documents && r.kind == "document_set" {
+                            "证据尚未提取，新增论文需要重建文献范围".into()
+                        } else {
+                            "快速模式沿用已有结果，新增论文只用于后续检索".into()
+                        },
                     })
                     .collect(),
-                restart_stage: if Stage::SIMULATION[..18].contains(&stage) {
+                restart_stage: if rebuild_documents {
+                    Stage::PaperIngestion
+                } else if Stage::SIMULATION[..18].contains(&stage) {
                     stage
                 } else {
                     Stage::ResearchIteration
                 },
-                explanation: "快速模式：追加论文未触发全量影响复核，沿用既有阶段成果".into(),
+                explanation: if rebuild_documents {
+                    "快速模式：证据尚未提取，先重新解析新增论文并更新文献范围".into()
+                } else {
+                    "快速模式：追加论文未触发全量影响复核，沿用既有阶段成果".into()
+                },
                 new_material_relevance: "新增论文将在下一轮联网核查与新颖性审查中使用".into(),
                 missing_information: vec![],
             };
@@ -414,7 +435,12 @@ mod tests {
         use haopaper_storage::{CredentialStore, Store};
         use std::sync::Arc;
 
-        async fn run_import(mode: RunMode) -> (tempfile::TempDir, Result<()>, Arc<Store>, String) {
+        async fn run_import(
+            mode: RunMode,
+            next_stage: Stage,
+            with_evidence: bool,
+            with_document_set: bool,
+        ) -> (tempfile::TempDir, Result<()>, Arc<Store>, String) {
             let dir = tempfile::tempdir().unwrap();
             let store_arc = Arc::new(Store::open(dir.path().join("workspace")).unwrap());
             let engine = Engine::new(
@@ -444,7 +470,30 @@ mod tests {
                 attempt_id: None,
                 created_at: now(),
             };
-            store_arc.insert_record(&evidence).unwrap();
+            if with_evidence {
+                store_arc.insert_record(&evidence).unwrap();
+            }
+            let mut gate_ref = reference(&evidence);
+            if with_document_set {
+                let document_set = Record {
+                    id: new_id(),
+                    project_id: project.id.clone(),
+                    run_id: Some(project.active_run_id.clone()),
+                    branch_id: None,
+                    revision: 1,
+                    research_revision: 1,
+                    kind: "document_set".into(),
+                    title: "本轮文献与解析范围".into(),
+                    body: json!({"documents": []}),
+                    evidence_kind: EvidenceKind::Literature,
+                    applicability: Applicability::Current,
+                    source_refs: vec![],
+                    attempt_id: None,
+                    created_at: now(),
+                };
+                gate_ref = reference(&document_set);
+                store_arc.insert_record(&document_set).unwrap();
+            }
             store_arc
                 .control_run(&new_id(), &project.id, RunControl::Resume)
                 .unwrap();
@@ -462,10 +511,10 @@ mod tests {
                         name: "setup".into(),
                         passed: true,
                         reason: "ok".into(),
-                        evidence: vec![reference(&evidence)],
+                        evidence: vec![gate_ref],
                         reviewer: "test".into(),
                     }],
-                    Some(Stage::TheoryFormulation),
+                    Some(next_stage),
                     Usage::default(),
                 )
                 .unwrap();
@@ -504,7 +553,13 @@ mod tests {
             (dir, outcome, store_arc, pid)
         }
 
-        let (_dir, fast_res, fast_store, fast_pid) = run_import(RunMode::Fast).await;
+        let (_dir, fast_res, fast_store, fast_pid) = run_import(
+            RunMode::Fast,
+            Stage::TheoryFormulation,
+            true,
+            false,
+        )
+        .await;
         assert!(fast_res.is_ok(), "快速模式追加论文应直接复用：{fast_res:?}");
         let reused = fast_store.stage_records(&fast_pid, "evidence_claim", 2).unwrap();
         assert_eq!(reused.len(), 1);
@@ -515,7 +570,32 @@ mod tests {
             Stage::TheoryFormulation
         );
 
-        let (_dir2, full_res, _, _) = run_import(RunMode::Full).await;
+        // Before evidence is extracted, fast mode must re-enter ingestion so the
+        // new paper lands in the document set instead of being dropped.
+        let (_dir3, early_res, early_store, early_pid) =
+            run_import(RunMode::Fast, Stage::EvidenceMapping, false, true).await;
+        assert!(early_res.is_ok(), "证据未提取时快速模式应重建文献范围：{early_res:?}");
+        let early_project = early_store.project(&early_pid).unwrap();
+        assert_eq!(
+            early_store.run(&early_project.active_run_id).unwrap().stage,
+            Stage::PaperIngestion
+        );
+        assert!(
+            early_store
+                .stage_records(&early_pid, "document_set", 2)
+                .unwrap()
+                .iter()
+                .all(|r| r.body.get("reuse_basis").is_none()),
+            "空文献范围不能被沿用"
+        );
+
+        let (_dir2, full_res, _, _) = run_import(
+            RunMode::Full,
+            Stage::TheoryFormulation,
+            true,
+            false,
+        )
+        .await;
         assert!(
             full_res.is_err(),
             "完整模式必须调模型复核，无模型路由时应报错"

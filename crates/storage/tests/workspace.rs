@@ -1274,6 +1274,46 @@ fn adding_papers_after_evidence_creates_an_impact_barrier() {
 }
 
 #[test]
+fn adding_papers_after_ingestion_creates_an_impact_barrier() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path().join("workspace")).unwrap();
+    let p = create(&store, "入库后添加材料");
+    // Ingestion already froze a document scope but no evidence exists yet.
+    store
+        .insert_record(&Record {
+            id: new_id(),
+            project_id: p.id.clone(),
+            run_id: Some(p.active_run_id.clone()),
+            branch_id: None,
+            revision: 1,
+            research_revision: 1,
+            kind: "document_set".into(),
+            title: "本轮文献与解析范围".into(),
+            body: json!({"documents": []}),
+            evidence_kind: EvidenceKind::Literature,
+            applicability: Applicability::Current,
+            source_refs: vec![],
+            attempt_id: None,
+            created_at: now(),
+        })
+        .unwrap();
+    let pdf = root.path().join("late.pdf");
+    std::fs::write(&pdf, b"%PDF-late-fixture").unwrap();
+    store
+        .import_papers(&new_id(), &p.id, &[pdf.to_string_lossy().into()])
+        .unwrap();
+    let snapshot = store.snapshot(&p.id).unwrap();
+    assert_eq!(snapshot.project.revision, 2);
+    assert!(
+        snapshot
+            .tasks
+            .iter()
+            .any(|t| t.kind == "revision_impact" && t.research_revision == 2),
+        "追加论文必须重新进入解析与文献范围维护"
+    );
+}
+
+#[test]
 fn impact_reuse_creates_new_applicability_without_rewriting_original_execution() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();

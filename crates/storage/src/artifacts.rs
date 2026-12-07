@@ -248,7 +248,9 @@ impl Store {
             let mut current:Project=read_one(tx,"SELECT data FROM projects WHERE id=?1",[project])?;
             if current.revision!=project_data.revision {bail!("导入期间研究发生修订，请重新提交导入");}
             let mut run:ResearchRun=read_one(tx,"SELECT data FROM runs WHERE id=?1",[&current.active_run_id])?;
-            let has_research:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND kind IN ('evidence_claim','research_landscape','candidate_idea','theory_package'))",[project],|r|r.get(0))?;
+            // A document set means ingestion already froze a literature scope; new
+            // papers must restart ingestion instead of silently missing the run.
+            let has_research:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE project_id=?1 AND kind IN ('evidence_claim','research_landscape','candidate_idea','theory_package','document_set'))",[project],|r|r.get(0))?;
             if has_research {
                 let previous=current.revision;current.revision+=1;current.updated_at=now();
                 let revision=ResearchRevision{id:new_id(),project_id:project.into(),number:current.revision,previous,source_message_id:None,reason:"用户追加论文，检查与当前主张、假设和近邻工作的关系".into(),brief:current.brief.clone(),changed_objects:artifacts.iter().map(|a|ObjectRef{id:a.id.clone(),revision:a.revision}).collect(),affected_stages:vec![],impact_state:"pending_analysis".into(),created_at:now()};
