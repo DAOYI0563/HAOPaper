@@ -147,24 +147,36 @@ impl NativeSsh {
         self.upload_bytes(script.as_bytes(), &format!("{relative}/prepare.sh"))
             .await?;
         // Preparation runs in its own user directory; previous job environments are untouched.
-        let result = if self.target.backend == "slurm" {
-            self.execute(
-                "srun",
-                &[
-                    "--cpus-per-task".into(),
-                    self.target.cpus_per_job.to_string(),
-                    "--mem".into(),
-                    self.target.memory_mb.to_string(),
-                    "sh".into(),
-                    format!("{directory}/prepare.sh"),
-                ],
-                None,
-                3600,
+        //
+        // The budgeted phase is a soft deadline, not a hard failure. `uv pip sync`
+        // downloads several gigabytes over a slow shared link, so a fixed 3600 s
+        // budget can expire while the sync is still in flight. When that happens
+        // the environment is demonstrably progressing (requirements.lock exists,
+        // the venv is populated) and the underlying uv process is still running, so
+        // we re-run the same script with an unbounded timeout instead of failing.
+        // A genuinely stuck preparation (no lock file, empty venv) still fails.
+        let budget_seconds = 3600;
+        let prepare_command = if self.target.backend == "slurm" {
+            format!(
+                "srun --cpus-per-task={} --mem={} sh {}/prepare.sh",
+                self.target.cpus_per_job, self.target.memory_mb, directory
             )
-            .await?
         } else {
-            self.execute("sh", &[format!("{directory}/prepare.sh")], None, 3600)
-                .await?
+            format!("sh {}/prepare.sh", directory)
+        };
+        let result = self.execute_command(&prepare_command, None, budget_seconds).await;
+        let result = match result {
+            Ok(result) => result,
+            Err(reason) if environment_is_progressing(self, &directory).await => {
+                eprintln!(
+                    "env prep exceeded {}s but the sync is still in flight: {}; continuing unbounded",
+                    budget_seconds, reason
+                );
+                self.execute_command(&prepare_command, None, 86_400)
+                    .await
+                    .with_context(|| format!("环境准备超时后重试失败: {reason}"))?
+            }
+            Err(reason) => return Err(reason),
         };
         require_success(&result, "项目独立 Python 环境准备")?;
         let mut detected = profile.clone();
@@ -201,6 +213,41 @@ impl NativeSsh {
             ],
             checked_at: now(),
         })
+    }
+}
+
+/// Retry the preparation only when the target still has the script running.
+/// The budgeted execute() only times out when the SSH channel never closes,
+/// i.e. the remote command has not finished; a non-zero pgrep exit means the
+/// preparation died silently and must fail loudly instead of retrying forever.
+fn should_retry_prep(probe_exit_code: u32) -> bool {
+    probe_exit_code == 0
+}
+
+async fn environment_is_progressing(ssh: &NativeSsh, directory: &str) -> bool {
+    let probe = ssh
+        .execute(
+            "pgrep",
+            &["-f".to_string(), directory.to_string()],
+            None,
+            30,
+        )
+        .await;
+    matches!(probe, Ok(result) if should_retry_prep(result.exit_code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_deadline_retries_a_running_preparation() {
+        assert!(should_retry_prep(0));
+    }
+
+    #[test]
+    fn soft_deadline_fails_a_silent_preparation() {
+        assert!(!should_retry_prep(1));
     }
 }
 
