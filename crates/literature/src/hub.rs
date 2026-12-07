@@ -462,6 +462,16 @@ pub fn validate_pdf_file(path: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
+/// Multi-source PDF fallback walks several providers (each may time out at 30 s)
+/// before Unpaywall succeeds, so it needs a longer budget than plain searches.
+fn paper_search_cli_timeout(args: &[String]) -> u64 {
+    if args.iter().any(|a| a == "download_with_fallback") {
+        180
+    } else {
+        75
+    }
+}
+
 async fn run_paper_search_cli(args: &[String], proxy: Option<&str>) -> Result<Value> {
     let cli = find_paper_search_cli()
         .context("本机未检测到 paper-search CLI，请先运行 npm install -g paper-search-cli")?;
@@ -482,9 +492,10 @@ async fn run_paper_search_cli(args: &[String], proxy: Option<&str>) -> Result<Va
     if let Some(p) = proxy.filter(|s| !s.trim().is_empty()) {
         cmd.env("HTTP_PROXY", p).env("HTTPS_PROXY", p);
     }
-    let output = tokio::time::timeout(Duration::from_secs(75), cmd.output())
+    let budget = paper_search_cli_timeout(args);
+    let output = tokio::time::timeout(Duration::from_secs(budget), cmd.output())
         .await
-        .context("paper-search CLI 执行超时（75s）")?
+        .with_context(|| format!("paper-search CLI 执行超时（{budget}s）"))?
         .context("启动 paper-search CLI 失败")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -1867,5 +1878,13 @@ mod tests {
             deduped[0].pdf_url.as_deref(),
             Some("https://arxiv.org/pdf/2401.00001.pdf")
         );
+    }
+
+    #[test]
+    fn download_fallback_gets_a_longer_cli_budget_than_search() {
+        let download = vec!["run".into(), "download_with_fallback".into()];
+        let search = vec!["run".into(), "search".into()];
+        assert_eq!(paper_search_cli_timeout(&download), 180);
+        assert_eq!(paper_search_cli_timeout(&search), 75);
     }
 }
