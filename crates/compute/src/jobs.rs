@@ -26,7 +26,7 @@ impl NativeSsh {
             bail!("Linux JobRunner 无法启动：{}", check.stderr);
         }
         let v: serde_json::Value = serde_json::from_str(&check.stdout)?;
-        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 3 {
+        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 4 {
             bail!("远端 JobRunner 协议版本不兼容");
         }
         Ok(())
