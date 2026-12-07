@@ -8,10 +8,11 @@ test_entrypoint: 单元测试入口相对路径，成功退出码 0，失败非�
 files: [{path,content}]，必须包含固定模型模块：Python 为 haopaper_model.py（实现 def run(config) -> dict，可选 def plot(config, values)）；MATLAB 为 haopaper_model.m（实现 function values = haopaper_model(config)，可选 haopaper_plot.m）。同时包含所有算法、baseline、配置说明和复现入口源码。不要包含 main.py / haopaper_main.m 等 harness 文件，HAOPAPER 会写入。所有路径相对，禁止系统修改、网络访问、无限循环、自动删除失败输出或原始数据。
 dependencies: Python 包的明确版本规格字符串数组。Python 环境由 uv 在远端单独准备，脚本中不要运行 pip。
 required_toolboxes: MATLAB 工具箱名称数组。许可证与安装由环境检查处理。
-baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version,implementation_path,local_changes,reimplementation_basis,missing_materials,execution_state,reproduction_state,comparison_conditions}]。
+baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version,implementation_path,entry_symbol,local_changes,reimplementation_basis,missing_materials,execution_state,reproduction_state,comparison_conditions}]。
   source_kind 只能依据实际来源。输入未提供下载并核对的作者代码时不能声称 author_code。依据论文重实现使用 paper_reimplementation 并记录具体公式、算法、条件、缺失信息与原因。
   execution_state 设为 not_run，reproduction_state 设为 not_checked，不能把生成代码等同于已运行或已复现。
   paper_ref 为真实文献对象引用；source_url/upstream_version 可为 null；各 basis/changes/materials/conditions 为字符串数组。
+  implementation_path 必须是代码文件路径（相对，位于 files 之内）。若该基线的入口是文件内的具名函数或具名类，用 "haopaper_model.py::function_name" 这种 path::symbol 形式把符号记在 entry_symbol；若基线直接以文件为入口（例如整个模块的 run()），则只写文件路径、entry_symbol 置为 null。禁止把符号直接拼进 implementation_path 而不写 entry_symbol。
 
 执行入口合同（由 harness 保证）：
 - config 由 harness 读取，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、smoke、device。

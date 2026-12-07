@@ -35,6 +35,7 @@ pub struct BaselineImplementation {
     pub source_url: Option<String>,
     pub upstream_version: Option<String>,
     pub implementation_path: String,
+    pub entry_symbol: Option<String>,
     pub local_changes: Vec<String>,
     pub reimplementation_basis: Vec<String>,
     pub missing_materials: Vec<String>,
@@ -120,7 +121,7 @@ pub struct SimulationShard {
 }
 
 impl SimulationCode {
-    pub fn validate(&self) -> AppResult<()> {
+    pub fn validate(&mut self) -> AppResult<()> {
         if !["python", "matlab"].contains(&self.language.as_str()) {
             return Err(AppError::new(
                 "invalid_language",
@@ -145,18 +146,43 @@ impl SimulationCode {
                 "仿真入口或测试入口文件不存在",
             ));
         }
-        for baseline in &self.baseline_implementations {
-            relative_path(&baseline.implementation_path).map_err(|error| {
+        for baseline in &mut self.baseline_implementations {
+            // Accept the common "path::symbol" form: split it into the code file
+            // path (still validated as a real relative file in the bundle) and
+            // record the symbol in entry_symbol. A bare "path" keeps None.
+            let (file_path, entry_symbol) = match baseline.implementation_path.split_once("::") {
+                Some((file, sym)) => (file.to_string(), Some(sym.to_string())),
+                None => (baseline.implementation_path.clone(), None),
+            };
+            baseline.entry_symbol = entry_symbol;
+            if let Some(sym) = &baseline.entry_symbol {
+                if sym.is_empty() {
+                    return Err(AppError::new(
+                        "missing_baseline",
+                        format!(
+                            "基线 {:?} 的实现路径 {:?} 无效：entry_symbol 不能为空",
+                            baseline.id, baseline.implementation_path
+                        ),
+                    ));
+                }
+            }
+            relative_path(&file_path).map_err(|error| {
                 AppError::new(
                     "missing_baseline",
                     format!(
-                        "基线 {:?} 的实现路径 {:?} 无效：{}；implementation_path 必须是代码文件路径，不能带函数名或冒号",
+                        "基线 {:?} 的实现路径 {:?} 无效：{}；implementation_path 必须是代码文件路径（可选 ::entry_symbol）",
                         baseline.id, baseline.implementation_path, error.message
                     ),
                 )
             })?;
-            if !paths.contains(&baseline.implementation_path) {
-                return Err(AppError::new("missing_baseline", "基线实现文件缺失"));
+            if !paths.contains(&file_path) {
+                return Err(AppError::new(
+                    "missing_baseline",
+                    format!(
+                        "基线 {:?} 的实现文件 {:?}（来自路径 {:?}）不在代码包内",
+                        baseline.id, file_path, baseline.implementation_path
+                    ),
+                ));
             }
             if !["author_code", "paper_reimplementation", "third_party"]
                 .contains(&baseline.source_kind.as_str())

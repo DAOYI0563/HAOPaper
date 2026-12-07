@@ -200,7 +200,7 @@ fn every_declared_metric_must_appear_in_the_shard_result() {
 fn baseline_implementation_path_must_name_a_code_file() {
     let mut code: SimulationCode = serde_json::from_value(json!({
         "language":"python","entrypoint":"run.py","test_entrypoint":"test.py",
-        "files":[{"path":"run.py","content":"print(1)"},{"path":"test.py","content":"print(2)"}],
+        "files":[{"path":"run.py","content":"print(1)"},{"path":"test.py","content":"print(2)"},{"path":"haopaper_model.py","content":"def run(c):\n    return {}\n"}],
         "dependencies":[],"required_toolboxes":[],
         "baseline_implementations":[{
             "id":"omp","paper_ref":{"id":"p","revision":1},"source_kind":"paper_reimplementation",
@@ -210,8 +210,82 @@ fn baseline_implementation_path_must_name_a_code_file() {
         }]
     })).unwrap();
     assert!(code.validate().is_ok());
+    assert!(code.baseline_implementations[0].entry_symbol.is_none());
     code.baseline_implementations[0].implementation_path = "run.py:omp".into();
     let error = code.validate().unwrap_err();
     assert_eq!(error.code, "missing_baseline");
     assert!(error.message.contains("run.py:omp"), "{}", error.message);
+}
+
+#[test]
+fn baseline_path_symbol_form_is_accepted() {
+    let mut code: SimulationCode = serde_json::from_value(json!({
+        "language":"python","entrypoint":"run.py","test_entrypoint":"test.py",
+        "files":[{"path":"run.py","content":"print(1)"},{"path":"test.py","content":"print(2)"},{"path":"haopaper_model.py","content":"def run(c):\n    return {}\n"}],
+        "dependencies":[],"required_toolboxes":[],
+        "baseline_implementations":[{
+            "id":"omp","paper_ref":{"id":"p","revision":1},"source_kind":"paper_reimplementation",
+            "source_url":null,"upstream_version":null,"implementation_path":"haopaper_model.py::_receiver_ber",
+            "local_changes":[],"reimplementation_basis":["Volterra equalizer"],"missing_materials":[],
+            "execution_state":"not_run","reproduction_state":"not_checked","comparison_conditions":[]
+        }]
+    })).unwrap();
+    assert!(code.validate().is_ok());
+    let baseline = &code.baseline_implementations[0];
+    assert_eq!(baseline.implementation_path, "haopaper_model.py::_receiver_ber");
+    assert_eq!(baseline.entry_symbol.as_deref(), Some("_receiver_ber"));
+
+    // The symbol must not silently swallow an invalid path: a path with a
+    // separator still has to be a real relative file in the bundle.
+    code.baseline_implementations[0].implementation_path =
+        "nonexistent.py::_receiver_ber".into();
+    let error = code.validate().unwrap_err();
+    assert_eq!(error.code, "missing_baseline");
+    assert!(error.message.contains("nonexistent.py::_receiver_ber"), "{}", error.message);
+
+    // An empty symbol ("path::") is rejected, not silently accepted.
+    code.baseline_implementations[0].implementation_path = "run.py::".into();
+    let error = code.validate().unwrap_err();
+    assert_eq!(error.code, "missing_baseline");
+    assert!(error.message.contains("entry_symbol 不能为空"), "{}", error.message);
+
+    // A bare path with no separator still carries no entry symbol.
+    code.baseline_implementations[0].implementation_path = "run.py".into();
+    assert!(code.validate().is_ok());
+    assert!(code.baseline_implementations[0].entry_symbol.is_none());
+}
+
+fn assert_rejected_path(code: &mut SimulationCode, path: &str) {
+    code.baseline_implementations[0].implementation_path = path.into();
+    let error = code.validate().unwrap_err();
+    assert_eq!(error.code, "missing_baseline", "{}", error.message);
+    assert!(
+        error.message.contains(path),
+        "error message must name the offending path, got: {}",
+        error.message
+    );
+}
+
+#[test]
+fn baseline_path_symbol_form_rejects_invalid_file_parts() {
+    let mut code: SimulationCode = serde_json::from_value(json!({
+        "language":"python","entrypoint":"run.py","test_entrypoint":"test.py",
+        "files":[{"path":"run.py","content":"print(1)"},{"path":"test.py","content":"print(2)"},{"path":"haopaper_model.py","content":"def run(c):\n    return {}\n"}],
+        "dependencies":[],"required_toolboxes":[],
+        "baseline_implementations":[{
+            "id":"omp","paper_ref":{"id":"p","revision":1},"source_kind":"paper_reimplementation",
+            "source_url":null,"upstream_version":null,"implementation_path":"haopaper_model.py::_receiver_ber",
+            "local_changes":[],"reimplementation_basis":["Volterra equalizer"],"missing_materials":[],
+            "execution_state":"not_run","reproduction_state":"not_checked","comparison_conditions":[]
+        }]
+    })).unwrap();
+    assert!(code.validate().is_ok());
+
+    // A parent-directory escape must be rejected even when paired with a symbol.
+    assert_rejected_path(&mut code, "../x.py::f");
+    // An absolute path is rejected, symbol or not.
+    assert_rejected_path(&mut code, "/abs/path.py::f");
+    assert_rejected_path(&mut code, "/abs/path.py");
+    // An empty file part ("::sym") is rejected, not silently accepted.
+    assert_rejected_path(&mut code, "::f");
 }

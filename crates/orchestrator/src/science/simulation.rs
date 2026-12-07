@@ -739,7 +739,7 @@ impl Engine {
         settings: &Settings,
     ) -> Result<ComputeReceipt> {
         let code_record = self.stage_one(task, "simulation_code")?;
-        let code: SimulationCode = serde_json::from_value(code_record.body["code"].clone())?;
+        let mut code: SimulationCode = serde_json::from_value(code_record.body["code"].clone())?;
         code.validate()?;
         let plan_record = self.stage_one(task, "simulation_plan")?;
         let plan: SimulationPlan = serde_json::from_value(plan_record.body["plan"].clone())?;
