@@ -37,6 +37,86 @@ pub struct PdfDownload {
     pub identity_state: String,
 }
 
+/// Last-resort parser availability, resolved the same way the desk resolves tools:
+/// an explicit override, then PATH. `None` means no local text extraction is possible.
+pub fn pdftotext_executable() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("HAOPAPER_PDFTOTEXT") {
+        let path = path.trim();
+        if !path.is_empty() && Path::new(path).is_file() {
+            return Some(Path::new(path).to_path_buf());
+        }
+    }
+    for name in ["pdftotext", "pdftotext.exe"] {
+        if let Ok(output) = std::process::Command::new(name).arg("-v").output() {
+            // pdftotext prints its version banner on stderr and exits non-zero for -v.
+            let banner = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if banner.to_lowercase().contains("pdftotext") || output.status.success() {
+                return Some(std::path::PathBuf::from(name));
+            }
+        }
+    }
+    None
+}
+
+/// Extract the PDF's own text layer with `pdftotext -layout`. Returns `None` when the
+/// document has no text layer at all (a scan), which plain text cannot repair.
+pub fn extract_text_layer(
+    executable: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<Option<String>> {
+    let output = std::process::Command::new(executable)
+        .arg("-q")
+        .arg("-layout")
+        .arg(source)
+        .arg(destination)
+        .output()
+        .with_context(|| format!("无法运行 {}", executable.display()))?;
+    if !output.status.success() {
+        bail!(
+            "pdftotext 抽取失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let text = std::fs::read_to_string(destination).unwrap_or_default();
+    if text.trim().len() < 100 {
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+/// Wrap plain extracted text as a canonical document. Structure is absent by design,
+/// so the quality gate reports it as needing review instead of pretending otherwise.
+pub fn plain_text_document(
+    text: &str,
+    resource_root: &Path,
+) -> Result<crate::mineru::CanonicalDocument> {
+    use crate::mineru::{CanonicalBlock, inspect_quality};
+    let markdown = text.to_owned();
+    let blocks = vec![CanonicalBlock {
+        id: "text-1".into(),
+        page: 1,
+        kind: "text".into(),
+        text: markdown.chars().take(200_000).collect(),
+        raw: serde_json::json!({"source": "pdftotext"}),
+    }];
+    let mut quality = inspect_quality(&markdown, &blocks, &resource_root.to_path_buf());
+    quality.issues.push(
+        "仅使用 PDF 文本层（pdftotext）：无版面、公式与表格结构，需要与原文核对".into(),
+    );
+    quality.passed_automatic_checks = false;
+    Ok(crate::mineru::CanonicalDocument {
+        markdown,
+        blocks,
+        assets: vec![],
+        quality,
+    })
+}
+
 impl PaperSearchService {
     pub async fn discover_pdf(&self, paper: &Paper) -> Result<PdfDiscovery> {
         if !paper.identity_verified || paper.title.trim().is_empty() || paper.source_id.is_empty() {

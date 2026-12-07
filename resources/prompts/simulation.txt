@@ -1,8 +1,10 @@
-根据冻结理论和实验设计生成可运行的 Python 或 MATLAB 仿真代码。输出 JSON：
+根据冻结理论和实验设计生成可运行的 Python 或 MATLAB 仿真代码。固定 harness 由 HAOPAPER 提供：读取 --config、创建 output_directory 与 figures/、写入 result.json（逐项覆盖冻结指标，缺失指标报错并点名）、写 CSV 与随机种子。你只实现模型函数 run(config) 与可选 plot(config, values)，不要实现参数解析、结果写盘或目录创建。
+
+输出 JSON：
 language: python 或 matlab，严格沿用所选语言。
-entrypoint: 主入口相对文件路径。
-test_entrypoint: 单元测试入口相对路径，成功退出码 0，失败非零。运行时不传 --config；如需配置，读取 HAOPAPER_CONFIG 环境变量。
-files: [{path,content}]，包含所有源码、算法、baseline、配置说明和复现入口。所有路径相对，禁止系统修改、网络访问、无限循环、自动删除失败输出或原始数据。
+entrypoint: 固定入口。Python 为 main.py；MATLAB 为 haopaper_main.m。由 harness 提供，不要手写。
+test_entrypoint: 单元测试入口相对路径，成功退出码 0，失败非零。Python 为 test_model.py；MATLAB 为 test_model.m。运行时不传 --config；如需配置，读取 HAOPAPER_CONFIG 环境变量。
+files: [{path,content}]，必须包含固定模型模块：Python 为 haopaper_model.py（实现 def run(config) -> dict，可选 def plot(config, values)）；MATLAB 为 haopaper_model.m（实现 function values = haopaper_model(config)，可选 haopaper_plot.m）。同时包含所有算法、baseline、配置说明和复现入口源码。不要包含 main.py / haopaper_main.m 等 harness 文件，HAOPAPER 会写入。所有路径相对，禁止系统修改、网络访问、无限循环、自动删除失败输出或原始数据。
 dependencies: Python 包的明确版本规格字符串数组。Python 环境由 uv 在远端单独准备，脚本中不要运行 pip。
 required_toolboxes: MATLAB 工具箱名称数组。许可证与安装由环境检查处理。
 baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version,implementation_path,local_changes,reimplementation_basis,missing_materials,execution_state,reproduction_state,comparison_conditions}]。
@@ -10,16 +12,14 @@ baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version
   execution_state 设为 not_run，reproduction_state 设为 not_checked，不能把生成代码等同于已运行或已复现。
   paper_ref 为真实文献对象引用；source_url/upstream_version 可为 null；各 basis/changes/materials/conditions 为字符串数组。
 
-执行入口合同：
-- Python 使用 argparse 读取 --config 指定的 JSON 文件；MATLAB 从 getenv('HAOPAPER_CONFIG') 读取 JSON。
-- config 包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、smoke。
-- 当 config["baseline"] 为非空字符串（等于某个 baseline_implementations[].id）时，只运行该基线实现并按相同合同输出 result.json（metrics[].method 填该基线 id）；当 baseline 为 null 时运行本文主方法。
-- 从 config 读取随机种子、实验参数和输出目录，不能硬编码工作路径。所有输出写在 output_directory。
-- smoke=true 时执行最小规模自检，仍保留完整指标输出结构，不伪造数值；正式实验按 parameters 运行。
+执行入口合同（由 harness 保证）：
+- config 由 harness 读取，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、smoke、device。
+- device 为 CUDA_VISIBLE_DEVICES 的值；非空时用 GPU，为空时用 CPU。AI 算法（神经接收机、均衡器）必须按 device 选择设备。
+- 当 config["baseline"] 为非空字符串（等于某个 baseline_implementations[].id）时，只运行该基线实现并按相同合同返回指标（该指标的 method/conditions 标明基线 id）；当 baseline 为 null 时运行本文主方法。
+- 从 config 读取随机种子、实验参数和输出目录，不能硬编码工作路径。所有输出写在 output_directory（figures/ 已存在）。
+- smoke=true 时执行最小规模自检，仍返回完整指标结构，不伪造数值；正式实验按 parameters 运行。
 - 按实际需要进行 Monte Carlo、parameter sweep、ablation、sensitivity、boundary、stress 检查。
-- 结果文件 result.json 必须包含 schema_version、run_id、attempt_id、shard_id、seed、parameters（原样保留）、metrics、files、notes。
-- metrics 数组每项为 {name,unit,value,standard_error,sample_count,method,conditions}。name/unit 沿用冻结设计；结果必须逐项覆盖 config["metrics"] 中的每个 name（不得改名、不得漏项）——程序内部统计键也要按该 name 建立，不能假定内部键名与设计一致。value 必须是 JSON 数字或 null：即使一个冻结指标名概括多条曲线，也要在 value 给出可比较的标量摘要（例如关键 M 的成功率或 M50），详细曲线和表格写入 files；不能把整个对象塞进 value，也不能把所有指标都填 null 而不给理由。未取得的数值用 null 并在 notes 说明。sample_count 必须是正整数；conditions 必须是非空 JSON 对象（写明 split、M、判据等），不能是字符串。method 区分本文方法和 baseline。
-- files 列出原始数组/CSV/图件等相对输出路径；notes 为字符串数组。保留所有随机种子和负结果。
-- Python 用 json 输出，NaN/Infinity 必须转换为 null 并说明原因。MATLAB 用 jsonencode。
-- 凡生成图件需同时保存数据与画图源码；不使用联网字体或 CDN。
+- run(config) 返回 dict：每个冻结指标名映射到数值，或 {value,standard_error,sample_count,method,conditions,unit} 对象。可选 _notes（字符串数组）与 _files（相对输出路径数组）。必须逐项覆盖 config["metrics"] 中的每个 name（不得改名、不得漏项）——harness 会检查并在缺失时以 HAOPAPER_MISSING_METRIC 报错点名。value 必须是 JSON 数字或 null：即使一个冻结指标名概括多条曲线，也要在 value 给出可比较的标量摘要（例如关键 M 的成功率或 M50），详细曲线和表格写入 files；不能把整个对象塞进 value，也不能把所有指标都填 null 而不给理由。未取得的数值用 null 并在 _notes 说明。sample_count 必须是正整数；conditions 必须是非空 JSON 对象（写明 split、M、判据等），不能是字符串。method 区分本文方法和 baseline。
+- harness 写 result.json，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters（原样保留）、metrics、files、notes。NaN/Infinity 由 harness 转换为 null 并记入 notes。MATLAB 由 harness 用 jsonencode 输出。
+- 凡生成图件需同时保存数据与画图源码；plot 中不联网字体或 CDN。
 - 单元测试验证算法数学性质或已知边界，不只测试常量和实现自身。测试不能把仿真结果称作数学证明。

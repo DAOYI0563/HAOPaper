@@ -20,7 +20,7 @@ fn run() -> Result<()> {
     let command = args.get(1).context("需要操作命令")?;
     if command == "version" {
         println!(
-            "{{\"contract_version\":{},\"runner_protocol\":3,\"version\":\"{}\"}}",
+            "{{\"contract_version\":{},\"runner_protocol\":4,\"version\":\"{}\"}}",
             CONTRACT_VERSION,
             env!("CARGO_PKG_VERSION")
         );
@@ -344,7 +344,7 @@ fn supervise(
     }
     let output = job_dir.join("outputs");
     fs::create_dir_all(&output)?;
-    let config = serde_json::json!({"schema_version":m.result_schema,"run_id":m.run_id,"attempt_id":m.attempt_id,"shard_id":s.id,"seed":s.seed,"parameters":s.parameters,"experiment_id":s.experiment_id,"baseline":s.baseline,"output_directory":output,"purpose":m.purpose,"metrics":m.metrics,"smoke":s.experiment_id=="smoke"});
+    let config = serde_json::json!({"schema_version":m.result_schema,"run_id":m.run_id,"attempt_id":m.attempt_id,"shard_id":s.id,"seed":s.seed,"parameters":s.parameters,"experiment_id":s.experiment_id,"baseline":s.baseline,"output_directory":output,"purpose":m.purpose,"metrics":m.metrics,"smoke":s.experiment_id=="smoke","device":m.gpu_devices.join(",")});
     let config_path = job_dir.join("config.json");
     write_json(&config_path, &config)?;
     let entry = checked_file(
@@ -728,7 +728,7 @@ mod tests {
 
     fn output_fixture() -> (SimulationManifest, ShardResult) {
         let manifest: SimulationManifest = serde_json::from_value(serde_json::json!({
-            "contract_version":1,"id":"00000000-0000-4000-8000-000000000001",
+            "contract_version":CONTRACT_VERSION,"id":"00000000-0000-4000-8000-000000000001",
             "project_id":"00000000-0000-4000-8000-000000000002","run_id":"00000000-0000-4000-8000-000000000003",
             "attempt_id":"00000000-0000-4000-8000-000000000004","research_revision":1,
             "theory_ref":{"id":"t","revision":1},"experiment_ref":{"id":"e","revision":1},"code_ref":{"id":"c","revision":1},

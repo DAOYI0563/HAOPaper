@@ -4,6 +4,12 @@ use haopaper_compute::environment::PreparedEnvironment;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
+mod simulation_harness;
+use simulation_harness::{
+    DryRun, DryRunAction, apply_harness, dry_parameters, dry_run_action, dry_run_config,
+    find_local_python, run_local_dry, validate_model_contract,
+};
+
 #[derive(Serialize, Deserialize)]
 struct ComputeReceipt {
     service: String,
@@ -189,14 +195,28 @@ impl Engine {
         let reply:ScienceReply<SimulationCode>=self.science_json_checked(task,attempt,None,prompt,
             json!({"user_brief":self.store.brief_at_revision(&task.project_id,task.research_revision)?,"theory":compact_record(&theory),"experiment":compact_record(&experiment),"simulation_plan":plan,"revision_reason":revision_reason}),&BTreeSet::new(),usage,
             |code:&SimulationCode| {
-                code.validate()?;
-                if code.language != plan.language {
+                // Validate the layout HAOPaper will actually ship: the harness file
+                // is injected, so the model's own entrypoint choice never matters.
+                let mut shipped = code.clone();
+                apply_harness(&mut shipped);
+                shipped.validate()?;
+                if shipped.language != plan.language {
                     bail!("生成代码与项目指定语言不一致");
                 }
+                let paths = shipped.files.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>();
+                validate_model_contract(
+                    &shipped.language,
+                    &paths,
+                    &shipped.entrypoint,
+                    &shipped.test_entrypoint,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
                 self.validate_model_refs(task, code)?;
                 Ok(())
             }).await?;
+        // HAOPaper owns the entrypoint; the model only fills in haopaper_model.
         let mut code = reply.value;
+        apply_harness(&mut code);
         let mut refs = self.validate_model_refs(task, &code)?;
         for baseline in &mut code.baseline_implementations {
             baseline.execution_state = "not_run".into();
@@ -223,6 +243,36 @@ impl Engine {
             let path = directory.join(&file.path);
             tokio::fs::create_dir_all(path.parent().context("代码目录无效")?).await?;
             tokio::fs::write(path, &file.content).await?;
+        }
+        // The local pre-flight runs on the tiny config before anything is uploaded,
+        // so a defect costs repair rounds instead of remote shard time.
+        let dry_output = directory
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| directory.clone())
+            .join("dry_run");
+        let passed = self
+            .local_dry_run(
+                task,
+                attempt,
+                &plan,
+                &code,
+                &directory,
+                &dry_output,
+                &dry_parameters(
+                    &design
+                        .experiments
+                        .first()
+                        .map(|experiment| experiment.parameters.clone())
+                        .unwrap_or_else(|| json!({})),
+                ),
+                &reference(&plan_record),
+                usage,
+            )
+            .await?;
+        if !passed {
+            // A code defect found locally must not reserve a single remote shard.
+            return Ok(());
         }
         let store = Arc::clone(&self.store);
         let task_owned = task.clone();
@@ -561,6 +611,125 @@ impl Engine {
             "job runner + result schema",
             usage,
         )
+    }
+
+    /// Run the harness plus generated model on one tiny config, locally, before any
+    /// remote shard is reserved. A code defect goes straight back to repair with the
+    /// stderr and costs no remote shard budget. Per the user's rule, heavy compute
+    /// stays on the server: this is time-boxed and scale-bound.
+    async fn local_dry_run(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        plan: &SimulationPlan,
+        code: &SimulationCode,
+        directory: &Path,
+        output_directory: &Path,
+        parameters: &Value,
+        evidence: &ObjectRef,
+        usage: &mut Usage,
+    ) -> Result<bool> {
+        let skipped = |reason: &'static str| json!({"skipped": true, "reason": reason});
+        if code.language != "python" {
+            // MATLAB needs a local MATLAB session; the server smoke shard is the check.
+            self.record_dry_run(task, attempt, skipped("MATLAB 仿真由服务器 smoke 分片验证"), evidence)?;
+            return Ok(true);
+        }
+        let Some(python) = find_local_python() else {
+            self.record_dry_run(task, attempt, skipped("本机没有可用 Python（uv/python 均未找到），跳过本地预跑"), evidence)?;
+            return Ok(true);
+        };
+        let config = dry_run_config(
+            &json!({
+                "schema_version": 1,
+                "run_id": task.run_id,
+                "attempt_id": attempt.id,
+                "shard_id": "local-dry-run",
+                "seed": plan.seeds[0],
+                "parameters": parameters,
+                "experiment_id": "dry_run",
+                "baseline": null,
+                "output_directory": output_directory,
+                "purpose": plan.purpose,
+                "metrics": plan.metrics,
+                "smoke": true,
+                "device": ""
+            }),
+            parameters,
+            plan.seeds[0],
+            &output_directory.to_string_lossy(),
+        );
+        let directory = directory.to_path_buf();
+        let report = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            tokio::task::spawn_blocking(move || {
+                run_local_dry(&python, &directory, &config, std::time::Duration::from_secs(15))
+            }),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("本地预跑调度超时"))?
+        .map_err(|error| anyhow::anyhow!("本地预跑线程异常：{error}"))?;
+        match dry_run_action(&report) {
+            DryRunAction::Proceed => {
+                let body = match report {
+                    DryRun::Passed => json!({"skipped": false, "passed": true}),
+                    // The local interpreter lacks a declared package; the server venv
+                    // is the authority, so this must not consume the code-repair budget.
+                    DryRun::MissingDependency(stderr) => json!({
+                        "skipped": true,
+                        "reason": "本地 Python 缺少已声明依赖，交由服务器环境验证",
+                        "stderr": stderr
+                    }),
+                    _ => json!({"skipped": false, "passed": true}),
+                };
+                self.record_dry_run(task, attempt, body, evidence)?;
+                Ok(true)
+            }
+            DryRunAction::Repair => {
+                let reason = match report {
+                    DryRun::TimedOut => "本地预跑超过 15 秒时限，可能包含无限循环或规模过大".to_owned(),
+                    DryRun::Failed(detail) => detail,
+                    _ => "本地预跑异常".to_owned(),
+                };
+                let record = self.record_dry_run(
+                    task, attempt,
+                    json!({"skipped": false, "passed": false, "reason": reason}),
+                    evidence,
+                )?;
+                let mut reuse = simulation_reuse(true);
+                reuse.extend(["experiment_claim_map", "simulation_plan"].map(Into::into));
+                self.store.revise_route(
+                    task,
+                    attempt,
+                    Stage::SimulationImplementation,
+                    &format!("本地预跑发现仿真代码缺陷，未派发任何远程分片：{reason}"),
+                    &[reference(&record)],
+                    &reuse,
+                    usage.clone(),
+                )?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn record_dry_run(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        body: Value,
+        evidence: &ObjectRef,
+    ) -> Result<Record> {
+        let record = self.science_record(
+            task,
+            attempt,
+            "simulation_dry_run",
+            "本地仿真预跑",
+            body,
+            EvidenceKind::Simulation,
+            vec![evidence.clone()],
+        )?;
+        self.store.insert_record(&record)?;
+        Ok(record)
     }
 
     async fn prepare_simulation(

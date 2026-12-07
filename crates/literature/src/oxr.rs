@@ -25,6 +25,48 @@ pub const MAX_LOCAL_MARKDOWN_BYTES: u64 = 32 * 1024 * 1024;
 #[error("{0}")]
 pub struct OxrSubmissionUnknown(pub String);
 
+/// Transient OXR failures (502/503/504/timeouts) are retried a bounded number of
+/// times; the final failure is reported so the caller can fall back to MinerU.
+pub const OXR_MAX_ATTEMPTS: usize = 3;
+
+/// True for gateway/timeout failures worth another attempt. Exposed so the
+/// classification itself is testable.
+pub fn is_transient_oxr_message(message: &str) -> bool {
+    [
+        "HTTP 502",
+        "HTTP 503",
+        "HTTP 504",
+        "timed out",
+        "timeout",
+        "连接中断",
+        "响应中断",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
+async fn oxr_with_retry<F, Fut, T>(operation: &str, mut call: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut last = None;
+    for attempt in 1..=OXR_MAX_ATTEMPTS {
+        match call().await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let message = error.to_string();
+                if !is_transient_oxr_message(&message) || attempt == OXR_MAX_ATTEMPTS {
+                    return Err(error);
+                }
+                last = Some(message);
+                tokio::time::sleep(std::time::Duration::from_millis(400 * attempt as u64)).await;
+            }
+        }
+    }
+    bail!("{operation}在 {} 次尝试后仍失败：{}", OXR_MAX_ATTEMPTS, last.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OxrHealth {
     pub status: String,
@@ -92,32 +134,40 @@ impl OxrClient {
 
     pub async fn health(&self, token: &str) -> Result<OxrHealth> {
         let url = format!("{}/v1/oxr/health", self.base);
-        let response = self
-            .http
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("无法连接 OXR 服务：{}", e.without_url()))?;
-        let status_code = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|e| anyhow::anyhow!("读取 OXR 健康检查响应失败：{}", e.without_url()))?;
-        if !status_code.is_success() {
-            bail!("OXR 健康检查失败（HTTP {}）", status_code.as_u16());
-        }
-        let raw: Value = serde_json::from_str(&text)
-            .with_context(|| "OXR 健康检查返回的不是有效 JSON")?;
-        let components = &raw["components"];
-        Ok(OxrHealth {
-            status: raw["status"].as_str().unwrap_or("unknown").to_owned(),
-            model: raw["model"].as_str().map(str::to_owned),
-            api: components["api"].as_bool().unwrap_or(false),
-            layout: components["layout"].as_bool().unwrap_or(false),
-            model_ready: components["model"].as_bool().unwrap_or(false),
-            raw,
+        let token = token.to_owned();
+        oxr_with_retry("OXR 健康检查", || {
+            let url = url.clone();
+            let token = token.clone();
+            async move {
+                let response = self
+                    .http
+                    .get(&url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("无法连接 OXR 服务：{}", e.without_url()))?;
+                let status_code = response.status();
+                let text = response
+                    .text()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("读取 OXR 健康检查响应失败：{}", e.without_url()))?;
+                if !status_code.is_success() {
+                    bail!("OXR 健康检查失败（HTTP {}）", status_code.as_u16());
+                }
+                let raw: Value = serde_json::from_str(&text)
+                    .with_context(|| "OXR 健康检查返回的不是有效 JSON")?;
+                let components = &raw["components"];
+                Ok(OxrHealth {
+                    status: raw["status"].as_str().unwrap_or("unknown").to_owned(),
+                    model: raw["model"].as_str().map(str::to_owned),
+                    api: components["api"].as_bool().unwrap_or(false),
+                    layout: components["layout"].as_bool().unwrap_or(false),
+                    model_ready: components["model"].as_bool().unwrap_or(false),
+                    raw,
+                })
+            }
         })
+        .await
     }
 
     pub async fn submit_pdf(&self, path: &Path, token: &str) -> Result<String> {
@@ -136,67 +186,97 @@ impl OxrClient {
             .unwrap_or("paper.pdf")
             .to_owned();
         let bytes = tokio::fs::read(path).await?;
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str("application/pdf")?;
-        let form = reqwest::multipart::Form::new()
-            .part("file", part)
-            .text("api_key", "local")
-            .text("output_formats", "markdown")
-            .text("output_formats", "json")
-            .text("element_formats", r#"{"image":"base64"}"#);
+        let make_part = || {
+            reqwest::multipart::Part::bytes(bytes.clone())
+                .file_name(filename.clone())
+                .mime_str("application/pdf")
+        };
         let url = format!("{}/v1/oxr/parse/async", self.base);
-        let response = self
-            .http
-            .post(&url)
-            .bearer_auth(token)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| {
-                anyhow::Error::new(OxrSubmissionUnknown(format!(
-                    "OXR 提交连接中断，为避免重复提交未自动重试：{}",
-                    e.without_url()
-                )))
-            })?;
-        let data = check_oxr_response(response, true).await?;
-        let task_id = data["task_id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                anyhow::Error::new(OxrSubmissionUnknown("OXR 提交响应缺少 task_id".into()))
-            })?;
-        Ok(task_id.to_owned())
+        let token = token.to_owned();
+        // Only an explicit transient HTTP status is retried. A lost connection
+        // after POSTing is still reported as submission-unknown, never retried.
+        let mut last_transient = None;
+        for attempt in 1..=OXR_MAX_ATTEMPTS {
+            let part = make_part()?;
+            let form = reqwest::multipart::Form::new()
+                .part("file", part)
+                .text("api_key", "local")
+                .text("output_formats", "markdown")
+                .text("output_formats", "json")
+                .text("element_formats", r#"{"image":"base64"}"#);
+            let response = self
+                .http
+                .post(&url)
+                .bearer_auth(&token)
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| {
+                    anyhow::Error::new(OxrSubmissionUnknown(format!(
+                        "OXR 提交连接中断，为避免重复提交未自动重试：{}",
+                        e.without_url()
+                    )))
+                })?;
+            let status = response.status();
+            if matches!(status.as_u16(), 502 | 503 | 504) && attempt < OXR_MAX_ATTEMPTS {
+                last_transient = Some(status.as_u16());
+                tokio::time::sleep(std::time::Duration::from_millis(400 * attempt as u64)).await;
+                continue;
+            }
+            let data = check_oxr_response(response, true).await?;
+            let task_id = data["task_id"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow::Error::new(OxrSubmissionUnknown("OXR 提交响应缺少 task_id".into()))
+                })?;
+            return Ok(task_id.to_owned());
+        }
+        bail!(
+            "OXR 提交在 {} 次尝试后仍返回瞬时错误（HTTP {}）",
+            OXR_MAX_ATTEMPTS,
+            last_transient.unwrap_or(0)
+        )
     }
 
     pub async fn poll_task(&self, task_id: &str, token: &str) -> Result<OxrPoll> {
         let url = format!("{}/v1/oxr/parse/async_check", self.base);
-        let response = self
-            .http
-            .post(&url)
-            .bearer_auth(token)
-            .form(&[("api_key", "local"), ("task_id", task_id)])
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("无法读取 OXR 任务状态：{}", e.without_url()))?;
-        let data = check_oxr_response(response, false).await?;
-        let status = data["status"]
-            .as_str()
-            .context("OXR 状态响应缺少 status 字段")?
-            .to_owned();
-        Ok(OxrPoll {
-            status,
-            result: data.get("result").filter(|v| !v.is_null()).cloned(),
-            metadata: data.get("metadata").filter(|v| !v.is_null()).cloned(),
-            error: data
-                .get("error")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| (!v.is_null()).then(|| v.to_string()))
+        let task_id = task_id.to_owned();
+        let token = token.to_owned();
+        oxr_with_retry("OXR 状态查询", || {
+            let url = url.clone();
+            let task_id = task_id.clone();
+            let token = token.clone();
+            async move {
+                let response = self
+                    .http
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .form(&[("api_key", "local"), ("task_id", task_id.as_str())])
+                    .send()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("无法读取 OXR 任务状态：{}", e.without_url()))?;
+                let data = check_oxr_response(response, false).await?;
+                let status = data["status"]
+                    .as_str()
+                    .context("OXR 状态响应缺少 status 字段")?
+                    .to_owned();
+                Ok(OxrPoll {
+                    status,
+                    result: data.get("result").filter(|v| !v.is_null()).cloned(),
+                    metadata: data.get("metadata").filter(|v| !v.is_null()).cloned(),
+                    error: data
+                        .get("error")
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_owned)
+                                .or_else(|| (!v.is_null()).then(|| v.to_string()))
+                        })
+                        .filter(|s| !s.trim().is_empty()),
                 })
-                .filter(|s| !s.trim().is_empty()),
+            }
         })
+        .await
     }
 }
 

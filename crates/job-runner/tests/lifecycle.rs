@@ -263,7 +263,7 @@ fn server_restart_does_not_resubmit_unknown_work() {
     fs::create_dir_all(&job).unwrap();
     fs::write(path.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
     let r = JobReceipt {
-        contract_version: 1,
+        contract_version: CONTRACT_VERSION,
         manifest_id: m.id.clone(),
         run_id: m.run_id.clone(),
         attempt_id: m.attempt_id.clone(),

@@ -18,6 +18,11 @@ use std::{
 #[error("{0}")]
 pub(crate) struct UnknownExternalOutcome(pub String);
 
+/// How many consecutive unreadable OXR polls end the wait and trigger the fallback
+/// chain. With the client's 3 transient retries each, this bounds an outage to a
+/// couple of minutes instead of blocking the paper forever.
+const MAX_OXR_POLL_MISSES: u32 = 10;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ParseJob {
     batch_id: String,
@@ -43,6 +48,33 @@ struct OxrReceipt {
     source_artifact: String,
     task_id: Option<String>,
     state: String,
+    /// Set once the attempt degraded away from OXR; names the parser it switched to.
+    /// Recovery reads the matching artifact bundle instead of re-submitting.
+    #[serde(default)]
+    degraded: Option<String>,
+    /// The MinerU batch the degraded attempt is waiting on, so a restart resumes
+    /// the same batch rather than submitting the PDF a second time.
+    #[serde(default)]
+    degraded_job: Option<ParseJob>,
+}
+
+/// One parser tried for a PDF, in preference order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParserAttempt {
+    pub engine: &'static str,
+    /// It produced a document at all.
+    pub parsed: bool,
+    /// That document passed the automatic quality gate.
+    pub passed: bool,
+}
+
+/// Prefer the first clean parse; otherwise the first parser that produced anything,
+/// so a weaker structured document still beats a later plain-text rescue.
+pub(crate) fn select_parser(attempts: &[ParserAttempt]) -> Option<usize> {
+    attempts
+        .iter()
+        .position(|a| a.parsed && a.passed)
+        .or_else(|| attempts.iter().position(|a| a.parsed))
 }
 
 impl Engine {
@@ -478,6 +510,8 @@ impl Engine {
                 source_artifact: source.id.clone(),
                 task_id: None,
                 state: "submitting".into(),
+                degraded: None,
+                degraded_job: None,
             }
         };
         if receipt.source_artifact != source.id || receipt.service != "oxr" {
@@ -502,131 +536,103 @@ impl Engine {
         let client =
             OxrClient::new_with_proxy(&receipt.config.base_url, settings.proxy.url().as_deref())?;
 
-        // Check if artifacts were already materialized on a previous interrupted attempt.
-        let existing_artifacts = self
-            .store
-            .artifacts_for_attempt(&attempt.id)?
-            .into_iter()
-            .filter(|a| a.kind == "parsed_oxr")
-            .collect::<Vec<_>>();
-        let (document, artifacts) = if let Some(canonical) = existing_artifacts
-            .iter()
-            .find(|a| a.original_name == "_canonical.json")
-        {
-            let doc: CanonicalDocument = serde_json::from_reader(std::fs::File::open(
-                self.store.artifact_path(&task.project_id, &canonical.id)?,
-            )?)?;
-            (doc, existing_artifacts)
-        } else {
-            let oxr_task_id = if let Some(id) = receipt.task_id.clone() {
-                id
-            } else {
-                if self.is_stopping() {
-                    return Err(UnknownExternalOutcome("OXR 解析启动前应用已退出".into()).into());
-                }
-                // Record durable intent before POSTing so interrupted submission is never blindly duplicated.
-                self.store.set_external_receipt(
-                    &attempt.id,
-                    &json!({
-                        "service": "oxr_submission_unknown",
-                        "source_artifact": receipt.source_artifact,
-                        "previous": receipt,
-                    }),
-                )?;
-                let task_id = client.submit_pdf(path, &token).await.map_err(|e| {
-                    if e.is::<OxrSubmissionUnknown>() {
-                        anyhow::Error::new(UnknownExternalOutcome(e.to_string()))
-                    } else {
-                        e
-                    }
-                })?;
-                receipt.task_id = Some(task_id.clone());
-                receipt.state = "queuing".into();
-                self.store
-                    .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
-                task_id
-            };
-
-            let result_payload = loop {
-                if self.is_stopping() {
-                    return Err(UnknownExternalOutcome(format!(
-                        "OXR 解析任务（task_id={oxr_task_id}）继续保留，下次启动按原标识继续查询"
-                    ))
-                    .into());
-                }
-                let poll = match client.poll_task(&oxr_task_id, &token).await {
-                    Ok(poll) => poll,
-                    Err(error) => {
-                        let _ = self.updates.send(json!({
-                            "type": "service_wait",
-                            "project_id": task.project_id,
-                            "message": format!("OXR 解析状态暂不可读，保留原 task_id：{error}")
-                        }));
-                        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-                        continue;
-                    }
-                };
-                if receipt.state != poll.status {
-                    receipt.state = poll.status.clone();
-                    self.store
-                        .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
-                }
-                match poll.status.as_str() {
-                    "success" => {
-                        let result = poll.result.context("OXR 解析已完成但缺少 result 字段")?;
-                        break json!({
-                            "task_id": oxr_task_id,
-                            "file_name": source.original_name,
-                            "metadata": poll.metadata,
-                            "result": result,
-                        });
-                    }
-                    "failed" => bail!(
-                        "OXR 解析失败：{}",
-                        poll.error.unwrap_or_else(|| "服务未提供失败原因".into())
-                    ),
-                    "queuing" | "processing" => {}
-                    other => {
-                        return Err(UnknownExternalOutcome(format!(
-                            "OXR 返回未知任务状态 {other}，保留原 task_id={oxr_task_id}"
-                        ))
-                        .into());
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            };
-
-            let directory = self
-                .store
-                .project_directory(&task.project_id)?
-                .join("runs")
-                .join(&task.run_id)
-                .join("parsing")
-                .join(&attempt.id)
-                .join("oxr");
-            tokio::fs::create_dir_all(&directory).await?;
-            let unpacked = directory.join(new_id());
-            let unpack_target = unpacked.clone();
-            let document = tokio::task::spawn_blocking(move || {
-                haopaper_literature::oxr::materialize_oxr_result(&result_payload, &unpack_target)
-            })
-            .await??;
-            tokio::fs::write(
-                unpacked.join("_canonical.json"),
-                serde_json::to_vec(&document)?,
-            )
-            .await?;
-            let store = Arc::clone(&self.store);
-            let project = task.project_id.clone();
-            let run = task.run_id.clone();
-            let revision = task.research_revision;
-            let attempt_id = attempt.id.clone();
-            let artifacts = tokio::task::spawn_blocking(move || {
-                store.register_bundle(&project, &run, revision, &attempt_id, "parsed_oxr", &unpacked)
-            })
-            .await??;
-            (document, artifacts)
+        // A degraded attempt resumes the parser it already chose; a fresh one asks OXR
+        // first. A failure or a quality-gate miss then walks the fallback chain in
+        // preference order, so a paper is never skipped outright:
+        //   OXR → configured MinerU service → local pdftotext text layer.
+        // Plain text runs only when nothing structured exists at all, because a
+        // flagged but structured document still beats an unformatted text dump.
+        let mut notes: Vec<String> = vec![];
+        let mut attempts: Vec<ParserAttempt> = vec![];
+        let mut produced: Vec<Option<(CanonicalDocument, Vec<Artifact>)>> = vec![];
+        let push = |engine: &'static str,
+                        parsed: bool,
+                        passed: bool,
+                        document: Option<(CanonicalDocument, Vec<Artifact>)>,
+                        attempts: &mut Vec<ParserAttempt>,
+                        produced: &mut Vec<Option<(CanonicalDocument, Vec<Artifact>)>>| {
+            attempts.push(ParserAttempt { engine, parsed, passed });
+            produced.push(document);
         };
+        let resumed_engine = match receipt.degraded.as_deref() {
+            Some(parser) if parser.starts_with("mineru") => "mineru",
+            Some(parser) if parser.starts_with("pdftotext") => "pdftotext",
+            _ => "oxr",
+        };
+        if let Some(resumed) = self.resumed_document(task, attempt, &receipt).await? {
+            let passed = resumed.0.quality.passed_automatic_checks;
+            push(
+                resumed_engine,
+                true,
+                passed,
+                Some(resumed),
+                &mut attempts,
+                &mut produced,
+            );
+        } else if receipt.degraded.is_none() {
+            match self
+                .oxr_document(task, attempt, source, path, &mut receipt, &client, &token)
+                .await
+            {
+                Err(error) if error.is::<UnknownExternalOutcome>() => return Err(error),
+                Err(error) => {
+                    notes.push(format!("OXR 解析失败：{error}"));
+                    push("oxr", false, false, None, &mut attempts, &mut produced);
+                }
+                Ok(result) => {
+                    let passed = result.0.quality.passed_automatic_checks;
+                    if !passed {
+                        notes.push(format!("OXR 未通过质量检查：{}", result.0.quality.issues.join("；")));
+                    }
+                    push("oxr", true, passed, Some(result), &mut attempts, &mut produced);
+                }
+            }
+        }
+        // Later parsers are consulted only while nothing clean exists yet.
+        if !attempts.iter().any(|a| a.parsed && a.passed) {
+            match self
+                .mineru_document(task, attempt, source, path, &mut receipt)
+                .await
+            {
+                Err(error) if error.is::<UnknownExternalOutcome>() => return Err(error),
+                Err(error) => notes.push(format!("MinerU 降级失败：{error}")),
+                Ok(Some(result)) => {
+                    let passed = result.0.quality.passed_automatic_checks;
+                    notes.push(format!(
+                        "已降级使用 {} 解析",
+                        Self::parser_label("mineru", &result.0.quality)
+                    ));
+                    push("mineru", true, passed, Some(result), &mut attempts, &mut produced);
+                }
+                Ok(None) => notes.push("未配置可用的 MinerU 服务".into()),
+            }
+        }
+        if !attempts.iter().any(|a| a.parsed) {
+            match self.pdftotext_document(task, attempt, path).await {
+                Ok(Some(result)) => {
+                    notes.push("已使用本机 pdftotext 文本层（质量较低，公式与版面可能丢失）".into());
+                    push("pdftotext", true, false, Some(result), &mut attempts, &mut produced);
+                }
+                Ok(None) => notes.push("本机没有 pdftotext 或该 PDF 没有文本层".into()),
+                Err(error) => notes.push(format!("本机文本抽取失败：{error}")),
+            }
+        }
+        let index = select_parser(&attempts).ok_or_else(|| {
+            anyhow::anyhow!(
+                "OXR 与降级解析均未产出结果：{}",
+                if notes.is_empty() { "无原因记录".into() } else { notes.join("；") }
+            )
+        })?;
+        let engine = attempts[index].engine;
+        if receipt.degraded.as_deref() != Some(engine) {
+            receipt.degraded = Some(engine.to_owned());
+            self.store
+                .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+        }
+        let (document, artifacts) = produced[index]
+            .take()
+            .expect("select_parser only chooses a parser that produced a document");
+        let parser = Self::parser_label(engine, &document.quality);
 
         let mut refs = vec![ObjectRef {
             id: source.id.clone(),
@@ -644,13 +650,15 @@ impl Engine {
             revision: 1,
             research_revision: task.research_revision,
             kind: "canonical_document".into(),
-            title: format!("{} · OXR 解析结果", source.original_name),
+            title: format!("{} · {parser} 解析结果", source.original_name),
             body: json!({
                 "source_pdf": source.id,
                 "markdown": document.markdown,
                 "blocks": document.blocks,
                 "quality": document.quality,
-                "model": "oxr",
+                "model": parser,
+                "parser": parser,
+                "fallback_notes": notes,
                 "language": "auto",
                 "oxr_task_id": receipt.task_id,
                 "review_state": "unreviewed",
@@ -666,7 +674,7 @@ impl Engine {
         self.store.complete_task(
             &task.id,
             &attempt.id,
-            json!({"document_id": doc_id, "engine": "oxr", "review_state": "unreviewed"}),
+            json!({"document_id": doc_id, "engine": parser, "review_state": "unreviewed"}),
             vec![record],
             vec![],
             None,
@@ -693,6 +701,414 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Which parser produced a document. A result that misses the automatic quality
+    /// gate keeps its text but is labelled lower, so review knows to check the source.
+    fn parser_label(engine: &str, quality: &haopaper_literature::mineru::ParseQuality) -> String {
+        if quality.passed_automatic_checks {
+            engine.into()
+        } else {
+            format!("{engine}_unverified")
+        }
+    }
+
+    /// A document already registered under this attempt for `kind`, i.e. the parser
+    /// this attempt degraded to before an exit. Never re-submits an existing bundle.
+    fn stored_document(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        kind: &str,
+    ) -> Result<Option<(CanonicalDocument, Vec<Artifact>)>> {
+        let artifacts = self
+            .store
+            .artifacts_for_attempt(&attempt.id)?
+            .into_iter()
+            .filter(|a| a.kind == kind)
+            .collect::<Vec<_>>();
+        let Some(canonical) = artifacts
+            .iter()
+            .find(|a| a.original_name == "_canonical.json")
+        else {
+            return Ok(None);
+        };
+        let document: CanonicalDocument = serde_json::from_reader(std::fs::File::open(
+            self.store.artifact_path(&task.project_id, &canonical.id)?,
+        )?)?;
+        Ok(Some((document, artifacts)))
+    }
+
+    /// Resume whatever this attempt already produced: the degraded parser's bundle if
+    /// one was chosen, otherwise an already-materialized OXR document.
+    async fn resumed_document(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        receipt: &OxrReceipt,
+    ) -> Result<Option<(CanonicalDocument, Vec<Artifact>)>> {
+        match receipt.degraded.as_deref() {
+            Some(parser) if parser.starts_with("mineru") => {
+                self.stored_document(task, attempt, "parsed_fallback_mineru")
+            }
+            Some(parser) if parser.starts_with("pdftotext") => {
+                self.stored_document(task, attempt, "parsed_pdftotext")
+            }
+            Some(_) => Ok(None),
+            None => self.stored_document(task, attempt, "parsed_oxr"),
+        }
+    }
+
+    /// Ask OXR once (submit + poll + materialize). Transient HTTP failures are retried
+    /// inside the client; a result is always quality-labelled, never dropped.
+    async fn oxr_document(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        source: &Artifact,
+        path: &Path,
+        receipt: &mut OxrReceipt,
+        client: &OxrClient,
+        token: &str,
+    ) -> Result<(CanonicalDocument, Vec<Artifact>)> {
+        // Consecutive unreadable polls before the wait ends; each poll retries
+        // transient failures inside the client, so this bounds the whole outage.
+        let mut misses = 0u32;
+        let oxr_task_id = if let Some(id) = receipt.task_id.clone() {
+            id
+        } else {
+            if self.is_stopping() {
+                return Err(UnknownExternalOutcome("OXR 解析启动前应用已退出".into()).into());
+            }
+            // Record durable intent before POSTing so interrupted submission is never blindly duplicated.
+            self.store.set_external_receipt(
+                &attempt.id,
+                &json!({
+                    "service": "oxr_submission_unknown",
+                    "source_artifact": receipt.source_artifact,
+                    "previous": receipt,
+                }),
+            )?;
+            let task_id = client.submit_pdf(path, token).await.map_err(|e| {
+                if e.is::<OxrSubmissionUnknown>() {
+                    anyhow::Error::new(UnknownExternalOutcome(e.to_string()))
+                } else {
+                    e
+                }
+            })?;
+            receipt.task_id = Some(task_id.clone());
+            receipt.state = "queuing".into();
+            self.store
+                .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+            task_id
+        };
+        let result_payload = loop {
+            if self.is_stopping() {
+                return Err(UnknownExternalOutcome(format!(
+                    "OXR 解析任务（task_id={oxr_task_id}）继续保留，下次启动按原标识继续查询"
+                ))
+                .into());
+            }
+            let poll = match client.poll_task(&oxr_task_id, token).await {
+                Ok(poll) => poll,
+                Err(error) => {
+                    // Each poll already retried transient failures; a sustained outage
+                    // must end the wait so the fallback chain can run at all.
+                    misses += 1;
+                    if misses > MAX_OXR_POLL_MISSES {
+                        bail!("OXR 连续 {misses} 次无法读取任务状态：{error}");
+                    }
+                    let _ = self.updates.send(json!({
+                        "type": "service_wait",
+                        "project_id": task.project_id,
+                        "message": format!("OXR 解析状态暂不可读，保留原 task_id：{error}")
+                    }));
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    continue;
+                }
+            };
+            misses = 0;
+            if receipt.state != poll.status {
+                receipt.state = poll.status.clone();
+                self.store
+                    .set_external_receipt(&attempt.id, &serde_json::to_value(&receipt)?)?;
+            }
+            match poll.status.as_str() {
+                "success" => {
+                    let result = poll.result.context("OXR 解析已完成但缺少 result 字段")?;
+                    break json!({
+                        "task_id": oxr_task_id,
+                        "file_name": source.original_name,
+                        "metadata": poll.metadata,
+                        "result": result,
+                    });
+                }
+                "failed" => bail!(
+                    "OXR 解析失败：{}",
+                    poll.error.unwrap_or_else(|| "服务未提供失败原因".into())
+                ),
+                "queuing" | "processing" => {}
+                other => {
+                    return Err(UnknownExternalOutcome(format!(
+                        "OXR 返回未知任务状态 {other}，保留原 task_id={oxr_task_id}"
+                    ))
+                    .into());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        };
+        let directory = self.parse_directory(task, attempt, "oxr").await?;
+        let unpacked = directory.join(new_id());
+        let unpack_target = unpacked.clone();
+        let document = tokio::task::spawn_blocking(move || {
+            haopaper_literature::oxr::materialize_oxr_result(&result_payload, &unpack_target)
+        })
+        .await??;
+        tokio::fs::write(
+            unpacked.join("_canonical.json"),
+            serde_json::to_vec(&document)?,
+        )
+        .await?;
+        let artifacts = self
+            .register_bundle(task, attempt, "parsed_oxr", &unpacked)
+            .await?;
+        Ok((document, artifacts))
+    }
+
+    async fn parse_directory(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        label: &str,
+    ) -> Result<std::path::PathBuf> {
+        let directory = self
+            .store
+            .project_directory(&task.project_id)?
+            .join("runs")
+            .join(&task.run_id)
+            .join("parsing")
+            .join(&attempt.id)
+            .join(label);
+        tokio::fs::create_dir_all(&directory).await?;
+        Ok(directory)
+    }
+
+    async fn register_bundle(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        kind: &str,
+        unpacked: &Path,
+    ) -> Result<Vec<Artifact>> {
+        let store = Arc::clone(&self.store);
+        let project = task.project_id.clone();
+        let run = task.run_id.clone();
+        let revision = task.research_revision;
+        let attempt_id = attempt.id.clone();
+        let kind = kind.to_owned();
+        let unpacked = unpacked.to_path_buf();
+        Ok(tokio::task::spawn_blocking(move || {
+            store.register_bundle(&project, &run, revision, &attempt_id, &kind, &unpacked)
+        })
+        .await??)
+    }
+
+    /// MinerU as a configured service (base URL + credential). Returns `Ok(None)`
+    /// when no MinerU service is enabled, so the caller can try the next fallback.
+    async fn mineru_document(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        source: &Artifact,
+        path: &Path,
+        receipt: &mut OxrReceipt,
+    ) -> Result<Option<(CanonicalDocument, Vec<Artifact>)>> {
+        let settings = self.store.settings()?;
+        let Some(config) = settings
+            .services
+            .iter()
+            .find(|s| s.kind == "mineru" && s.enabled)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let key = config
+            .credential_ref
+            .as_deref()
+            .and_then(|r| self.credentials.get(r).ok())
+            .or_else(|| {
+                settings
+                    .services
+                    .iter()
+                    .find(|s| s.kind == "mineru" && s.enabled)
+                    .and_then(|s| s.credential_ref.as_deref())
+                    .and_then(|r| self.credentials.get(r).ok())
+            });
+        let Some(key) = key.filter(|k| !k.trim().is_empty()) else {
+            bail!("MinerU 服务已启用但缺少 API 令牌，无法作为降级解析器");
+        };
+        let client = MinerUClient::new_with_proxy(&config, settings.proxy.url().as_deref())?;
+        // The degraded batch is resumed, never duplicated: the stored batch/data_id is
+        // polled again after a restart, so an exit mid-parse costs no second submission.
+        let options = ParseOptions {
+            model: "pipeline".into(),
+            ocr: false,
+            language: Self::mineru_language(task),
+            pages: None,
+        };
+        let job = match receipt.degraded_job.clone() {
+            Some(job) => job,
+            None => {
+                if self.is_stopping() {
+                    return Err(UnknownExternalOutcome("降级解析启动前应用已退出".into()).into());
+                }
+                let data_id = format!("{}-fallback", attempt.id);
+                let batch = client
+                    .prepare_upload(
+                        &source.original_name,
+                        &data_id,
+                        &options,
+                        &key,
+                    )
+                    .await
+                    .map_err(|e| {
+                        if e.is::<haopaper_literature::mineru::SubmissionUnknown>() {
+                            anyhow::Error::new(UnknownExternalOutcome(format!(
+                                "降级解析提交需要核对（data_id {data_id}）：{e}"
+                            )))
+                        } else {
+                            e
+                        }
+                    })?;
+                let upload_ref = format!("mineru-upload-{}-fallback", attempt.id);
+                let job = ParseJob {
+                    batch_id: batch.batch_id,
+                    data_id,
+                    options,
+                    upload_ref: upload_ref.clone(),
+                    state: "waiting-file".into(),
+                };
+                receipt.degraded_job = Some(job.clone());
+                self.store
+                    .set_external_receipt(&attempt.id, &serde_json::to_value(receipt)?)?;
+                self.credentials.set(&upload_ref, &batch.upload_url)?;
+                job
+            }
+        };
+        let result_url = loop {
+            if self.is_stopping() {
+                return Err(UnknownExternalOutcome(
+                    "降级解析批次继续保留，下次启动按原标识核对".into(),
+                )
+                .into());
+            }
+            let status = match client.status(&job.batch_id, &job.data_id, &key).await {
+                Ok(status) => status,
+                Err(error) => {
+                    let _ = self.updates.send(json!({
+                        "type": "service_wait",
+                        "project_id": task.project_id,
+                        "message": format!("降级解析状态暂不可读，保留原批次：{error}")
+                    }));
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    continue;
+                }
+            };
+            match status.state.as_str() {
+                "done" => break status.zip_url.context("解析已结束但结果地址缺失")?,
+                "failed" => bail!(
+                    "MinerU 降级解析失败：{}",
+                    status.error.unwrap_or_else(|| "服务未提供原因".into())
+                ),
+                "waiting-file" => {
+                    let upload_url = self
+                        .credentials
+                        .get(&job.upload_ref)
+                        .context("原批次等待上传，但本机已无可用上传地址，需要核对该批次")?;
+                    let batch = UploadBatch {
+                        batch_id: job.batch_id.clone(),
+                        data_id: job.data_id.clone(),
+                        options: job.options.clone(),
+                        upload_url,
+                    };
+                    client.upload(&batch, path).await?;
+                }
+                "pending" | "running" | "converting" => {}
+                other => {
+                    return Err(UnknownExternalOutcome(format!(
+                        "MinerU 返回未知状态 {other}，保留原批次"
+                    ))
+                    .into());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        };
+        let directory = self.parse_directory(task, attempt, "fallback_mineru").await?;
+        let archive = directory.join("result.zip");
+        if !archive.exists() {
+            client.download(&result_url, &archive).await?;
+        }
+        let unpacked = directory.join(new_id());
+        let unpack_archive = archive.clone();
+        let unpack_target = unpacked.clone();
+        let document = tokio::task::spawn_blocking(move || {
+            haopaper_literature::mineru::unpack(&unpack_archive, &unpack_target)
+        })
+        .await??;
+        tokio::fs::write(
+            unpacked.join("_canonical.json"),
+            serde_json::to_vec(&document)?,
+        )
+        .await?;
+        tokio::fs::rename(&archive, unpacked.join("_source_archive.zip")).await?;
+        let artifacts = self
+            .register_bundle(task, attempt, "parsed_fallback_mineru", &unpacked)
+            .await?;
+        Ok(Some((document, artifacts)))
+    }
+
+    /// MinerU needs an explicit document language; "auto" is only meaningful for OXR.
+    fn mineru_language(task: &ResearchTask) -> String {
+        match task.input["language"].as_str().map(str::trim) {
+            Some(value) if !value.is_empty() && value != "auto" => value.to_owned(),
+            _ => "en".into(),
+        }
+    }
+
+    /// Last resort: the PDF's own text layer via pdftotext. No layout, no formulas,
+    /// so the result is always marked lower quality than a real parser.
+    async fn pdftotext_document(
+        &self,
+        task: &ResearchTask,
+        attempt: &TaskAttempt,
+        path: &Path,
+    ) -> Result<Option<(CanonicalDocument, Vec<Artifact>)>> {
+        let Some(exe) = haopaper_literature::pdf::pdftotext_executable() else {
+            return Ok(None);
+        };
+        let directory = self.parse_directory(task, attempt, "pdftotext").await?;
+        let unpacked = directory.join(new_id());
+        tokio::fs::create_dir_all(&unpacked).await?;
+        let text = unpacked.join("full.txt");
+        let source = path.to_path_buf();
+        let extracted = tokio::task::spawn_blocking(move || {
+            haopaper_literature::pdf::extract_text_layer(&exe, &source, &text)
+        })
+        .await??;
+        let Some(extracted) = extracted else {
+            return Ok(None);
+        };
+        let document =
+            haopaper_literature::pdf::plain_text_document(&extracted, &unpacked)?;
+        tokio::fs::write(
+            unpacked.join("_canonical.json"),
+            serde_json::to_vec(&document)?,
+        )
+        .await?;
+        let artifacts = self
+            .register_bundle(task, attempt, "parsed_pdftotext", &unpacked)
+            .await?;
+        Ok(Some((document, artifacts)))
     }
 }
 
@@ -914,4 +1330,52 @@ pub(crate) fn import_markdown_files(
         "linked_pdfs": linked_pdfs,
         "documents": summary,
     }))
+}
+
+#[cfg(test)]
+mod parser_preference_tests {
+    use super::{ParserAttempt, select_parser};
+
+    fn attempt(engine: &'static str, parsed: bool, passed: bool) -> ParserAttempt {
+        ParserAttempt { engine, parsed, passed }
+    }
+
+    #[test]
+    fn a_clean_oxr_parse_wins_and_stops_the_chain() {
+        let attempts = [attempt("oxr", true, true), attempt("mineru", true, true)];
+        assert_eq!(select_parser(&attempts), Some(0));
+    }
+
+    #[test]
+    fn a_quality_gate_miss_degrades_to_the_configured_service() {
+        // OXR answered but its result failed the gate: MinerU takes over.
+        let attempts = [attempt("oxr", true, false), attempt("mineru", true, true)];
+        assert_eq!(select_parser(&attempts), Some(1));
+    }
+
+    #[test]
+    fn a_service_failure_also_degrades() {
+        let attempts = [attempt("oxr", false, false), attempt("mineru", true, true)];
+        assert_eq!(select_parser(&attempts), Some(1));
+    }
+
+    #[test]
+    fn plain_text_is_the_last_resort_and_never_beats_a_structured_document() {
+        // Nothing structured: text layer still yields a document, not a skipped paper.
+        let attempts = [
+            attempt("oxr", false, false),
+            attempt("mineru", false, false),
+            attempt("pdftotext", true, false),
+        ];
+        assert_eq!(select_parser(&attempts), Some(2));
+        // With a flagged OXR document present, text loses: structure beats volume.
+        let attempts = [attempt("oxr", true, false), attempt("pdftotext", true, false)];
+        assert_eq!(select_parser(&attempts), Some(0));
+    }
+
+    #[test]
+    fn no_parser_at_all_reports_a_failure_instead_of_a_silent_skip() {
+        let attempts = [attempt("oxr", false, false), attempt("mineru", false, false)];
+        assert_eq!(select_parser(&attempts), None);
+    }
 }
