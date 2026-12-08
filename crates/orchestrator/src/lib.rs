@@ -2037,6 +2037,50 @@ fn explicit_control(text: &str) -> Option<RunControl> {
     }
 }
 
+/// Escape raw control characters (U+0000..U+001F) that appear inside JSON string
+/// literals. A model that puts source code in a JSON string value emits literal
+/// newlines/tabs, which serde_json rejects wholesale. This pre-pass only rewrites
+/// bytes inside quoted string literals, so valid JSON is never touched: the strict
+/// parser runs first and the lenient pass is a fallback.
+fn escape_control_chars_in_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in text.chars() {
+        if in_string {
+            if escaped {
+                out.push('\\');
+                out.push(c);
+                escaped = false;
+                continue;
+            }
+            match c {
+                '"' => {
+                    in_string = false;
+                    out.push('"');
+                }
+                '\\' => {
+                    escaped = true;
+                    out.push('\\');
+                }
+                c if (c as u32) <= 0x1F => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                _ => out.push(c),
+            }
+        } else {
+            match c {
+                '"' => {
+                    in_string = true;
+                    out.push('"');
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+    out
+}
+
 pub fn parse_json(text: &str) -> Result<Value> {
     let text = text.trim();
     let text = text
@@ -2045,5 +2089,35 @@ pub fn parse_json(text: &str) -> Result<Value> {
         .unwrap_or(text)
         .trim();
     let text = text.strip_suffix("```").unwrap_or(text).trim();
-    serde_json::from_str(text).context("模型没有返回完整且有效的 JSON")
+    match serde_json::from_str(text) {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let escaped = escape_control_chars_in_strings(text);
+            serde_json::from_str(&escaped).context("模型没有返回完整且有效的 JSON")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_json_accepts_raw_control_chars_inside_strings() {
+        // A model that puts source code in a JSON string value emits literal
+        // newlines/tabs, which serde_json rejects wholesale. The lenient pre-pass
+        // escapes them without touching valid JSON.
+        let raw = "{\"code\":\"fn main() {\\n    let x = 1;\\tprintln!(\\\"hi\\\")\\n}\"}";
+        let value = parse_json(raw).expect("control chars should be escaped");
+        assert_eq!(
+            value["code"],
+            "fn main() {\n    let x = 1;\tprintln!(\"hi\")\n}"
+        );
+    }
+
+    #[test]
+    fn parse_json_still_rejects_garbled_input() {
+        assert!(parse_json("{\"missing_value\":}").is_err());
+        assert!(parse_json("not json at all").is_err());
+    }
 }
