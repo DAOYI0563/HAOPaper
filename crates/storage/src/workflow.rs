@@ -420,6 +420,16 @@ impl Store {
         )?;
         Ok(r.brief)
     }
+    /// The immutable research revision record for a project revision number.
+    /// Branches never rewrite the shared run, so the persisted revision reason
+    /// is the durable source of truth for repair feedback after a resume.
+    pub fn revision_at(&self, project: &str, revision: u32) -> Result<ResearchRevision> {
+        read_one(
+            &*self.lock()?,
+            "SELECT data FROM revisions WHERE project_id=?1 AND revision=?2",
+            params![project, revision],
+        )
+    }
     pub fn record(&self, project: &str, reference: &ObjectRef) -> Result<Record> {
         read_one(
             &*self.lock()?,

@@ -603,6 +603,27 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Persist a research revision record. Used by tests to set up a resumed
+    /// repair round whose immutable revision reason is the durable failure source.
+    pub fn insert_revision(&self, revision: &ResearchRevision) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO revisions VALUES (?1,?2,?3,?4)",
+            params![revision.id, revision.project_id, revision.number, json(revision)?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Overwrite a run row. Used by tests to simulate a resumed run whose
+    /// `reason` has been cleared on admit.
+    pub fn put_run(&self, run: &ResearchRun) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        put_run(&tx, &run)?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 pub(crate) fn json<T: Serialize>(value: &T) -> Result<String> {

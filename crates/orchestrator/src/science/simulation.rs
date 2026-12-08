@@ -1,4 +1,5 @@
 use super::*;
+use haopaper_storage::Store;
 use crate::parsing::UnknownExternalOutcome;
 use haopaper_compute::environment::PreparedEnvironment;
 use serde::{Deserialize, Serialize};
@@ -159,34 +160,14 @@ impl Engine {
         let theory = self.store.record(&task.project_id, &plan.theory_ref)?;
         // A branch never rewrites the shared run reason; surface the user's
         // recheck reason and the last execution failure to the code generator.
-        let revision_reason = if let Some(branch_id) = task.branch_id.as_deref() {
-            let mut reasons = vec![];
-            for (kind, label) in [
-                ("review_restart", "用户重审理由"),
-                ("failure_report", "上次执行失败"),
-            ] {
-                if let Some(reason) = self
-                    .store
-                    .stage_records_for_branch(
-                        &task.project_id,
-                        kind,
-                        task.research_revision,
-                        Some(branch_id),
-                    )?
-                    .last()
-                    .and_then(|record| record.body["reason"].as_str())
-                {
-                    reasons.push(format!("{label}：{reason}"));
-                }
-            }
-            if reasons.is_empty() {
-                self.store.run(&task.run_id)?.reason
-            } else {
-                Some(reasons.join("；"))
-            }
-        } else {
-            self.store.run(&task.run_id)?.reason
-        };
+        // When this revision was created by restarting SIMULATION_IMPLEMENTATION
+        // (a repair round), the run reason has been cleared on resume, so the
+        // durable revision record carries the previous attempt's failure.
+        let revision_reason = simulation_code_revision_reason(
+            &self.store,
+            task,
+            self.store.run(&task.run_id)?.reason,
+        )?;
         let policy = self.policy_prompt("simulation_code")?;
         let prompt = policy
             .as_ref()
@@ -1216,6 +1197,7 @@ fn experiment_review_gate(analysis: &ExperimentAnalysis) -> GateCheck {
 #[cfg(test)]
 mod experiment_review_tests {
     use super::*;
+    use haopaper_storage::Store;
     #[test]
     fn empty_or_malformed_experiments_cannot_pass_the_review_gate() {
         assert!(!experiment_review_gate(&ExperimentAnalysis::default()).passed);
@@ -1277,6 +1259,82 @@ mod experiment_review_tests {
         assert!(!gate.passed);
         assert!(gate.reason.contains("missing_seeds"));
     }
+    #[test]
+    fn resumed_repair_round_reads_failure_from_the_revision_record() {
+        // A resumed SIMULATION_IMPLEMENTATION round clears run.reason on admit,
+        // so the immutable revision record must still feed the previous
+        // attempt's failure into the code-repair input.
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path().join("workspace")).unwrap());
+        let project: Project =
+            serde_json::from_value(store.create_project(&new_id(), "resume", "brief").unwrap())
+                .unwrap();
+        let run_id = project.active_run_id.clone();
+        // Revision 1: a repair that restarted SIMULATION_IMPLEMENTATION.
+        let failure = "c1_sym_mse 0.094 > 0.08；c2_uniqueness_gap 112 > 1e-3；zero-impairment loopback 17 ≠ 0";
+        let revision = ResearchRevision {
+            id: new_id(),
+            project_id: project.id.clone(),
+            number: 2,
+            previous: 1,
+            source_message_id: None,
+            reason: failure.into(),
+            brief: "brief".into(),
+            changed_objects: vec![],
+            affected_stages: vec![Stage::SimulationImplementation],
+            impact_state: "applied".into(),
+            created_at: now(),
+        };
+        store.insert_revision(&revision).unwrap();
+        // The shared run has been admitted for the repair round: reason cleared.
+        let mut run = store.run(&run_id).unwrap();
+        run.research_revision = 2;
+        run.reason = None;
+        store.put_run(&run).unwrap();
+        let task = ResearchTask {
+            id: new_id(),
+            project_id: project.id.clone(),
+            run_id: run_id.clone(),
+            branch_id: None,
+            research_revision: 2,
+            stage: Stage::SimulationImplementation,
+            kind: "stage".into(),
+            status: TaskStatus::Running,
+            input: json!({}),
+            dependencies: vec![],
+            created_at: now(),
+            updated_at: now(),
+            reason: None,
+            attempt_id: Some(new_id()),
+        };
+        let reason = simulation_code_revision_reason(&store, &task, None)
+            .unwrap()
+            .expect("resumed repair round must still carry the failure");
+        assert!(
+            reason.contains(failure),
+            "revision reason lost on resume: {reason}"
+        );
+        // A non-repair revision (e.g. theory restart) must not leak it.
+        let mut other = task.clone();
+        other.research_revision = 3;
+        let other_revision = ResearchRevision {
+            id: new_id(),
+            number: 3,
+            reason: "理论修订".into(),
+            affected_stages: vec![Stage::TheoryFormulation],
+            ..revision.clone()
+        };
+        store.insert_revision(&other_revision).unwrap();
+        let mut run3 = store.run(&run_id).unwrap();
+        run3.research_revision = 3;
+        run3.reason = None;
+        store.put_run(&run3).unwrap();
+        let reason3 = simulation_code_revision_reason(&store, &other, None).unwrap();
+        assert!(
+            reason3.is_none(),
+            "non-SIMULATION_IMPLEMENTATION revision must not feed the code generator"
+        );
+    }
 }
 
 fn simulation_reuse(theory: bool) -> BTreeSet<String> {
@@ -1304,6 +1362,57 @@ fn simulation_reuse(theory: bool) -> BTreeSet<String> {
         kinds.extend(["theory_package", "theory_review"].map(Into::into));
     }
     kinds
+}
+
+/// Repair feedback for the code generator. A branch never rewrites the shared
+/// run, so its review/failure records are read directly. The main line reads
+/// run.reason, but a resumed repair round clears it on admit, so the durable
+/// revision record is consulted when this revision restarted
+/// SIMULATION_IMPLEMENTATION. Branch/pilot behaviour is unchanged.
+fn simulation_code_revision_reason(
+    store: &Store,
+    task: &ResearchTask,
+    run_reason: Option<String>,
+) -> Result<Option<String>> {
+    if let Some(branch_id) = task.branch_id.as_deref() {
+        let mut reasons = vec![];
+        for (kind, label) in [
+            ("review_restart", "用户重审理由"),
+            ("failure_report", "上次执行失败"),
+        ] {
+            if let Some(reason) = store
+                .stage_records_for_branch(
+                    &task.project_id,
+                    kind,
+                    task.research_revision,
+                    Some(branch_id),
+                )?
+                .last()
+                .and_then(|record| record.body["reason"].as_str())
+            {
+                reasons.push(format!("{label}：{reason}"));
+            }
+        }
+        if reasons.is_empty() {
+            Ok(run_reason)
+        } else {
+            Ok(Some(reasons.join("；")))
+        }
+    } else if run_reason.is_some() {
+        Ok(run_reason)
+    } else {
+        // A resumed repair round clears run.reason; the immutable revision
+        // record stores the failure that triggered the repair.
+        let revision = store.revision_at(&task.project_id, task.research_revision)?;
+        Ok(if revision
+            .affected_stages
+            .contains(&Stage::SimulationImplementation)
+        {
+            Some(revision.reason)
+        } else {
+            None
+        })
+    }
 }
 
 fn branch_segment(task: &ResearchTask) -> &str {
