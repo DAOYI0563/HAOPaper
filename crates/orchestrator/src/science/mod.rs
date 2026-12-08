@@ -834,6 +834,42 @@ fn decode_refs(value: &mut Value, aliases: &BTreeMap<String, ObjectRef>) -> Resu
     decode_refs_at(value, aliases, false)
 }
 
+/// A model may annotate a reference slot with the alias plus the revision it
+/// means, e.g. `SRC36 (revision 3)`. The alias alone is enough to resolve the
+/// slot; the revision is only checked when the model supplies one.
+fn resolve_annotated_alias(text: &str, aliases: &BTreeMap<String, ObjectRef>) -> Option<ObjectRef> {
+    let trimmed = text.trim();
+    if let Some(reference) = aliases.get(trimmed) {
+        return Some(reference.clone());
+    }
+    // `ALIAS (revision N)` / `ALIAS (rev N)` / `ALIAS (revision N) ...` — the
+    // trailing annotation must not make a declared alias unrecognizable.
+    let (alias, revision) = match trimmed.find('(') {
+        Some(open) => {
+            let alias = trimmed[..open].trim();
+            let close = trimmed[open..].find(')')?;
+            let inner = trimmed[open + 1..open + close].trim();
+            let revision = inner
+                .strip_prefix("revision")
+                .or_else(|| inner.strip_prefix("rev"))
+                .ok_or(())
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()?;
+            (alias, Some(revision))
+        }
+        None => return None,
+    };
+    let reference = aliases.get(alias)?;
+    if let Some(revision) = revision {
+        if reference.revision != revision {
+            return None;
+        }
+    }
+    Some(reference.clone())
+}
+
 fn decode_refs_at(
     value: &mut Value,
     aliases: &BTreeMap<String, ObjectRef>,
@@ -843,8 +879,7 @@ fn decode_refs_at(
     // Only declared reference fields can be normalized; prose remains prose.
     if reference_field {
         if let Some(text) = value.as_str() {
-            let original = aliases
-                .get(text.trim())
+            let original = resolve_annotated_alias(text, aliases)
                 .context("引用字段的简写不在本次输入目录中")?;
             *value = serde_json::to_value(original)?;
             return Ok(());
@@ -1112,6 +1147,37 @@ mod tests {
         let mut invented =
             json!({"paper_ref":{"id":"SRC8","revision":2,"note":"x"}});
         assert!(decode_refs(&mut invented, &aliases).is_err());
+    }
+    #[test]
+    fn annotated_aliases_resolve_to_the_declared_reference() {
+        let reference = ObjectRef {
+            id: new_id(),
+            revision: 3,
+        };
+        let aliases = BTreeMap::from([("SRC36".into(), reference.clone())]);
+        for text in [
+            "SRC36 (revision 3)",
+            "SRC36 (rev 3)",
+            "SRC36 (revision 3) ",
+            " SRC36(revision 3)",
+        ] {
+            let mut value = json!({"idea_ref":text});
+            decode_refs(&mut value, &aliases).unwrap();
+            assert_eq!(value["idea_ref"], json!(reference), "alias {text:?} did not resolve");
+        }
+        // A wrong revision annotation is still rejected, like a bare alias.
+        let mut wrong = json!({"idea_ref":"SRC36 (revision 2)"});
+        assert!(
+            decode_refs(&mut wrong, &aliases).is_err(),
+            "mismatched revision annotation must be rejected"
+        );
+        // An unknown alias with a plausible annotation stays prose.
+        let mut unknown = json!({"note":"SRC99 (revision 1)"});
+        assert!(
+            decode_refs(&mut unknown, &aliases).is_ok(),
+            "undeclared aliases in prose must not be rewritten"
+        );
+        assert_eq!(unknown["note"], "SRC99 (revision 1)");
     }
     #[test]
     fn shorthand_reference_slots_keep_versions_and_do_not_retype_prose() {
