@@ -1091,6 +1091,7 @@ mod preflight_tests {
             credential_ref: Some("ssh-secret".into()),
             known_host_key: None,
             work_directory: "/research".into(),
+            scratch_directory: None,
             backend: "native".into(),
             jump_target: Some("missing-jump".into()),
             max_jobs: 1,

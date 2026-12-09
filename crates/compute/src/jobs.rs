@@ -1,7 +1,8 @@
-use crate::{NativeSsh, require_workdir_space, validate_remote_root};
+use crate::{NativeSsh, validate_remote_root};
 use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
 use std::path::Path;
+use tokio::io::AsyncReadExt;
 
 pub const RUNNER_PATH: &str = "tools/job-runner-v4";
 
@@ -71,7 +72,7 @@ impl NativeSsh {
         if manifest.target_id != self.target.id {
             bail!("冻结配置与 SSH 目标不一致");
         }
-        require_workdir_space(self.workdir_free_gib().await)?;
+        self.ensure_workdir_space().await?;
         self.claim_owner(owner).await?;
         let base = format!("runs/{}/simulations/{}", manifest.run_id, manifest.id);
         let root = std::fs::canonicalize(code_directory)?;
@@ -93,11 +94,20 @@ impl NativeSsh {
             self.upload_file(entry.path(), &format!("{base}/code/{relative}"), true)
                 .await?;
         }
-        self.upload_bytes(
-            &serde_json::to_vec_pretty(manifest)?,
-            &format!("{base}/manifest.json"),
-        )
-        .await?;
+        let expected = serde_json::to_vec_pretty(manifest)?;
+        let relative = format!("{base}/manifest.json");
+        self.upload_bytes(&expected, &relative)
+            .await
+            .context("远程仿真 Manifest 缺失、截断或与冻结合同不一致")?;
+        let path = format!("{}/{relative}", self.target.work_directory.trim_end_matches('/'));
+        let sftp = self.sftp().await?;
+        let mut file = sftp.open(&path).await.context("远程仿真 Manifest 无法读取")?;
+        if sftp.metadata(&path).await?.len() != expected.len() as u64 {
+            bail!("远程仿真 Manifest 大小不符，可能为空或被截断");
+        }
+        let mut actual = Vec::with_capacity(expected.len());
+        file.read_to_end(&mut actual).await?;
+        verify_manifest_bytes(&actual, &expected)?;
         Ok(())
     }
 
@@ -117,7 +127,7 @@ impl NativeSsh {
         owner: &JobOwner,
     ) -> Result<JobReceipt> {
         manifest.validate()?;
-        require_workdir_space(self.workdir_free_gib().await)?;
+        self.ensure_workdir_space().await?;
         let raw = self
             .runner_command(
                 "submit",
@@ -297,6 +307,29 @@ impl NativeSsh {
             );
         }
         Ok(result.stdout)
+    }
+}
+
+fn verify_manifest_bytes(actual: &[u8], expected: &[u8]) -> Result<()> {
+    serde_json::from_slice::<serde_json::Value>(actual)
+        .context("远程仿真 Manifest 为空、截断或不是有效 JSON")?;
+    if actual != expected {
+        bail!("远程仿真 Manifest 与冻结合同不一致");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::verify_manifest_bytes;
+
+    #[test]
+    fn rejects_empty_truncated_and_different_manifests() {
+        let expected = br#"{"shards":[1]}"#;
+        assert!(verify_manifest_bytes(expected, expected).is_ok());
+        for actual in [&b""[..], &b"{\"shards\":"[..], &b"{}"[..]] {
+            assert!(verify_manifest_bytes(actual, expected).is_err());
+        }
     }
 }
 

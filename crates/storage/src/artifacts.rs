@@ -293,19 +293,6 @@ impl Store {
         if !path.starts_with(expected) {
             bail!("材料路径不属于当前项目");
         }
-        // A disk that filled mid-write leaves a file shorter than its recorded
-        // size. Report it here so callers read a stated cause, not a parse error.
-        // Only the short direction is a loss; a longer file is a local rewrite
-        // that `sync_artifact_size` re-stamps.
-        let actual = fs::metadata(&path).context("材料文件属性不可读")?.len();
-        if actual < artifact.size {
-            bail!(
-                "材料 {} 记录为 {} 字节，实际只有 {} 字节，文件被截断",
-                artifact.original_name,
-                artifact.size,
-                actual
-            );
-        }
         Ok(path)
     }
 

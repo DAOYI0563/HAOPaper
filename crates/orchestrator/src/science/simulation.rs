@@ -301,6 +301,59 @@ impl Engine {
         )
     }
 
+    async fn reconcile_prior_simulation_jobs(
+        &self,
+        task: &ResearchTask,
+        manifest: &SimulationManifest,
+        settings: &Settings,
+        target: &ComputeTarget,
+        ssh: &haopaper_compute::NativeSsh,
+    ) -> Result<()> {
+        for (attempt_id, manifest_id, shard_id) in self
+            .store
+            .active_prior_remote_jobs(&task.run_id, &manifest.id)?
+        {
+            let attempt = self.store.attempt(&attempt_id)?;
+            let raw = attempt.external_id.context("旧远程作业缺少冻结回执")?;
+            let prior: ComputeReceipt = serde_json::from_str(&raw)?;
+            if prior.service != "compute"
+                || prior.manifest.project_id != task.project_id
+                || prior.manifest.run_id != task.run_id
+                || prior.manifest.attempt_id != attempt_id
+                || prior.manifest.id != manifest_id
+                || prior.manifest.target_id != prior.target.id
+            {
+                bail!("旧远程作业的运行身份与冻结回执不一致");
+            }
+            prior.manifest.validate()?;
+            let shard = prior.manifest.shards.iter().find(|s| s.id == shard_id)
+                .context("旧远程作业不在冻结分片中")?;
+            let same_target = prior.target.id == target.id
+                && prior.target.host == target.host
+                && prior.target.port == target.port
+                && prior.target.user == target.user
+                && prior.target.work_directory == target.work_directory;
+            let result = if same_target {
+                ssh.query_shard(&prior.manifest, shard).await
+            } else {
+                let old_ssh = self.connect_compute(&prior.target, settings).await?;
+                let result = old_ssh.query_shard(&prior.manifest, shard).await;
+                let _ = old_ssh.close().await;
+                result
+            };
+            let job = result.map_err(|e| UnknownExternalOutcome(
+                format!("旧远程分片 {shard_id} 尚无法核对：{e:#}")
+            ))?;
+            self.store.save_remote_receipt(&job)?;
+            if job.state == JobStatus::Unknown {
+                return Err(UnknownExternalOutcome(format!(
+                    "旧远程分片 {shard_id} 状态未知，不能释放名额"
+                )).into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn simulation_execute_stage(
         &self,
         task: &ResearchTask,
@@ -322,10 +375,6 @@ impl Engine {
                 .record(&task.project_id, &receipt.manifest.code_ref)?;
             let artifacts: Vec<Artifact> =
                 serde_json::from_value(code_record.body["artifacts"].clone())?;
-            for artifact in &artifacts {
-                self.store
-                    .sync_artifact_size(&task.project_id, &artifact.id)?;
-            }
             let entry = artifacts
                 .iter()
                 .find(|a| a.original_name == receipt.manifest.entrypoint)
@@ -369,6 +418,9 @@ impl Engine {
                     UnknownExternalOutcome("客户端退出，远程分片按原配置继续运行".into()).into(),
                 );
             }
+            self.reconcile_prior_simulation_jobs(
+                task, manifest, &settings, &receipt.target, &ssh,
+            ).await?;
             let run = self.store.run(&task.run_id)?;
             let cancelled = matches!(
                 run.status,
@@ -423,6 +475,7 @@ impl Engine {
                     {
                         continue;
                     }
+                    ssh.ensure_workdir_space().await?;
                     if !self.store.reserve_remote_job(
                         manifest,
                         shard,
@@ -792,11 +845,6 @@ impl Engine {
         self.store.insert_record(&environment)?;
         let code_artifacts: Vec<Artifact> =
             serde_json::from_value(code_record.body["artifacts"].clone())?;
-        // A code file fixed after its first write is longer than the recorded
-        // size; re-stamp before freezing so the remote copy and the record agree.
-        for artifact in &code_artifacts {
-            self.store.sync_artifact_size(&task.project_id, &artifact.id)?;
-        }
         let entry = code_artifacts
             .iter()
             .find(|a| a.original_name == code.entrypoint)

@@ -287,20 +287,9 @@ impl Store {
         }
         let global:i64=tx.query_row("SELECT count(*) FROM remote_jobs WHERE state IN ('submitted','queued','running','unknown','cancel_requested')",[],|r|r.get(0))?;
         let target_active:i64=tx.query_row("SELECT count(*) FROM remote_jobs WHERE target_id=?1 AND state IN ('submitted','queued','running','unknown','cancel_requested')",[&target.id],|r|r.get(0))?;
-        // Slots held by an earlier manifest of the same run are this run's own
-        // leftover work, not a foreign budget. Only count what a different
-        // manifest still holds, or a resumed run can never reserve its shards.
-        let own:i64=tx.query_row(
-            "SELECT count(*) FROM remote_jobs WHERE run_id=?2 AND manifest_id<>?3 AND state IN ('submitted','queued','running','unknown','cancel_requested')",
-            params![target.id, manifest.run_id, manifest.id],
-            |r|r.get(0),
-        )?;
-        let target_foreign = (target_active - own).max(0);
-        if global as usize >= max_global || target_foreign as usize >= target.max_jobs {
+        if global as usize >= max_global || target_active as usize >= target.max_jobs {
             return Ok(false);
         }
-        // shortcut: the run-status guard above already rejects foreign runs, so
-        // this cap only ever compares a run against its own manifests.
         let data = serde_json::json!({"shard_id":shard.id,"manifest_id":manifest.id,"attempt_id":manifest.attempt_id,"intent_only":true,"target":target,"owner":manifest.owner});
         tx.execute(
             "INSERT INTO remote_jobs VALUES (?1,?2,?3,?4,?5,?6,'submitted',?7,?8,?9,?10)",
@@ -326,6 +315,18 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Jobs from an earlier manifest still count against the same run's quota.
+    pub fn active_prior_remote_jobs(
+        &self,
+        run_id: &str,
+        manifest_id: &str,
+    ) -> Result<Vec<(String, String, String)>> {
+        stable_id(run_id)?;
+        stable_id(manifest_id)?;
+        let conn = self.lock()?;
+        select_active_prior_remote_jobs(&conn, run_id, manifest_id)
     }
 
     pub fn remote_job_state(&self, id: &str) -> Result<Option<(String, Value)>> {
@@ -910,6 +911,42 @@ impl Store {
         put_run(&tx, &run)?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+fn select_active_prior_remote_jobs(
+    conn: &Connection,
+    run_id: &str,
+    manifest_id: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT attempt_id, manifest_id, id FROM remote_jobs \
+         WHERE run_id=?1 AND manifest_id<>?2 \
+         AND state IN ('submitted','queued','running','unknown','cancel_requested')",
+    )?;
+    let rows = stmt.query_map(params![run_id, manifest_id], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[cfg(test)]
+mod prior_job_tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_active_jobs_of_other_manifests_in_the_run() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE remote_jobs(run_id TEXT, manifest_id TEXT, id TEXT, attempt_id TEXT, state TEXT);
+             INSERT INTO remote_jobs VALUES
+             ('r','old','one','a','running'),('r','old','two','a','failed'),
+             ('r','current','three','b','running'),('other','old','four','c','running');",
+        ).unwrap();
+        assert_eq!(
+            select_active_prior_remote_jobs(&conn, "r", "current").unwrap(),
+            vec![("a".into(), "old".into(), "one".into())]
+        );
     }
 }
 

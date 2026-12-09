@@ -2049,7 +2049,6 @@ fn escape_control_chars_in_strings(text: &str) -> String {
     for c in text.chars() {
         if in_string {
             if escaped {
-                out.push('\\');
                 out.push(c);
                 escaped = false;
                 continue;
@@ -2113,6 +2112,14 @@ mod tests {
             value["code"],
             "fn main() {\n    let x = 1;\tprintln!(\"hi\")\n}"
         );
+    }
+
+    #[test]
+    fn raw_newlines_preserve_existing_json_escapes() {
+        let raw = "{\"text\":\"first\nquote: \\\"x\\\"\\nlast\"}";
+        let value = parse_json(raw).unwrap();
+        assert_eq!(value["text"], "first\nquote: \"x\"\nlast");
+        assert!(parse_json(r#"{"text":"\epsilon"}"#).is_err());
     }
 
     #[test]

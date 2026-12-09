@@ -218,6 +218,8 @@ pub struct ComputeTarget {
     pub credential_ref: Option<String>,
     pub known_host_key: Option<String>,
     pub work_directory: String,
+    #[serde(default)]
+    pub scratch_directory: Option<String>,
     pub backend: String,
     pub jump_target: Option<String>,
     pub max_jobs: usize,
@@ -511,6 +513,19 @@ impl Settings {
                     "invalid_compute_root",
                     "请设置明确归属 HAOPaper 的远程绝对目录",
                 ));
+            }
+            if let Some(path) = &target.scratch_directory {
+                if !path.starts_with('/')
+                    || path.split('/').filter(|p| !p.is_empty()).count() < 3
+                    || path.split('/').any(|p| p == ".." || p == ".")
+                    || path.contains('\\')
+                    || path.chars().any(char::is_control)
+                {
+                    return Err(AppError::new(
+                        "invalid_compute_scratch",
+                        "请设置明确归属 HAOPaper 的远程临时绝对目录",
+                    ));
+                }
             }
             if !["direct", "slurm"].contains(&target.backend.as_str())
                 || !["key", "password"].contains(&target.auth_method.as_str())

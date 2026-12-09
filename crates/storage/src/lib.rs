@@ -589,31 +589,6 @@ impl Store {
         Ok(())
     }
 
-    /// Re-stamp an artifact's recorded size after its file was rewritten on disk.
-    /// The artifact row is the only record of the size that `artifact_path` checks,
-    /// so a fixed code file must update it or every later read reports truncation.
-    pub fn sync_artifact_size(&self, project: &str, id: &str) -> Result<u64> {
-        let artifact = self.artifact(project, id)?;
-        let path = self.artifact_path(project, id)?;
-        let size = fs::metadata(&path).context("材料文件属性不可读")?.len();
-        let size = i64::try_from(size).context("材料文件长度超出记录范围")?;
-        let mut conn = self.lock()?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE artifacts SET size=?3, data=json_set(data,'$.size',?3) WHERE project_id=?1 AND id=?2 AND revision=?4",
-            params![project, id, size, artifact.revision],
-        )?;
-        event(
-            &tx,
-            Some(project),
-            "artifact_size_synced",
-            id,
-            &serde_json::json!({"size": size}),
-        )?;
-        tx.commit()?;
-        Ok(size as u64)
-    }
-
     pub fn insert_record(&self, record: &Record) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;

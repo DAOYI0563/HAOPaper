@@ -1,4 +1,4 @@
-use crate::{ExecResult, NativeSsh, require_workdir_space, shell_quote};
+use crate::{ExecResult, NativeSsh, shell_quote, validate_remote_root};
 use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
 use serde::{Deserialize, Serialize};
@@ -71,9 +71,17 @@ impl NativeSsh {
         stable_id(run_id)?;
         stable_id(environment_id)?;
         self.ensure_project_root().await?;
-        require_workdir_space(self.workdir_free_gib().await)?;
+        self.ensure_workdir_space().await?;
         let relative = format!("runs/{run_id}/environments/{environment_id}");
         let directory = format!("{}/{}", self.target.work_directory, relative);
+        if let Some(scratch) = &self.target.scratch_directory {
+            validate_remote_root(scratch)?;
+            let result = self
+                .execute("mkdir", &["-p".into(), "--".into(), scratch.clone()], None, 30)
+                .await?;
+            require_success(&result, "服务器临时目录创建")?;
+            self.ensure_space_at(scratch).await?;
+        }
         if profile.language == "matlab" {
             let detected = self.inspect_runtime(profile).await?;
             let snapshot = serde_json::to_string(&detected)?;
@@ -124,15 +132,21 @@ impl NativeSsh {
             &format!("{relative}/constraints.txt"),
         )
         .await?;
-        let executable = format!("{directory}/.venv/bin/python");
+        let (venv, cache, python_install) = environment_paths(
+            &self.target.work_directory,
+            self.target.scratch_directory.as_deref(),
+            &relative,
+        );
+        let executable = format!("{venv}/bin/python");
         let script = format!(
-            "set -eu\nexport UV_CACHE_DIR={}\nexport UV_PYTHON_INSTALL_DIR={}\nexport UV_CONCURRENT_BUILDS={}\n{} venv --python {} {}\n{} pip compile --python {} --constraint {} {} --output-file {}\n{} pip sync --python {} {}\n{} --version\n{} pip freeze --python {}\n",
-            shell_quote(&format!("{}/tools/uv-cache", self.target.work_directory))?,
-            shell_quote(&format!("{}/tools/python", self.target.work_directory))?,
+            "set -eu\nmkdir -p -- {}\nexport UV_CACHE_DIR={}\nexport UV_PYTHON_INSTALL_DIR={}\nexport UV_CONCURRENT_BUILDS={}\n{} venv --python {} {}\n{} pip compile --python {} --constraint {} {} --output-file {}\n{} pip sync --python {} {}\n{} --version\n{} pip freeze --python {}\n",
+            shell_quote(venv.rsplit_once('/').context("Python 环境目录无效")?.0)?,
+            shell_quote(&cache)?,
+            shell_quote(&python_install)?,
             self.target.cpus_per_job.max(1),
             shell_quote(uv)?,
             shell_quote(&profile.executable)?,
-            shell_quote(&format!("{directory}/.venv"))?,
+            shell_quote(&venv)?,
             shell_quote(uv)?,
             shell_quote(&executable)?,
             shell_quote(&format!("{directory}/constraints.txt"))?,
@@ -182,7 +196,7 @@ impl NativeSsh {
         require_success(&result, "项目独立 Python 环境准备")?;
         let mut detected = profile.clone();
         detected.executable = executable;
-        detected.environment_directory = Some(format!("{directory}/.venv"));
+        detected.environment_directory = Some(venv.clone());
         detected.uv_version = Some(uv_version);
         detected.version = result
             .stdout
@@ -208,12 +222,24 @@ impl NativeSsh {
                 snapshot.stdout
             },
             setup_directory: directory.clone(),
-            changed: vec![
-                format!("{directory}/.venv"),
-                format!("{directory}/requirements.lock"),
-            ],
+            changed: vec![venv, format!("{directory}/requirements.lock")],
             checked_at: now(),
         })
+    }
+}
+
+fn environment_paths(workdir: &str, scratch: Option<&str>, relative: &str) -> (String, String, String) {
+    match scratch {
+        Some(root) => (
+            format!("{root}/{relative}/.venv"),
+            format!("{root}/uv-cache"),
+            format!("{root}/python"),
+        ),
+        None => (
+            format!("{workdir}/{relative}/.venv"),
+            format!("{workdir}/tools/uv-cache"),
+            format!("{workdir}/tools/python"),
+        ),
     }
 }
 
@@ -240,6 +266,18 @@ async fn environment_is_progressing(ssh: &NativeSsh, directory: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_moves_only_regenerable_environment_and_cache() {
+        let relative = "runs/r/environments/e";
+        let defaults = environment_paths("/home/u/project", None, relative);
+        assert_eq!(defaults.0, "/home/u/project/runs/r/environments/e/.venv");
+        assert_eq!(defaults.1, "/home/u/project/tools/uv-cache");
+        let scratch = environment_paths("/home/u/project", Some("/data/u/haopaper"), relative);
+        assert_eq!(scratch.0, "/data/u/haopaper/runs/r/environments/e/.venv");
+        assert_eq!(scratch.1, "/data/u/haopaper/uv-cache");
+        assert_eq!(scratch.2, "/data/u/haopaper/python");
+    }
 
     #[test]
     fn soft_deadline_retries_a_running_preparation() {

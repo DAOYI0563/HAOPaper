@@ -698,6 +698,7 @@ export interface ComputeTarget {
   credential_ref?: string | null;
   known_host_key?: string | null;
   work_directory: string;
+  scratch_directory?: string | null;
   backend: string;
   jump_target?: string | null;
   max_jobs: number;

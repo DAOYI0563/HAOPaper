@@ -236,21 +236,24 @@ impl NativeSsh {
         })
     }
 
-    /// Free GiB on the disk holding the target workdir, or None when `df` fails.
-    pub async fn workdir_free_gib(&self) -> Option<u64> {
+    pub async fn ensure_workdir_space(&self) -> Result<()> {
+        self.ensure_space_at(&self.target.work_directory).await
+    }
+
+    async fn ensure_space_at(&self, path: &str) -> Result<()> {
         let result = self
             .execute(
                 "df",
-                &["-Pk".into(), "--".into(), self.target.work_directory.clone()],
+                &["-Pk".into(), "--".into(), path.into()],
                 None,
                 30,
             )
             .await
-            .ok()?;
+            .context("无法检查服务器工作目录磁盘空间")?;
         if result.exit_code != 0 {
-            return None;
+            bail!("无法检查服务器工作目录磁盘空间：{}", result.stderr);
         }
-        parse_df_free_gib(&result.stdout)
+        check_workdir_space(&result.stdout)
     }
 
     pub async fn ensure_project_root(&self) -> Result<()> {
@@ -317,12 +320,9 @@ impl NativeSsh {
                 if equal_prefix(&mut input, &mut existing, size).await? {
                     return Ok(());
                 }
-                // Same length, different bytes: two genuinely different versions.
                 bail!("远程正式文件内容与冻结版本不同，不覆盖历史版本");
             }
-            // A different length means the local file was rewritten after the
-            // first upload; the local artifact is the frozen source, so the
-            // remote copy is replaced below rather than blocking every retry.
+            bail!("远程正式文件已存在且大小不一致，不覆盖历史版本");
         }
         let offset = if resume {
             sftp.metadata(&temporary)
@@ -540,30 +540,35 @@ async fn authenticate(
     Ok(())
 }
 
-/// Free space the target workdir's disk must keep for a run to be writable.
-/// A full disk truncated manifest.json to 0 bytes and lost shard receipts;
-/// failing here is cheaper than writing files nobody can read back.
-pub const MIN_WORKDIR_FREE_GIB: u64 = 20;
-
-/// Parse the free-space column (4th) of `df -Pk <dir>`.
-pub fn parse_df_free_gib(stdout: &str) -> Option<u64> {
-    let free_kib = stdout
+fn check_workdir_space(df: &str) -> Result<()> {
+    const MIN_KIB: u64 = 20 * 1024 * 1024;
+    let available: u64 = df
         .lines()
-        .nth(1)?
-        .split_whitespace()
-        .nth(3)?
-        .parse::<u64>()
-        .ok()?;
-    Some(free_kib / 1024 / 1024)
+        .nth(1)
+        .and_then(|line| line.split_whitespace().nth(3))
+        .context("无法解析服务器工作目录磁盘空间")?
+        .parse()
+        .context("无法解析服务器工作目录磁盘空间")?;
+    if available < MIN_KIB {
+        bail!(
+            "服务器工作目录所在磁盘剩余 {:.2} GiB，不足 20 GiB",
+            available as f64 / (1024.0 * 1024.0)
+        );
+    }
+    Ok(())
 }
 
-pub fn require_workdir_space(free_gib: Option<u64>) -> Result<()> {
-    match free_gib {
-        Some(free) if free >= MIN_WORKDIR_FREE_GIB => Ok(()),
-        Some(free) => bail!(
-            "服务器工作目录所在磁盘剩余 {free} GiB，不足 {MIN_WORKDIR_FREE_GIB} GiB"
-        ),
-        None => bail!("服务器工作目录所在磁盘剩余空间无法核实"),
+#[cfg(test)]
+mod disk_tests {
+    use super::check_workdir_space;
+
+    #[test]
+    fn checks_actual_free_space_and_rejects_invalid_output() {
+        let df = |n: u64| format!("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda 100 20 {n} 80% /home\n");
+        assert!(check_workdir_space(&df(20 * 1024 * 1024)).is_ok());
+        let error = check_workdir_space(&df(20 * 1024 * 1024 - 1)).unwrap_err();
+        assert!(error.to_string().contains("不足 20 GiB"));
+        assert!(check_workdir_space("invalid df output").is_err());
     }
 }
 

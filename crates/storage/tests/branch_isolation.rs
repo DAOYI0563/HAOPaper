@@ -1,7 +1,6 @@
 use haopaper_domain::*;
 use haopaper_storage::Store;
 use serde_json::json;
-use std::fs;
 
 fn setup() -> (tempfile::TempDir, Store, Project, ResearchBranch) {
     let dir = tempfile::tempdir().unwrap();
@@ -548,61 +547,4 @@ fn manual_metrics_and_empty_results_cannot_authorize_minimize_merge() {
             .merge_branch(&new_id(), &p.id, &b.id, "typed numbers are not results")
             .is_err()
     );
-}
-
-#[test]
-fn a_truncated_artifact_is_reported_not_read_as_whole() {
-    let (_dir, store, p, _b) = setup();
-    store
-        .control_run(&new_id(), &p.id, RunControl::Start)
-        .unwrap();
-    let artifact = store
-        .write_artifact(
-            &p.id,
-            None,
-            1,
-            "test",
-            "manifest.json",
-            "application/json",
-            b"{\"contract_version\":1,\"shards\":[]}",
-            None,
-        )
-        .unwrap();
-    // Reading the intact file works and matches the recorded size.
-    let path = store.artifact_path(&p.id, &artifact.id).unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().len(), artifact.size);
-    // A disk that filled mid-write leaves the file short; the cause must be stated.
-    fs::write(&path, b"{\"contract_version\":1").unwrap();
-    let error = store.artifact_path(&p.id, &artifact.id).unwrap_err().to_string();
-    assert!(error.contains("截断"), "{error}");
-    assert!(error.contains("manifest.json"), "{error}");
-}
-
-#[test]
-fn syncing_an_artifact_size_restores_a_readable_material() {
-    let (_dir, store, p, _b) = setup();
-    store
-        .control_run(&new_id(), &p.id, RunControl::Start)
-        .unwrap();
-    let artifact = store
-        .write_artifact(
-            &p.id,
-            None,
-            1,
-            "test",
-            "haopaper_model.py",
-            "text/x-python",
-            b"original",
-            None,
-        )
-        .unwrap();
-    // A local fix rewrites the file; the recorded size is stale until synced.
-    let path = store.artifact_path(&p.id, &artifact.id).unwrap();
-    fs::write(&path, b"original plus the missing outputs").unwrap();
-    // A longer file still reads; only a short one is reported as truncated.
-    assert_eq!(store.artifact(&p.id, &artifact.id).unwrap().size, 8);
-    assert_eq!(store.sync_artifact_size(&p.id, &artifact.id).unwrap(), 33);
-    let path = store.artifact_path(&p.id, &artifact.id).unwrap();
-    assert_eq!(fs::read_to_string(path).unwrap(), "original plus the missing outputs");
-    assert_eq!(store.artifact(&p.id, &artifact.id).unwrap().size, 33);
 }

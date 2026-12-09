@@ -276,3 +276,24 @@ fn actual_model_identity_deduplicates_across_providers() {
         .unwrap();
     assert_eq!(a, b);
 }
+
+#[test]
+fn compute_scratch_directory_is_optional_and_must_be_absolute() {
+    let target: ComputeTarget = serde_json::from_value(serde_json::json!({
+        "id":"remote", "name":"remote", "host":"host", "port":22,
+        "user":"user", "auth_method":"key", "credential_ref":null,
+        "known_host_key":null, "work_directory":"/home/user/haopaper",
+        "backend":"direct", "jump_target":null, "max_jobs":1,
+        "cpus_per_job":1, "memory_mb":1024
+    })).unwrap();
+    assert!(target.scratch_directory.is_none());
+    let mut settings = Settings::default();
+    settings.compute_targets.push(target);
+    settings.validate().unwrap();
+    settings.compute_targets[0].scratch_directory = Some("/data/user/haopaper".into());
+    settings.validate().unwrap();
+    for invalid in ["relative", "/data/user/../other", r"/data/user\other"] {
+        settings.compute_targets[0].scratch_directory = Some(invalid.into());
+        assert!(settings.validate().is_err(), "{invalid}");
+    }
+}
