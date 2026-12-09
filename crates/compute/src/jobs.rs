@@ -1,4 +1,4 @@
-use crate::{NativeSsh, validate_remote_root};
+use crate::{NativeSsh, require_workdir_space, validate_remote_root};
 use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
 use std::path::Path;
@@ -71,6 +71,7 @@ impl NativeSsh {
         if manifest.target_id != self.target.id {
             bail!("冻结配置与 SSH 目标不一致");
         }
+        require_workdir_space(self.workdir_free_gib().await)?;
         self.claim_owner(owner).await?;
         let base = format!("runs/{}/simulations/{}", manifest.run_id, manifest.id);
         let root = std::fs::canonicalize(code_directory)?;
@@ -116,6 +117,7 @@ impl NativeSsh {
         owner: &JobOwner,
     ) -> Result<JobReceipt> {
         manifest.validate()?;
+        require_workdir_space(self.workdir_free_gib().await)?;
         let raw = self
             .runner_command(
                 "submit",

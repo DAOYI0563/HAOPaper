@@ -1,4 +1,4 @@
-use crate::{ExecResult, NativeSsh, shell_quote};
+use crate::{ExecResult, NativeSsh, require_workdir_space, shell_quote};
 use anyhow::{Context, Result, bail};
 use haopaper_domain::*;
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,7 @@ impl NativeSsh {
         stable_id(run_id)?;
         stable_id(environment_id)?;
         self.ensure_project_root().await?;
+        require_workdir_space(self.workdir_free_gib().await)?;
         let relative = format!("runs/{run_id}/environments/{environment_id}");
         let directory = format!("{}/{}", self.target.work_directory, relative);
         if profile.language == "matlab" {

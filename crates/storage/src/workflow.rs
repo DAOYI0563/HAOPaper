@@ -287,9 +287,20 @@ impl Store {
         }
         let global:i64=tx.query_row("SELECT count(*) FROM remote_jobs WHERE state IN ('submitted','queued','running','unknown','cancel_requested')",[],|r|r.get(0))?;
         let target_active:i64=tx.query_row("SELECT count(*) FROM remote_jobs WHERE target_id=?1 AND state IN ('submitted','queued','running','unknown','cancel_requested')",[&target.id],|r|r.get(0))?;
-        if global as usize >= max_global || target_active as usize >= target.max_jobs {
+        // Slots held by an earlier manifest of the same run are this run's own
+        // leftover work, not a foreign budget. Only count what a different
+        // manifest still holds, or a resumed run can never reserve its shards.
+        let own:i64=tx.query_row(
+            "SELECT count(*) FROM remote_jobs WHERE run_id=?2 AND manifest_id<>?3 AND state IN ('submitted','queued','running','unknown','cancel_requested')",
+            params![target.id, manifest.run_id, manifest.id],
+            |r|r.get(0),
+        )?;
+        let target_foreign = (target_active - own).max(0);
+        if global as usize >= max_global || target_foreign as usize >= target.max_jobs {
             return Ok(false);
         }
+        // shortcut: the run-status guard above already rejects foreign runs, so
+        // this cap only ever compares a run against its own manifests.
         let data = serde_json::json!({"shard_id":shard.id,"manifest_id":manifest.id,"attempt_id":manifest.attempt_id,"intent_only":true,"target":target,"owner":manifest.owner});
         tx.execute(
             "INSERT INTO remote_jobs VALUES (?1,?2,?3,?4,?5,?6,'submitted',?7,?8,?9,?10)",

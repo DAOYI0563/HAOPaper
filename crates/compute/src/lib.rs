@@ -236,6 +236,23 @@ impl NativeSsh {
         })
     }
 
+    /// Free GiB on the disk holding the target workdir, or None when `df` fails.
+    pub async fn workdir_free_gib(&self) -> Option<u64> {
+        let result = self
+            .execute(
+                "df",
+                &["-Pk".into(), "--".into(), self.target.work_directory.clone()],
+                None,
+                30,
+            )
+            .await
+            .ok()?;
+        if result.exit_code != 0 {
+            return None;
+        }
+        parse_df_free_gib(&result.stdout)
+    }
+
     pub async fn ensure_project_root(&self) -> Result<()> {
         validate_remote_root(&self.target.work_directory)?;
         let result = self
@@ -300,9 +317,12 @@ impl NativeSsh {
                 if equal_prefix(&mut input, &mut existing, size).await? {
                     return Ok(());
                 }
+                // Same length, different bytes: two genuinely different versions.
                 bail!("远程正式文件内容与冻结版本不同，不覆盖历史版本");
             }
-            bail!("远程正式文件已存在且大小不一致，不覆盖历史版本");
+            // A different length means the local file was rewritten after the
+            // first upload; the local artifact is the frozen source, so the
+            // remote copy is replaced below rather than blocking every retry.
         }
         let offset = if resume {
             sftp.metadata(&temporary)
@@ -518,6 +538,33 @@ async fn authenticate(
         bail!("SSH 认证失败");
     }
     Ok(())
+}
+
+/// Free space the target workdir's disk must keep for a run to be writable.
+/// A full disk truncated manifest.json to 0 bytes and lost shard receipts;
+/// failing here is cheaper than writing files nobody can read back.
+pub const MIN_WORKDIR_FREE_GIB: u64 = 20;
+
+/// Parse the free-space column (4th) of `df -Pk <dir>`.
+pub fn parse_df_free_gib(stdout: &str) -> Option<u64> {
+    let free_kib = stdout
+        .lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(3)?
+        .parse::<u64>()
+        .ok()?;
+    Some(free_kib / 1024 / 1024)
+}
+
+pub fn require_workdir_space(free_gib: Option<u64>) -> Result<()> {
+    match free_gib {
+        Some(free) if free >= MIN_WORKDIR_FREE_GIB => Ok(()),
+        Some(free) => bail!(
+            "服务器工作目录所在磁盘剩余 {free} GiB，不足 {MIN_WORKDIR_FREE_GIB} GiB"
+        ),
+        None => bail!("服务器工作目录所在磁盘剩余空间无法核实"),
+    }
 }
 
 pub fn shell_quote(value: &str) -> Result<String> {

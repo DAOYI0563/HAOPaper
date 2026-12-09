@@ -322,6 +322,10 @@ impl Engine {
                 .record(&task.project_id, &receipt.manifest.code_ref)?;
             let artifacts: Vec<Artifact> =
                 serde_json::from_value(code_record.body["artifacts"].clone())?;
+            for artifact in &artifacts {
+                self.store
+                    .sync_artifact_size(&task.project_id, &artifact.id)?;
+            }
             let entry = artifacts
                 .iter()
                 .find(|a| a.original_name == receipt.manifest.entrypoint)
@@ -788,6 +792,11 @@ impl Engine {
         self.store.insert_record(&environment)?;
         let code_artifacts: Vec<Artifact> =
             serde_json::from_value(code_record.body["artifacts"].clone())?;
+        // A code file fixed after its first write is longer than the recorded
+        // size; re-stamp before freezing so the remote copy and the record agree.
+        for artifact in &code_artifacts {
+            self.store.sync_artifact_size(&task.project_id, &artifact.id)?;
+        }
         let entry = code_artifacts
             .iter()
             .find(|a| a.original_name == code.entrypoint)

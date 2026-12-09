@@ -95,7 +95,16 @@ fn run() -> Result<()> {
     let shard_id = parameter("--shard")?;
     stable_id(&shard_id)?;
     let manifest_dir = run_dir.join("simulations").join(&manifest_id);
-    let manifest: SimulationManifest = read_json(&manifest_dir.join("manifest.json"))?;
+    let manifest_path = manifest_dir.join("manifest.json");
+    // A full disk once left manifest.json at 0 bytes; say so instead of failing
+    // as an unexplained parse error inside every shard operation.
+    let manifest: SimulationManifest = read_json(&manifest_path).with_context(|| {
+        format!(
+            "冻结配置不可用（{}，{} 字节，可能为 0 字节或截断）",
+            manifest_path.display(),
+            fs::metadata(&manifest_path).map(|m| m.len()).unwrap_or_default()
+        )
+    })?;
     manifest.validate()?;
     if manifest.run_id != run_id || manifest.id != manifest_id {
         bail!("Manifest 与运行身份不一致");
