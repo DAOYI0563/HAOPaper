@@ -325,7 +325,20 @@ fn validate_result_outputs(
     // structure, but not the full formal output set (figures/tables).
     if shard.experiment_id != "smoke" {
         for path in &manifest.expected_outputs {
-            checked_file(output, path).map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+            checked_file(output, path).or_else(|error| {
+                // 模型把图写进 figures/ 是提示词教出来的默认写法（harness 只建
+                // figures/），而计划冻结的是 plots/。同名文件互换位置即可，
+                // 不要求模型逐轮猜目录名。
+                let swapped = path
+                    .strip_prefix("plots/")
+                    .map(|rest| format!("figures/{rest}"))
+                    .or_else(|| path.strip_prefix("figures/").map(|rest| format!("plots/{rest}")));
+                match swapped {
+                    Some(other) => checked_file(output, &other),
+                    None => Err(anyhow::anyhow!("{error}")),
+                }
+            })
+            .map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
         }
     }
     Ok(())
@@ -777,6 +790,33 @@ mod tests {
         let mut formal = manifest.shards[0].clone();
         formal.experiment_id = "e1".into();
         assert!(validate_result_outputs(&directory, &manifest, &formal, &result).is_err());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    /// 冻结期望 plots/x.png、模型写到 figures/x.png 时按同一路径互换接受。
+    #[test]
+    fn a_plot_named_under_the_other_figure_directory_is_accepted() {
+        let directory = std::env::temp_dir().join(format!("haopaper-runner-swap-{}", new_id()));
+        let (mut manifest, result) = output_fixture();
+        manifest.expected_outputs = vec!["plots/ber.png".into(), "tables/summary.csv".into()];
+        fs::create_dir_all(directory.join("figures")).unwrap();
+        fs::create_dir_all(directory.join("tables")).unwrap();
+        fs::write(directory.join("figures/ber.png"), "png").unwrap();
+        fs::write(directory.join("tables/summary.csv"), "a,b\n1,2\n").unwrap();
+        let mut formal = manifest.shards[0].clone();
+        formal.experiment_id = "e1".into();
+        assert!(validate_result_outputs(&directory, &manifest, &formal, &result).is_ok());
+
+        // 反方向同样接受。
+        fs::create_dir_all(directory.join("plots")).unwrap();
+        manifest.expected_outputs = vec!["figures/ber.png".into()];
+        fs::write(directory.join("plots/ber.png"), "png").unwrap();
+        assert!(validate_result_outputs(&directory, &manifest, &formal, &result).is_ok());
+
+        // 两个目录都没有则仍然失败。
+        manifest.expected_outputs = vec!["plots/absent.png".into()];
+        let err = validate_result_outputs(&directory, &manifest, &formal, &result).unwrap_err();
+        assert!(err.to_string().contains("plots/absent.png"), "{err}");
         let _ = fs::remove_dir_all(&directory);
     }
 }
