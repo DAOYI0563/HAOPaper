@@ -5,7 +5,7 @@ use russh::{
     keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, decode_secret_key},
 };
 use russh_sftp::{
-    client::SftpSession,
+    client::{Config as SftpConfig, SftpSession},
     protocol::{FileAttributes, OpenFlags},
 };
 use serde::{Deserialize, Serialize};
@@ -187,7 +187,7 @@ impl NativeSsh {
     pub async fn sftp(&self) -> Result<SftpSession> {
         let channel = self.session.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
-        Ok(SftpSession::new(channel.into_stream()).await?)
+        Ok(SftpSession::new_with_config(channel.into_stream(), sftp_config()).await?)
     }
 
     pub async fn health(&self) -> Result<ComputeHealth> {
@@ -540,6 +540,13 @@ async fn authenticate(
     Ok(())
 }
 
+fn sftp_config() -> SftpConfig {
+    SftpConfig {
+        request_timeout_secs: 90,
+        ..Default::default()
+    }
+}
+
 fn check_workdir_space(df: &str) -> Result<()> {
     const MIN_KIB: u64 = 20 * 1024 * 1024;
     let available: u64 = df
@@ -561,6 +568,11 @@ fn check_workdir_space(df: &str) -> Result<()> {
 #[cfg(test)]
 mod disk_tests {
     use super::check_workdir_space;
+
+    #[test]
+    fn sftp_timeout_constant_exceeds_ten_second_default() {
+        assert!(super::sftp_config().request_timeout_secs >= 90);
+    }
 
     #[test]
     fn checks_actual_free_space_and_rejects_invalid_output() {
