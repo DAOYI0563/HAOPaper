@@ -365,20 +365,40 @@ impl ShardResult {
                 ),
             ));
         }
+        let mut issues = Vec::new();
         for metric in &self.metrics {
             let definition = manifest
                 .metrics
                 .iter()
                 .find(|m| m.name == metric.name)
                 .ok_or_else(|| AppError::new("unknown_metric", "结果包含未冻结的指标"))?;
-            if definition.unit != metric.unit
-                || metric.value.is_some_and(|x| !x.is_finite())
-                || metric
-                    .standard_error
-                    .is_some_and(|x| !x.is_finite() || x < 0.0)
-            {
-                return Err(AppError::new("invalid_metric", "指标单位或数值无效"));
+            if definition.unit != metric.unit {
+                issues.push(format!(
+                    "{} unit 必须为 {:?}（实际为 {:?}）",
+                    metric.name, definition.unit, metric.unit
+                ));
             }
+            if metric.value.is_some_and(|x| !x.is_finite()) {
+                issues.push(format!("{} value 非有限数值", metric.name));
+            }
+            if metric
+                .standard_error
+                .is_some_and(|x| !x.is_finite() || x < 0.0)
+            {
+                issues.push(format!("{} standard_error 无效", metric.name));
+            }
+        }
+        if !issues.is_empty() {
+            let shown = issues.iter().take(5).cloned().collect::<Vec<_>>().join("；");
+            let suffix = if issues.len() > 5 {
+                format!("（共 {} 项）", issues.len())
+            } else {
+                String::new()
+            };
+            return Err(AppError::new(
+                "invalid_metric",
+                format!("指标单位或数值无效：{shown}{suffix}"),
+            ));
         }
         for path in &self.files {
             relative_path(path)?;
@@ -426,4 +446,91 @@ pub fn relative_path(path: &str) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn metric_unit_mismatch_names_metric_and_frozen_unit() {
+        let run_id = crate::new_id();
+        let attempt_id = crate::new_id();
+        let shard_id = crate::new_id();
+        let manifest = SimulationManifest {
+            contract_version: crate::CONTRACT_VERSION,
+            id: crate::new_id(),
+            project_id: crate::new_id(),
+            run_id: run_id.clone(),
+            attempt_id: attempt_id.clone(),
+            research_revision: 1,
+            theory_ref: ObjectRef { id: crate::new_id(), revision: 1 },
+            experiment_ref: ObjectRef { id: crate::new_id(), revision: 1 },
+            code_ref: ObjectRef { id: crate::new_id(), revision: 1 },
+            git_commit: None,
+            purpose: "exploration".into(),
+            proof_obligation_refs: vec![],
+            language: "python".into(),
+            target_id: "t".into(),
+            runtime_profile_id: "p".into(),
+            runtime_version: "3.13".into(),
+            executable: "python".into(),
+            uv_executable: None,
+            environment_directory: "/env".into(),
+            environment_setup_revision: 1,
+            dependencies: vec![],
+            dependency_snapshot: "ok".into(),
+            required_toolboxes: vec![],
+            entrypoint: "main.py".into(),
+            test_entrypoint: "test_model.py".into(),
+            parameter_space: json!({}),
+            seeds: vec![1],
+            baseline_implementations: vec![],
+            shards: vec![SimulationShard {
+                id: shard_id.clone(),
+                seed: 1,
+                parameters: json!({}),
+                experiment_id: "smoke".into(),
+                baseline: None,
+            }],
+            metrics: vec![MetricDefinition {
+                name: "awgn_ber_at_ref".into(),
+                unit: "dimensionless".into(),
+                definition: "BER".into(),
+                direction: "minimize".into(),
+            }],
+            cpu: 1,
+            memory_mb: 128,
+            gpu_devices: vec![],
+            expected_outputs: vec![],
+            operation_timeout_seconds: 10,
+            heartbeat_seconds: 1,
+            result_schema: 1,
+            owner: JobOwner { run_id: run_id.clone(), instance_id: crate::new_id(), generation: 1 },
+        };
+        let result = ShardResult {
+            schema_version: 1,
+            run_id,
+            attempt_id,
+            shard_id,
+            seed: 1,
+            parameters: json!({}),
+            metrics: vec![MetricResult {
+                name: "awgn_ber_at_ref".into(),
+                unit: "dB".into(),
+                value: Some(0.0037),
+                standard_error: None,
+                sample_count: Some(100),
+                method: "primary".into(),
+                conditions: json!({"split": "smoke"}),
+            }],
+            files: vec![],
+            notes: vec![],
+        };
+        let err = result.validate(&manifest, &manifest.shards[0]).unwrap_err();
+        assert!(err.message.contains("awgn_ber_at_ref"), "{}", err.message);
+        assert!(err.message.contains("dimensionless"), "{}", err.message);
+        assert!(err.message.contains("dB"), "{}", err.message);
+    }
 }

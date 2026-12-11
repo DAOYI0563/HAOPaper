@@ -15,14 +15,14 @@ baseline_implementations: [{id,paper_ref,source_kind,source_url,upstream_version
   implementation_path 必须是代码文件路径（相对，位于 files 之内）。若该基线的入口是文件内的具名函数或具名类，用 "haopaper_model.py::function_name" 这种 path::symbol 形式把符号记在 entry_symbol；若基线直接以文件为入口（例如整个模块的 run()），则只写文件路径、entry_symbol 置为 null。禁止把符号直接拼进 implementation_path 而不写 entry_symbol。
 
 执行入口合同（由 harness 保证）：
-- config 由 harness 读取，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、smoke、device。
+- config 由 harness 读取，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters、experiment_id、baseline、output_directory、purpose、metrics、expected_outputs、smoke、device。
 - device 为 CUDA_VISIBLE_DEVICES 的值；非空时用 GPU，为空时用 CPU。AI 算法（神经接收机、均衡器）必须按 device 选择设备。
 - 当 config["baseline"] 为非空字符串（等于某个 baseline_implementations[].id）时，只运行该基线实现并按相同合同返回指标（该指标的 method/conditions 标明基线 id）；当 baseline 为 null 时运行本文主方法。
-- 从 config 读取随机种子、实验参数和输出目录，不能硬编码工作路径。所有输出写在 output_directory（figures/ 已存在）。
+- 从 config 读取随机种子、实验参数和输出目录，不能硬编码工作路径。所有输出写在 output_directory（figures/ 已存在）；当 smoke=false 时（推荐无论 smoke 真假均写入），除 result.json 由 harness 写盘外，必须实际生成 config["expected_outputs"]（即 simulation_plan.expected_outputs）列出的全部文件（写入前先 os.makedirs(..., exist_ok=True) 创建 logs/、tables/、figures/ 等子目录，plots/... 写进 figures/ 或 plots/ 均可），并把实际写入的相对路径加入 _files。
 - smoke=true 时执行最小规模自检，仍返回完整指标结构，不伪造数值；正式实验按 parameters 运行。
 - 按实际需要进行 Monte Carlo、parameter sweep、ablation、sensitivity、boundary、stress 检查。
 - run(config) 返回 dict：每个冻结指标名映射到数值，或 {value,standard_error,sample_count,method,conditions,unit} 对象。可选 _notes（字符串数组）与 _files（相对输出路径数组）。必须逐项覆盖 config["metrics"] 中的每个 name（不得改名、不得漏项）——harness 会检查并在缺失时以 HAOPAPER_MISSING_METRIC 报错点名。value 必须是 JSON 数字或 null：即使一个冻结指标名概括多条曲线，也要在 value 给出可比较的标量摘要（例如关键 M 的成功率或 M50），详细曲线和表格写入 files；不能把整个对象塞进 value，也不能把所有指标都填 null 而不给理由。未取得的数值用 null 并在 _notes 说明。sample_count 必须是正整数；conditions 必须是非空 JSON 对象（写明 split、M、判据等），不能是字符串。method 区分本文方法和 baseline。
 - harness 写 result.json，包含 schema_version、run_id、attempt_id、shard_id、seed、parameters（原样保留）、metrics、files、notes。NaN/Infinity 由 harness 转换为 null 并记入 notes。MATLAB 由 harness 用 jsonencode 输出。
 - 凡生成图件需同时保存数据与画图源码；plot 中不联网字体或 CDN。
-- 指标 unit 必须逐项照抄冻结定义：config["metrics"] 每项已带 name 与 unit，写回时用该 unit，不得自行换成更"合理"的单位（BER 是 dimensionless 不是 dB；计数类是 count；延迟类是 symbol）。校验要求 result 里每个指标 unit 与冻结定义完全相同，否则整片判失败。
+- 指标 unit 必须与冻结定义完全一致：run(config) 可直接省略 unit（由 harness 自动按 config["metrics"] 填入冻结单位）；若显式返回 unit，必须逐项照抄对应冻结定义，不得自行换成更"合理"的单位（例如 BER 是 dimensionless 不是 dB；计数类是 count；延迟类是 symbol），否则校验失败。
 - 单元测试验证算法数学性质或已知边界，不只测试常量和实现自身。测试不能把仿真结果称作数学证明。

@@ -4,7 +4,7 @@ use haopaper_domain::*;
 use std::path::Path;
 use tokio::io::AsyncReadExt;
 
-pub const RUNNER_PATH: &str = "tools/job-runner-v4";
+pub const RUNNER_PATH: &str = "tools/job-runner-v5";
 
 impl NativeSsh {
     pub async fn deploy_runner(&self, binary: &Path) -> Result<()> {
@@ -14,7 +14,7 @@ impl NativeSsh {
         if let Ok(result) = existing {
             if result.exit_code == 0 {
                 let v: serde_json::Value = serde_json::from_str(&result.stdout)?;
-                if v["contract_version"] == CONTRACT_VERSION && v["runner_protocol"] == 4 {
+                if v["contract_version"] == CONTRACT_VERSION && v["runner_protocol"] == 5 {
                     return Ok(());
                 }
                 bail!("远端作业监督协议不兼容，需要部署新版本路径");
@@ -27,7 +27,7 @@ impl NativeSsh {
             bail!("Linux JobRunner 无法启动：{}", check.stderr);
         }
         let v: serde_json::Value = serde_json::from_str(&check.stdout)?;
-        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 4 {
+        if v["contract_version"] != CONTRACT_VERSION || v["runner_protocol"] != 5 {
             bail!("远端 JobRunner 协议版本不兼容");
         }
         Ok(())
@@ -255,15 +255,17 @@ impl NativeSsh {
         )
         .await?;
         let result_file = destination.join("outputs/result.json");
-        if result_file.is_file() {
-            let result: ShardResult = serde_json::from_slice(&tokio::fs::read(result_file).await?)?;
-            result.validate(manifest, shard)?;
-            Ok(Some(result))
-        } else if receipt.state == JobStatus::Succeeded && shard.experiment_id != "unit_tests" {
-            bail!("作业回执称成功，但指标结果缺失")
+        let result_bytes = if result_file.is_file() {
+            Some(tokio::fs::read(&result_file).await?)
         } else {
-            Ok(None)
-        }
+            None
+        };
+        parse_collected_result(
+            result_bytes.as_deref(),
+            manifest,
+            shard,
+            receipt.state == JobStatus::Succeeded,
+        )
     }
 
     async fn runner_command(
@@ -347,4 +349,120 @@ fn verify_receipt(
         bail!("远程回执不属于提交的运行、尝试和分片");
     }
     Ok(())
+}
+
+/// Validate `outputs/result.json` strictly on succeeded shards, while allowing failed or
+/// cancelled shards (whose artifact file stays preserved on disk) to return `None` so
+/// `simulation_execute_stage` emits `failure_report` and routes back to code repair.
+fn parse_collected_result(
+    bytes: Option<&[u8]>,
+    manifest: &SimulationManifest,
+    shard: &SimulationShard,
+    succeeded: bool,
+) -> Result<Option<ShardResult>> {
+    let Some(bytes) = bytes else {
+        if succeeded && shard.experiment_id != "unit_tests" {
+            bail!("作业回执称成功，但指标结果缺失");
+        }
+        return Ok(None);
+    };
+    if succeeded {
+        let result: ShardResult = serde_json::from_slice(bytes)?;
+        result.validate(manifest, shard)?;
+        return Ok(Some(result));
+    }
+    Ok(serde_json::from_slice::<ShardResult>(bytes)
+        .ok()
+        .filter(|result| result.validate(manifest, shard).is_ok()))
+}
+
+#[cfg(test)]
+mod collect_tests {
+    use super::parse_collected_result;
+    use haopaper_domain::*;
+    use serde_json::json;
+
+    #[test]
+    fn failed_shard_with_invalid_result_returns_none_instead_of_crashing_stage() {
+        let run_id = new_id();
+        let attempt_id = new_id();
+        let shard_id = new_id();
+        let manifest = SimulationManifest {
+            contract_version: CONTRACT_VERSION,
+            id: new_id(),
+            project_id: new_id(),
+            run_id: run_id.clone(),
+            attempt_id: attempt_id.clone(),
+            research_revision: 1,
+            theory_ref: ObjectRef { id: new_id(), revision: 1 },
+            experiment_ref: ObjectRef { id: new_id(), revision: 1 },
+            code_ref: ObjectRef { id: new_id(), revision: 1 },
+            git_commit: None,
+            purpose: "exploration".into(),
+            proof_obligation_refs: vec![],
+            language: "python".into(),
+            target_id: "t".into(),
+            runtime_profile_id: "p".into(),
+            runtime_version: "3.13".into(),
+            executable: "python".into(),
+            uv_executable: None,
+            environment_directory: "/env".into(),
+            environment_setup_revision: 1,
+            dependencies: vec![],
+            dependency_snapshot: "ok".into(),
+            required_toolboxes: vec![],
+            entrypoint: "main.py".into(),
+            test_entrypoint: "test_model.py".into(),
+            parameter_space: json!({}),
+            seeds: vec![1],
+            baseline_implementations: vec![],
+            shards: vec![SimulationShard {
+                id: shard_id.clone(),
+                seed: 1,
+                parameters: json!({}),
+                experiment_id: "smoke".into(),
+                baseline: None,
+            }],
+            metrics: vec![MetricDefinition {
+                name: "ber".into(),
+                unit: "dimensionless".into(),
+                definition: "BER".into(),
+                direction: "minimize".into(),
+            }],
+            cpu: 1,
+            memory_mb: 128,
+            gpu_devices: vec![],
+            expected_outputs: vec![],
+            operation_timeout_seconds: 10,
+            heartbeat_seconds: 1,
+            result_schema: 1,
+            owner: JobOwner { run_id: run_id.clone(), instance_id: new_id(), generation: 1 },
+        };
+        let bad = serde_json::to_vec(&ShardResult {
+            schema_version: 1,
+            run_id,
+            attempt_id,
+            shard_id,
+            seed: 1,
+            parameters: json!({}),
+            metrics: vec![MetricResult {
+                name: "ber".into(),
+                unit: "dB".into(),
+                value: Some(0.01),
+                standard_error: None,
+                sample_count: Some(10),
+                method: "primary".into(),
+                conditions: json!({"split": "smoke"}),
+            }],
+            files: vec![],
+            notes: vec![],
+        })
+        .unwrap();
+        assert!(parse_collected_result(Some(&bad), &manifest, &manifest.shards[0], true).is_err());
+        assert!(
+            parse_collected_result(Some(&bad), &manifest, &manifest.shards[0], false)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

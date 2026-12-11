@@ -129,7 +129,9 @@ def main():
         raise SystemExit('HAOPAPER_MISSING_METRIC: ' + ', '.join(missing))
     plot = getattr(model, 'plot', None)
     if callable(plot):
-        plot(config, metrics)
+        extra = plot(config, metrics)
+        if isinstance(extra, (list, tuple)):
+            files.extend(str(f).replace('\\', '/') for f in extra)
     result = {
         'schema_version': config['schema_version'],
         'run_id': config['run_id'],
@@ -138,8 +140,8 @@ def main():
         'seed': config['seed'],
         'parameters': config['parameters'],
         'metrics': [metrics[d['name']] for d in config['metrics']],
-        'files': sorted(set(files + ['result.csv'] + [
-            'figures/' + p.name for p in (out / 'figures').iterdir() if p.is_file()
+        'files': sorted(set([f.replace('\\', '/') for f in files] + ['result.csv'] + [
+            d + '/' + p.name for d in ('figures', 'plots') if (out / d).is_dir() for p in (out / d).iterdir() if p.is_file()
         ])),
         'notes': notes,
     }
@@ -350,6 +352,37 @@ pub enum DryRunAction {
     Repair,
 }
 
+/// Verify dry-run `result.json` satisfies frozen metric units and finite numeric values
+/// so unit mismatches fail locally before reserving any remote shard.
+fn validate_dry_result(config: &Value, bytes: &[u8]) -> Result<(), String> {
+    let result: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("预跑 result.json 解析失败：{e}"))?;
+    let expected = config["metrics"]
+        .as_array()
+        .ok_or_else(|| "预跑配置缺少 metrics".to_owned())?;
+    let actual = result["metrics"]
+        .as_array()
+        .ok_or_else(|| "预跑 result.json 缺少 metrics".to_owned())?;
+    for def in expected {
+        let Some(name) = def["name"].as_str() else { continue };
+        let Some(unit) = def["unit"].as_str() else { continue };
+        let Some(got) = actual.iter().find(|m| m["name"].as_str() == Some(name)) else {
+            return Err(format!("HAOPAPER_MISSING_METRIC: {name}"));
+        };
+        if got["unit"].as_str() != Some(unit) {
+            return Err(format!(
+                "指标 {name} 单位必须为 {:?}，实际为 {:?}",
+                unit,
+                got["unit"].as_str().unwrap_or("")
+            ));
+        }
+        if !got["value"].is_null() && got["value"].as_f64().is_none_or(|x| !x.is_finite()) {
+            return Err(format!("指标 {name} 的 value 不是有限数值"));
+        }
+    }
+    Ok(())
+}
+
 pub fn dry_run_action(report: &DryRun) -> DryRunAction {
     match report {
         DryRun::Passed | DryRun::MissingDependency(_) => DryRunAction::Proceed,
@@ -392,6 +425,14 @@ pub fn run_local_dry(
                     .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
                     .unwrap_or_default();
                 return if status.success() {
+                    if let Some(output_dir) = config["output_directory"].as_str() {
+                        let result_path = Path::new(output_dir).join("result.json");
+                        if let Ok(bytes) = std::fs::read(&result_path) {
+                            if let Err(err) = validate_dry_result(config, &bytes) {
+                                return DryRun::Failed(err);
+                            }
+                        }
+                    }
                     DryRun::Passed
                 } else {
                     let tail: String = stderr.chars().rev().take(1600).collect::<Vec<_>>().into_iter().rev().collect();
@@ -551,6 +592,16 @@ mod tests {
     #[test]
     fn harness_reports_a_missing_metric_by_name() {
         harness_self_check(true);
+    }
+
+    #[test]
+    fn dry_result_validator_catches_metric_unit_mismatch() {
+        let cfg = json!({"metrics": [{"name": "ber", "unit": "dimensionless"}]});
+        let bad = br#"{"metrics": [{"name": "ber", "unit": "dB", "value": 0.01}]}"#;
+        let err = validate_dry_result(&cfg, bad).unwrap_err();
+        assert!(err.contains("ber") && err.contains("dimensionless") && err.contains("dB"), "{err}");
+        let good = br#"{"metrics": [{"name": "ber", "unit": "dimensionless", "value": 0.01}]}"#;
+        assert!(validate_dry_result(&cfg, good).is_ok());
     }
 
     fn new_id() -> String {

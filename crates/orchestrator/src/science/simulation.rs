@@ -690,6 +690,7 @@ impl Engine {
                 "output_directory": output_directory,
                 "purpose": plan.purpose,
                 "metrics": plan.metrics,
+                "expected_outputs": plan.expected_outputs,
                 "smoke": true,
                 "device": ""
             }),
