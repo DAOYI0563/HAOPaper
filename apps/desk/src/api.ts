@@ -227,7 +227,7 @@ function buildProvider(
       id,
       identity: id,
       aliases: [],
-      capabilities: ['chat'],
+      capabilities: ['chat', 'stream'],
       capability_checks: {},
       context_limit: null,
       parameters: {},

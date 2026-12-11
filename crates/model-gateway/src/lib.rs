@@ -163,7 +163,12 @@ impl ModelGateway {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("HAOPaper/0.1");
         if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
-            builder = builder.proxy(reqwest::Proxy::all(url)?);
+            builder = builder.proxy(
+                reqwest::Proxy::all(url)?
+                    .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1")),
+            );
+        } else {
+            builder = builder.no_proxy();
         }
         Ok(Self {
             client: builder.build()?,
@@ -511,6 +516,38 @@ mod tests {
             .unwrap_err();
         assert!(!error.unknown, "connect failures never sent the request: {}", error.message);
         assert!(error.retryable);
+    }
+
+    #[tokio::test]
+    async fn localhost_bypasses_configured_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let gateway = ModelGateway::with_proxy(Some("http://127.0.0.1:1")).unwrap();
+        let provider: ModelProvider = serde_json::from_value(serde_json::json!({
+            "id":"local","name":"local","revision":1,"enabled":true,"protocol":"openai_chat_completions",
+            "base_url":format!("http://{addr}/v1"),"endpoint":null,"credential_ref":null,"auth_header":null,
+            "models":[{"id":"m","identity":"m"}],"models_endpoint":null,"anthropic_version":null
+        })).unwrap();
+        let model = provider.models[0].clone();
+        let output = gateway
+            .call(&provider, &model, &ModelRequest::default(), None, &BTreeMap::new(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(output.text, "ok");
+        server.await.unwrap();
     }
 
     #[test]

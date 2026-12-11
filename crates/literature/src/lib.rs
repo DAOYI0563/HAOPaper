@@ -93,7 +93,12 @@ pub fn client_with_proxy(proxy_url: Option<&str>) -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("HAOPaper/0.1 (research workbench)");
     if let Some(url) = proxy_url.filter(|u| !u.trim().is_empty()) {
-        builder = builder.proxy(reqwest::Proxy::all(url)?);
+        builder = builder.proxy(
+            reqwest::Proxy::all(url)?
+                .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1")),
+        );
+    } else {
+        builder = builder.no_proxy();
     }
     builder.build().map_err(Into::into)
 }
