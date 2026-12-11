@@ -212,16 +212,16 @@ pub fn find_paper_search_cli() -> Option<String> {
         }
     }
     if cfg!(windows) {
-        for fallback in [r"paper-search.cmd"] {
-            let p = Path::new(fallback);
-            if p.is_file() {
-                return Some(fallback.to_owned());
-            }
-        }
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let candidate = PathBuf::from(appdata).join("npm").join("paper-search.cmd");
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().into_owned());
+        for var in ["NVM_SYMLINK", "APPDATA"] {
+            if let Some(base) = std::env::var_os(var) {
+                let candidate = if var == "APPDATA" {
+                    PathBuf::from(base).join("npm").join("paper-search.cmd")
+                } else {
+                    PathBuf::from(base).join("paper-search.cmd")
+                };
+                if candidate.is_file() {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
             }
         }
     }

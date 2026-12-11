@@ -55,9 +55,12 @@ async fn wait_task_done(
 }
 
 #[tokio::test]
-#[ignore = "Live end-to-end test against test-corpus/signal-processing + live PaperHub + local LLM"]
+#[ignore = "Live end-to-end test against HAOPAPER_CORPUS_ROOT + live PaperHub + local LLM"]
 async fn live_signal_processing_full_workflow_roundtrip() {
-    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let corpus_root = PathBuf::from(
+        std::env::var("HAOPAPER_CORPUS_ROOT")
+            .unwrap_or_else(|_| "test-corpus/signal-processing".into()),
+    );
     assert!(corpus_root.is_dir(), "missing corpus dir");
 
     let run_stamp: String = now()
@@ -65,12 +68,11 @@ async fn live_signal_processing_full_workflow_roundtrip() {
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    let test_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let test_base = PathBuf::from("test-runs/signal-processing-e2e");
     let ws_root = test_base.join(format!("ws-{run_stamp}"));
     let cred_dir = test_base.join("credentials");
     let seed_settings_path = test_base.join("seed-settings.json");
-    let reading_assets =
-        PathBuf::from(r"release\HAOPaper_0.1.0_portable\reading-assets");
+    let reading_assets = PathBuf::from("release/HAOPaper_portable/reading-assets");
 
     std::fs::create_dir_all(&ws_root).unwrap();
     let store = Arc::new(Store::open(&ws_root).expect("open isolated store"));
@@ -1289,7 +1291,10 @@ async fn import_markdown_auto_links_pdf_and_passes_export_integrity() {
 #[tokio::test]
 #[ignore = "Live OXR health + real PDF parse + real Markdown import + AI assistant Q&A"]
 async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
-    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let corpus_root = PathBuf::from(
+        std::env::var("HAOPAPER_CORPUS_ROOT")
+            .unwrap_or_else(|_| "test-corpus/signal-processing".into()),
+    );
     let emd_pdf = corpus_root.join(r"04_EMD\PDF\Flandrin2004_EMD_FilterBank.pdf");
     let vmd_pdf = corpus_root.join(r"01_VMD\PDF\Dragomiretskiy2014_VMD.pdf");
     let vmd_md = corpus_root.join(r"01_VMD\Markdown\Dragomiretskiy2014_VMD.md");
@@ -1300,9 +1305,9 @@ async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    let test_base = PathBuf::from(r"test-runs\oxr-md-e2e");
+    let test_base = PathBuf::from("test-runs/oxr-md-e2e");
     let ws_root = test_base.join(format!("ws-{run_stamp}"));
-    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let seed_base = PathBuf::from("test-runs/signal-processing-e2e");
     let cred_dir = seed_base.join("credentials");
     let seed_settings_path = seed_base.join("seed-settings.json");
 
@@ -1490,7 +1495,10 @@ async fn live_oxr_parse_and_markdown_import_with_signal_corpus() {
 #[tokio::test]
 #[ignore = "Live post-parse multi-direction proposal with novelty & difficulty evaluation"]
 async fn live_post_parse_propose_directions_with_novelty_and_difficulty() {
-    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let corpus_root = PathBuf::from(
+        std::env::var("HAOPAPER_CORPUS_ROOT")
+            .unwrap_or_else(|_| "test-corpus/signal-processing".into()),
+    );
     let vmd_md = corpus_root.join(r"01_VMD\Markdown\Dragomiretskiy2014_VMD.md");
     let emd_md = corpus_root.join(r"04_EMD\Markdown\Flandrin2004_EMD_FilterBank.md");
     assert!(vmd_md.is_file(), "missing VMD md");
@@ -1504,13 +1512,12 @@ async fn live_post_parse_propose_directions_with_novelty_and_difficulty() {
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    let test_base = PathBuf::from(r"test-runs\directions-e2e");
+    let test_base = PathBuf::from("test-runs/directions-e2e");
     let ws_root = test_base.join(format!("ws-{run_stamp}"));
-    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let seed_base = PathBuf::from("test-runs/signal-processing-e2e");
     let cred_dir = seed_base.join("credentials");
     let seed_settings_path = seed_base.join("seed-settings.json");
-    let reading_assets =
-        PathBuf::from(r"release\HAOPaper_0.1.0_portable\reading-assets");
+    let reading_assets = PathBuf::from("release/HAOPaper_portable/reading-assets");
 
     std::fs::create_dir_all(&ws_root).unwrap();
     let store = Arc::new(Store::open(&ws_root).unwrap());

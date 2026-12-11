@@ -1,7 +1,7 @@
 //! BibTeX 导入导出（吸收自 Agentero，MIT）。
 //!
 //! 来源：`crates/agentero-core/src/features/paper/analyze/refs/{bib,latex}.rs`
-//! 上游 commit：56344e7552f7e55fff9008f0715a41154c96ec43（Agentero）
+//! 上游 commit：56344e7552f7e55fff9008f0715a41154c96ec43（upstream Agentero）
 //! 改写：BTreeMap 确定性排序、错误与标识符惯例对齐 HAOPaper、增加
 //! `entry_to_paper` / `paper_to_bibtex` 映射与往返测试。详见 THIRD_PARTY.md。
 

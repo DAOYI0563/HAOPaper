@@ -14,6 +14,6 @@ HAOPaper 决定以「融合替代」方式吸收开源项目 Agentero 的用户�
 **Consequences**
 
 - Agentero 的文件格式（marks、catalog.sqlite、layout.json）不构成 HAOPaper 契约：批注用 records `kind=annotation` 自定，双链笔记用 `notes/` + records 索引自定。
-- 上游升级不再自动获得：需要时人工对比 `Agentero` 对应模块重抽，MIT 版权声明保留并登记。
+- 上游升级不再自动获得：需要时人工对比上游 `Agentero` 仓库对应模块重抽，MIT 版权声明保留并登记。
 - 不吸收：liteparse/PDFium、EmbedPDF 前端、React UI、内置翻译凭证；PDF 渲染用 pdfjs-dist，翻译走 model-gateway BYOK。
 - 3.2 红线（自包含）继续有效；ACP client 与内置 MCP server 均为可选集成，不构成任何功能的运行依赖。

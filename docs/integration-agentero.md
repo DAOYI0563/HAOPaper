@@ -2,7 +2,7 @@
 
 **状态**：P0 已实现并通过测试（第 4 节全部落地：BibTeX、标签/收藏/已读、轻量批注阅读器、划词翻译；总纲已按第 10 节修订）。P1–P3 按第 5–8 节排期留待后续里程碑；第 12 节开放决策维持。
 **依据**：[总纲.md](../总纲.md) v2.0、[docs/adr/0001-agentero-integration.md](adr/0001-agentero-integration.md)、[GLOSSARY.md](../GLOSSARY.md)
-**来源**：`Agentero`（MIT，v0.15.5，只读参考，不跟踪上游）
+**来源**：上游 `Agentero` 仓库（MIT，v0.15.5，只读参考，不跟踪上游）
 
 ## 1. 目标
 
@@ -105,7 +105,7 @@
 
 ## 9. 吸收技术路线
 
-- 抽取：从 `Agentero` 复制目标模块 → 折进对应 crate → 改名为 haopaper 风格、去 specta/schemars 派生、错误类型与 HTTP 客户端对齐 HAOPaper 惯例。
+- 抽取：从上游 `Agentero` 仓库复制目标模块 → 折进对应 crate → 改名为 haopaper 风格、去 specta/schemars 派生、错误类型与 HTTP 客户端对齐 HAOPaper 惯例。
 - 版权：保留 MIT 版权声明，新增/更新 `THIRD_PARTY.md` 记录吸收模块与来源 commit。
 - 测试：移植 bib 解析 round-trip、tags 更新、wiki 索引改名等单测；不搬 UI 测试。
 - 禁用清单（防误引入）：liteparse/PDFium、EmbedPDF 及前端依赖、内置翻译凭证、React 组件。
@@ -123,7 +123,7 @@
 ## 11. 回滚与推进
 
 - 本文件与 ADR 先行落盘，总纲修订在用户确认后单独提交；实现按 crate 分提交（git 历史可逐段回退）。
-- `Agentero` 保持只读参考，任何重抽以 commit 记录溯源。
+- 上游 `Agentero` 仓库保持只读参考，任何重抽以 commit 记录溯源。
 
 ## 12. 开放决策（后续立项时定，不阻塞首版）
 

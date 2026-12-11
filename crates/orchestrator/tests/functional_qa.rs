@@ -378,7 +378,10 @@ async fn edge_cases_and_backup_restore_roundtrip() {
 #[tokio::test]
 #[ignore = "Live functional QA: 51-file MD stress test + OXR->Auto-Directions on OFDM + Assistant Q&A"]
 async fn live_comprehensive_functional_qa() {
-    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let corpus_root = PathBuf::from(
+        std::env::var("HAOPAPER_CORPUS_ROOT")
+            .unwrap_or_else(|_| "test-corpus/signal-processing".into()),
+    );
     let ofdm_pdf = corpus_root.join(r"07_FFT\PDF\Coleri2002_OFDM_PilotChannelEstimation.pdf");
     assert!(corpus_root.is_dir() && ofdm_pdf.is_file());
 
@@ -387,13 +390,12 @@ async fn live_comprehensive_functional_qa() {
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    let test_base = PathBuf::from(r"test-runs\functional-qa");
+    let test_base = PathBuf::from("test-runs/functional-qa");
     let ws_root = test_base.join(format!("ws-{run_stamp}"));
-    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let seed_base = PathBuf::from("test-runs/signal-processing-e2e");
     let cred_dir = seed_base.join("credentials");
     let seed_settings_path = seed_base.join("seed-settings.json");
-    let reading_assets =
-        PathBuf::from(r"release\HAOPaper_0.1.0_portable\reading-assets");
+    let reading_assets = PathBuf::from("release/HAOPaper_portable/reading-assets");
 
     std::fs::create_dir_all(&ws_root).unwrap();
     let store = Arc::new(Store::open(&ws_root).unwrap());
@@ -713,15 +715,18 @@ async fn live_comprehensive_functional_qa() {
 #[tokio::test]
 #[ignore = "Live 51-paper cross-lingual retrieval verification"]
 async fn live_51_corpus_cross_lingual_paper_retrieval() {
-    let corpus_root = Path::new(r"test-corpus/signal-processing");
+    let corpus_root = PathBuf::from(
+        std::env::var("HAOPAPER_CORPUS_ROOT")
+            .unwrap_or_else(|_| "test-corpus/signal-processing".into()),
+    );
     let run_stamp: String = now()
         .chars()
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    let ws_root = PathBuf::from(r"test-runs\functional-qa")
+    let ws_root = PathBuf::from("test-runs/functional-qa")
         .join(format!("xling-{run_stamp}"));
-    let seed_base = PathBuf::from(r"test-runs\signal-processing-e2e");
+    let seed_base = PathBuf::from("test-runs/signal-processing-e2e");
     std::fs::create_dir_all(&ws_root).unwrap();
     let store = Arc::new(Store::open(&ws_root).unwrap());
     let creds = Arc::new(CredentialStore::new(&seed_base.join("credentials")).unwrap());
