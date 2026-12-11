@@ -270,6 +270,22 @@ fn partial_stream_or_malformed_tool_json_is_not_complete() {
 }
 
 #[test]
+fn truncated_stream_responses_remain_partial_with_known_outcome() {
+    let mut acc = StreamAccumulator::new(ModelProtocol::OpenaiChatCompletions);
+    for value in [
+        json!({"choices":[{"delta":{"content":"partial"}}]}).to_string(),
+        json!({"choices":[{"delta":{},"finish_reason":"length"}]}).to_string(),
+        "[DONE]".to_string(),
+    ] {
+        acc.accept(&SseFrame { event: None, data: value }).unwrap();
+    }
+    let output = acc.finish().unwrap();
+    assert!(!output.complete);
+    assert_eq!(output.stop_reason.as_deref(), Some("length"));
+    assert_eq!(output.text, "partial");
+}
+
+#[test]
 fn truncated_nonstream_responses_remain_partial() {
     let output=parse_response(ModelProtocol::OpenaiResponses,json!({"id":"r","status":"incomplete","output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}]})).unwrap();
     assert!(!output.complete);

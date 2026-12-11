@@ -298,9 +298,13 @@ impl StreamAccumulator {
                 Some("end_turn" | "tool_use" | "stop_sequence")
             ),
         };
-        if !self.terminal || !valid_reason {
+        if !self.terminal {
             self.output.complete = false;
             return Err(self.output);
+        }
+        if !valid_reason {
+            self.output.complete = false;
+            return Ok(self.output);
         }
         for (_, tool) in self.tools {
             let arguments = if tool.arguments.is_empty() {
